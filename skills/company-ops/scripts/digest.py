@@ -4,7 +4,6 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
-import hashlib
 import json
 import math
 import os
@@ -133,7 +132,7 @@ def approvals(directory, since, now):
                         else 'founder to decide' if task or row['status'] == 'awaiting-founder'
                         else 'waiting for queue delivery')
                 link = task if isinstance(task, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', task) else None
-                pending.append((row.get('revenue_blocking') is True, age, directory.name, action, step, link))
+                pending.append((row.get('revenue_blocking') is True, age, directory.name, step, link))
 
         received = parse(row.get('lead_received_at'))
         ready = parse(row.get('draft_ready_at'))
@@ -243,13 +242,12 @@ def build(home, now, previous):
         lines.append('No venture manifests found.')
     if decisions:
         lines.extend(['', '## Pending decisions'])
-        for revenue, age, venture, action, step, task in sorted(
-                decisions, key=lambda row: (not row[0], -(row[1] if row[1] is not None else -1), row[2], row[3])):
+        for revenue, age, venture, step, task in sorted(
+                decisions, key=lambda row: (not row[0], -(row[1] if row[1] is not None else -1), row[2])):
             flag = ' · revenue blocker' if revenue else ''
             todoist = f' · Todoist task {task}' if task else ''
             age_label = f'{round(age, 2):g} h' if age is not None else 'age unavailable'
-            reference = hashlib.sha256(f'{venture}/{action}'.encode()).hexdigest()[:12]
-            lines.append(f'- {venture} · {age_label}{flag} · {step}{todoist} · ref {reference}')
+            lines.append(f'- {venture} · {age_label}{flag} · {step}{todoist}')
     incidents, flags, revision = health_summary(home, now)
     lines.extend(['', '## Company health', *table({'incidents': 'Health incidents'},
                   {'incidents': incidents}, object_(previous.get('health')))])

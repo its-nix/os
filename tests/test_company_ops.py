@@ -106,7 +106,7 @@ class DigestTests(unittest.TestCase):
     def test_oldest_revenue_decision_first_with_receipt_timings(self):
         for action, hours, revenue, extra in (
             ('routine', 48, False, {}), ('recent-sale', 2, True, {}),
-            ('old-sale', 30, True, {}), ('sent', 6, True, {
+            ('avery-chen-proposal', 30, True, {'todoist_task': '12345'}), ('sent', 6, True, {
                 'status': 'closed', 'outcome': 'executed', 'recorded_at': '2026-11-24T06:00:00Z',
                 'lead_received_at': '2026-11-24T01:00:00Z', 'draft_ready_at': '2026-11-24T01:30:00Z',
                 'founder_sent_at': '2026-11-24T03:00:00Z'}),
@@ -116,12 +116,12 @@ class DigestTests(unittest.TestCase):
                 'revenue_blocking': revenue, 'preview': 'private fixture preview', **extra})
         text = self.run_digest().stdout
         pending = [line for line in text.splitlines() if line.startswith('- demo ·')]
-        self.assertEqual([line.split(' · ')[1] for line in pending], ['30 h', '2 h', '48 h'])
-        self.assertEqual(len({line.rsplit(' · ref ', 1)[-1] for line in pending}), 3)
-        for line in pending:
-            self.assertRegex(line, r' · ref [0-9a-f]{12}$')
-        for private_id in ('old-sale', 'recent-sale', 'routine'):
-            self.assertNotIn(private_id, text)
+        self.assertEqual(pending, [
+            '- demo · 30 h · revenue blocker · founder to decide · Todoist task 12345',
+            '- demo · 2 h · revenue blocker · founder to decide',
+            '- demo · 48 h · founder to decide',
+        ])
+        self.assertNotIn('avery-chen', text)
         self.assertIn('30 h', text)
         self.assertIn('| Executed approvals | 1 |', text)
         self.assertIn('| Lead received → draft ready (min) | 30 |', text)
