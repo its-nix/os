@@ -39,6 +39,8 @@ MAX_ITEMS = 5
 MAX_BOARDS = 12
 OPEN = ('triage', 'todo', 'scheduled', 'ready', 'running', 'review')  # blocked waits for input: not agent work
 FAILURE_EVENTS = ('gave_up', 'crashed', 'spawn_failed', 'timed_out')
+CORRECTION_EVENTS = ('changes_requested',)
+CORRECTION_FIELDS = ('reason', 'comment', 'summary', 'message')
 LOCAL_APPROVAL = ('queued-local', 'submitting')
 KINDS = ('outcome', 'distill', 'improvement')
 DEFAULT_REPO = 'its-nix/os'
@@ -244,6 +246,21 @@ def distilled_signatures(tasks):
             if isinstance(t.get('title'), str) and t['title'].startswith(DISTILL_PREFIX)} - {''}
 
 
+def correction_text(payload):
+    """The text of a correction payload, or None when it is not a dict of string fields with at least one present."""
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return None
+    if not isinstance(payload, dict):
+        return None
+    given = [payload[k] for k in CORRECTION_FIELDS if k in payload]
+    if not given or not all(isinstance(v, str) for v in given):
+        return None
+    return ' '.join(given)
+
+
 def board_evidence(board, now, deadline, list_tasks, show_task):
     """Counts, repeated successful card patterns and repeated review corrections for one board."""
     try:
@@ -267,7 +284,7 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
     covered = distilled_signatures(tasks)
     patterns = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
                 for sig, ids in groups.items() if len(ids) >= MIN_REPEAT and normalize(sig) not in covered]
-    corrections, failures, partial = {}, {}, False
+    corrections, failures, partial, invalid = {}, {}, False, 0
     newest = sorted((t for t in tasks if t.get('status') != 'archived'),
                     key=lambda t: (-(t['created_at'] if isinstance(t.get('created_at'), (int, float)) else 0), t['id']))
     partial_scan = len(newest) > MAX_SHOW  # cards beyond the cap are never read: idle cannot be proven
@@ -284,32 +301,37 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
             partial = True
             continue
         for event in events:
-            kind = event.get('kind') if isinstance(event, dict) else None
             happened = parse_ts(event.get('created_at')) if isinstance(event, dict) else None
             if happened is None:  # malformed event or no usable timestamp: its window cannot be judged
                 partial = True
                 continue
+            kind = event.get('kind')
+            text = None
+            if not (isinstance(kind, str) and kind):  # an event of unknown kind cannot be classified
+                invalid += 1
+                continue
+            if kind in CORRECTION_EVENTS:
+                text = correction_text(event.get('payload'))
+                if text is None:  # a correction that cannot be read is not "no correction"
+                    invalid += 1
+                    continue
             if now - happened > timedelta(days=WINDOW_DAYS):
                 continue  # only the window counts, so an old correction cannot wake the loop forever
             if kind in FAILURE_EVENTS:
                 failures[kind] = failures.get(kind, 0) + 1
-            if kind == 'changes_requested':
-                payload = event.get('payload')
-                if isinstance(payload, str):
-                    try:
-                        payload = json.loads(payload)
-                    except ValueError:
-                        payload = {'reason': payload}
-                text = ' '.join(str(payload.get(k, '')) for k in ('reason', 'comment', 'summary', 'message')) \
-                    if isinstance(payload, dict) else ''
+            if text is not None:
                 sig = signature(text)
                 # Covered only by a `Distill: ` card carrying exactly this signature, never by partial overlap.
                 if sig and sig not in covered:
                     corrections.setdefault(sig, set()).add(str(task['id']))
     repeated = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
                 for sig, ids in corrections.items() if len(ids) >= MIN_REPEAT]
-    info = {'board': board, 'status': 'partial' if partial else 'ok', 'counts': dict(sorted(counts.items(), key=lambda kv: str(kv[0]))),
+    info = {'board': board, 'status': 'partial' if partial or invalid else 'ok', 'counts': dict(sorted(counts.items(), key=lambda kv: str(kv[0]))),
             'open': sum(counts.get(s, 0) for s in OPEN), 'failure_events': dict(sorted(failures.items()))}
+    if partial:
+        info['unread'] = True
+    if invalid:
+        info['invalid_events'] = invalid
     if partial_scan:
         info['partial_scan'] = True
     return info, patterns, repeated
@@ -379,8 +401,10 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
         if fired is None or now - fired > timedelta(days=HEARTBEAT_DAYS):
             reasons.append('charter review due')
     else:
-        if any(b['status'] == 'partial' for b in boards_info):
+        if any(b.get('unread') for b in boards_info):
             reasons.append('card details incomplete')  # corrections need every card's events
+        if any(b.get('invalid_events') for b in boards_info):
+            reasons.append('invalid_event')  # an event without a kind or a readable correction proves nothing
         if any(b.get('partial_scan') for b in boards_info):
             reasons.append('partial_scan')  # more live cards than the scan cap: some were never read
         if kind == 'improvement' and cron_invalid:

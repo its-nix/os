@@ -248,6 +248,36 @@ class EvidenceTests(unittest.TestCase):
         # The outcome gate decides on the board list, receipts and last fire, not on card events.
         self.assertFalse(evidence.collect(self.home, 'outcome', NOW, lambda b: self.tasks, timed_out, github=False)[1])
 
+    def test_events_without_a_kind_or_with_an_unreadable_correction_payload_wake_as_invalid_event(self):
+        self.card('t_a1', 'Write the interview guide')
+        recent = NOW.timestamp() - 3600
+        bad_events = [
+            {'created_at': recent},  # parseable timestamp, no kind
+            {'kind': '', 'created_at': recent}, {'kind': None, 'created_at': recent}, {'kind': 7, 'created_at': recent},
+            {'kind': 'changes_requested', 'created_at': recent},  # no payload
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': None},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': ['Missing tests']},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': 'not json'},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': '["Missing tests"]'},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': {}},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': {'reason': 7}},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': {'reason': ['x']}},
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': {'note': 'Missing tests'}},
+            {'kind': 'changes_requested', 'created_at': NOW.timestamp() - 90 * 86400, 'payload': 5},  # old ones too
+        ]
+        for event in bad_events:
+            for kind, home in (('distill', self.home), ('improvement', self.root)):
+                bundle, wake = evidence.collect(home, kind, NOW, lambda b: self.tasks,
+                                                lambda b, t, e=event: {'events': [e]}, github=False)
+                self.assertEqual((True, ['invalid_event']), (wake, bundle['wake_reasons']), (kind, event))
+                self.assertEqual('partial', bundle['boards'][0]['status'])
+        good = [{'kind': 'commented', 'created_at': recent},
+                {'kind': 'changes_requested', 'created_at': recent, 'payload': {'reason': 'Missing tests'}},
+                {'kind': 'changes_requested', 'created_at': recent, 'payload': '{"comment": "Missing tests"}'}]
+        bundle, wake = evidence.collect(self.home, 'distill', NOW, lambda b: self.tasks,
+                                        lambda b, t: {'events': good}, github=False)
+        self.assertEqual((False, []), (wake, bundle['wake_reasons']))  # valid events (one card: no repeat) stay idle
+
     def test_blank_or_unparseable_kanban_output_wakes_instead_of_reading_as_an_empty_board(self):
         import unittest.mock as mock
         self.card('t_a1', 'Write the interview guide')

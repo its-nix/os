@@ -912,8 +912,22 @@ GATE_LOOPS = ('outcome', 'distill', 'improvement')
 # Runs as the Hermes user inside its container: Hermes owns, and can already rewrite, everything it executes
 # from its profile directories, so these files are Hermes-owned too. Root never writes into those directories
 # (they are Hermes-writable, so no path check made as root can prove a root write stays where it was checked).
-INSTALL_SCRIPT = ('set -e; umask 022; dir="$1"; name="$2"; mode="$3"; mkdir -p "$dir"; tmp="$dir/.$name.$$"; '
-                  'trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$dir/$name"')
+INSTALL_SCRIPT = '\n'.join((
+    'set -e; umask 022; dir="$1"; name="$2"; mode="$3"; scripts="${dir%/*}"; profile="${scripts%/*}"',
+    # Never follow a link out of the profile: refuse before any write.
+    'for p in "$profile" "$scripts" "$dir"; do',
+    '  if [ -L "$p" ]; then echo "refusing symlinked $p" >&2; exit 1; fi',
+    'done',
+    # An older deployment created this directory as root (0755): uid 10000 cannot write into it, but it can
+    # rename it aside within its own writable parent, then recreate the same path.
+    'if [ -d "$dir" ] && ! { [ -w "$dir" ] && [ -x "$dir" ]; }; then',
+    '  mv "$dir" "$dir.root-legacy-$(date -u +%Y%m%dT%H%M%SZ)-$$"',
+    'fi',
+    'mkdir -p "$dir"; cd -P "$dir"',
+    'if [ "$(pwd -P)" != "$dir" ]; then echo "refusing $dir: resolves elsewhere" >&2; exit 1; fi',
+    # Stage with noclobber (O_EXCL) inside the verified directory and rename within it.
+    'set -C; tmp=".$name.$$"; trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$name"',
+))
 
 
 def _hermes_install(run, home, name, text, mode):

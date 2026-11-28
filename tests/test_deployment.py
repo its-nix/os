@@ -854,7 +854,7 @@ class DeploymentTests(unittest.TestCase):
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
-            directory = Path(td) / 'profiles/acme/scripts/nix-os'  # parents absent: created by the script
+            directory = Path(td).resolve() / 'profiles/acme/scripts/nix-os'  # parents absent: created by the script
             for text, mode in (('first\n', '755'), ('second\n', '644')):
                 subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), 'gate.py', mode],
                                input=text, text=True, check=True)
@@ -864,6 +864,56 @@ class DeploymentTests(unittest.TestCase):
             failed = subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', '/proc/none/x', 'gate.py', '755'],
                                     input='x', text=True, capture_output=True)
             self.assertNotEqual(0, failed.returncode)
+
+    def install(self, directory, text='new\n', name='health.py', mode='755'):
+        return subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), name, mode],
+                              input=text, text=True, capture_output=True)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can always write: the root-owned directory cannot be simulated')
+    def test_hermes_install_script_upgrades_a_root_owned_legacy_directory_in_place(self):
+        with tempfile.TemporaryDirectory() as td:
+            profile = Path(td).resolve()
+            directory = profile / 'scripts/nix-os'
+            directory.mkdir(parents=True)
+            (directory / 'health.py').write_text('old root-owned\n')
+            directory.chmod(0o555)  # what the previous root installer left: uid 10000 cannot create files here
+            self.addCleanup(lambda: [p.chmod(0o755) for p in profile.glob('scripts/nix-os*') if p.is_dir()])
+            self.assertFalse(os.access(directory, os.W_OK))
+            done = self.install(directory)
+            self.assertEqual(0, done.returncode, done.stderr)
+            self.assertEqual('new\n', (directory / 'health.py').read_text())  # the very same path, now writable
+            self.assertTrue(os.access(directory, os.W_OK))
+            legacy = list((profile / 'scripts').glob('nix-os.root-legacy-*'))
+            self.assertEqual(1, len(legacy))
+            self.assertEqual('old root-owned\n', (legacy[0] / 'health.py').read_text())  # preserved aside
+            self.assertEqual({'nix-os', legacy[0].name}, {p.name for p in (profile / 'scripts').iterdir()})
+            again = self.install(directory, 'newer\n')  # a writable directory is simply reused
+            self.assertEqual(0, again.returncode, again.stderr)
+            self.assertEqual('newer\n', (directory / 'health.py').read_text())
+            self.assertEqual(1, len(list((profile / 'scripts').glob('nix-os.root-legacy-*'))))
+
+    def test_hermes_install_script_refuses_symlinked_profile_scripts_or_nix_os_directories(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            outside = root / 'outside'
+            outside.mkdir()
+            cases = {}
+            real = root / 'real-profile'
+            real.mkdir()
+            (real / 'scripts').symlink_to(outside, target_is_directory=True)
+            cases['scripts'] = real / 'scripts/nix-os'
+            second = root / 'second-profile/scripts'
+            second.mkdir(parents=True)
+            (second / 'nix-os').symlink_to(outside, target_is_directory=True)
+            cases['nix-os'] = second / 'nix-os'
+            (root / 'linked-profile').symlink_to(outside, target_is_directory=True)
+            cases['profile'] = root / 'linked-profile/scripts/nix-os'
+            for label, directory in cases.items():
+                with self.subTest(link=label):
+                    done = self.install(directory)
+                    self.assertNotEqual(0, done.returncode)
+                    self.assertIn('refusing', done.stderr)
+                    self.assertEqual([], list(outside.iterdir()))  # nothing written, nothing created through the link
 
     def test_crm_is_opt_in_and_its_secrets_are_generated_once(self):
         with tempfile.TemporaryDirectory() as td:
