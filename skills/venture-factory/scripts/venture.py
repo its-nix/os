@@ -56,6 +56,8 @@ BUDGETS = {
 FACTORY = '/opt/data/skills/nix-os/venture-factory/scripts/venture.py'
 CONSTRAINT = re.compile(r'^#{1,6} Current constraint\s*$', re.MULTILINE)
 RETIRED_KEYS = re.compile(r'^\s*(?:export\s+)?(?:MCP_T3_API_KEY|TWENTY_API_KEY)\s*=')
+VAULT_SCRIPT = HERE.parent.parent / 'google-drive' / 'scripts' / 'vault.py'
+VAULT_RECEIPT = 'knowledge-vault.json'
 
 
 class Refusal(ValueError):
@@ -795,6 +797,54 @@ def ensure_mission(hermes, registry, manifest):
     registry.save(manifest)
 
 
+def ensure_knowledge_vault(hermes, registry, manifest):
+    """Reconcile the private Drive projection from the approved registry package."""
+    vid = manifest['id']
+    if hermes.dry_run:
+        hermes.planned.append(['vault', 'ensure-venture', vid])
+        return
+
+    directory = registry.path(vid)
+    receipt_path = directory / VAULT_RECEIPT
+    if receipt_path.is_symlink():
+        raise Refusal('Knowledge vault receipt path is a symlink; refusing to write through it')
+
+    summary = {'status': 'pending', 'path': f'Nix/Ventures/{vid}', 'receipt': VAULT_RECEIPT}
+    script = Path(os.environ.get('VAULT_SCRIPT', str(VAULT_SCRIPT)))
+    cmd = [sys.executable, str(script), 'ensure-venture', vid,
+           f'--name={manifest["name"]}', f'--mission={manifest["mission"]}', '--receipt', str(receipt_path),
+           '--prd', str(directory / 'PRD.md'), '--gtm', str(directory / 'GTM.md')]
+    reason = 'vault helper script not installed'
+    if script.is_file():
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                                    env=dict(os.environ, HERMES_HOME=str(hermes.home)))
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                if not isinstance(data, dict) or data.get('status') not in ('provisioned', 'cached'):
+                    raise ValueError('Invalid vault result')
+                # The helper validates and redacts cached data before emitting it.
+                summary.update({k: data[k] for k in ('status', 'folder_id_sha256', 'index_note',
+                                                    'recorded_at', 'documents') if k in data})
+            elif result.returncode == 2:
+                reason = 'Drive unavailable or unauthenticated'
+            else:
+                reason = f'vault provisioning failed (exit {result.returncode})'
+        except (OSError, subprocess.TimeoutExpired):
+            reason = 'vault helper unavailable'
+        except ValueError:
+            reason = 'vault helper returned an invalid result'
+
+    if summary['status'] == 'pending':
+        summary.update(reason=reason, recorded_at=now())
+        if not receipt_path.exists():
+            pending = {**summary, 'schema_version': SCHEMA_VERSION, 'venture': vid}
+            atomic_write(receipt_path, json.dumps(pending, indent=2) + '\n')
+        print(f'venture: knowledge vault {summary["path"]} pending ({reason})', file=sys.stderr)
+    manifest.setdefault('provisioning', {})['knowledge_vault'] = summary
+    registry.save(manifest)
+
+
 def create(args, hermes, registry):
     validate_id(args.id)
     packs = sorted(set(CORE_PACKS) | set(args.pack or DEFAULT_PACKS))
@@ -832,10 +882,12 @@ def create(args, hermes, registry):
         registry.save(manifest)
         if manifest['lifecycle'] == 'paused':
             reconcile_lifecycle(hermes, registry, manifest)
+            ensure_knowledge_vault(hermes, registry, manifest)
             registry.save(manifest)
             return manifest
         if not manifest.get('held_board'):
             ensure_board(hermes, registry, manifest)
+        ensure_knowledge_vault(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
             ensure_loops(hermes, registry, manifest, activate=False)  # pre-commit: created paused
         ensure_mission(hermes, registry, manifest)
@@ -890,6 +942,7 @@ def plan(args, hermes, registry, packs):
         hermes.run('profile', 'create', args.id)
     ensure_soul(hermes, manifest)
     ensure_board(hermes, registry, manifest)
+    ensure_knowledge_vault(hermes, registry, manifest)
     ensure_loops(hermes, registry, manifest, activate=False)
     ensure_mission(hermes, registry, manifest)
     return {'dry_run': True, 'planned': [' '.join(c[1:6]) for c in hermes.planned]}

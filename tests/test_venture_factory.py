@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
@@ -130,7 +131,7 @@ class VentureFactoryTests(unittest.TestCase):
         fake = Path(self.td.name) / 'hermes'
         fake.write_text(FAKE)
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-        self.env = patch_env({'HERMES_BIN': str(fake)})
+        self.env = patch_env({'HERMES_BIN': str(fake), 'GWS_BIN': str(Path(self.td.name) / 'no-gws')})
         self.env.__enter__()
         spec = importlib.util.spec_from_file_location('venture', TOOL)
         self.v = importlib.util.module_from_spec(spec)
@@ -827,6 +828,204 @@ class VentureFactoryTests(unittest.TestCase):
         for legacy in ('pulse', 'algua', 'meabeclick', 'nixvert'):
             self.assertNotIn(legacy, text)
 
+    def _fake_drive(self):
+        spec = importlib.util.spec_from_file_location('test_vault_helper', ROOT / 'tests/test_vault.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        drive_dir = Path(self.td.name) / 'drive'
+        drive_dir.mkdir(exist_ok=True)
+        return mod.FakeDriveHarness(drive_dir)
+
+    def test_vault_provisioning_accepts_dash_prefixed_name_and_mission(self):
+        drive = self._fake_drive()
+        with patch_env({'PATH': f"{drive.bin_dir}:{os.environ['PATH']}", 'GWS_BIN': None,
+                        'FAKE_GWS_STATE': str(drive.state_path), 'FAKE_GWS_LOG': str(drive.log_path)}):
+            self.assertEqual(0, self.create('acme', '--name=-Pilot', '--mission=-Explore'))
+        self.assertEqual('provisioned', self.manifest()['provisioning']['knowledge_vault']['status'])
+        note = drive.find_by_path('Nix/Ventures/acme/README.md')['content']
+        self.assertIn('-Pilot', note)
+        self.assertIn('-Explore', note)
+
+    def test_create_provisions_drive_folder_records_redacted_receipt_and_reuses_on_retry(self):
+        drive = self._fake_drive()
+        with patch_env({
+            'PATH': f"{drive.bin_dir}:{os.environ.get('PATH', '')}",
+            'FAKE_GWS_STATE': str(drive.state_path),
+            'FAKE_GWS_LOG': str(drive.log_path),
+            'GWS_BIN': None,
+        }):
+            self.assertEqual(0, self.create())
+            m = self.manifest()
+            kv = m['provisioning']['knowledge_vault']
+            self.assertEqual('provisioned', kv['status'])
+            self.assertEqual('Nix/Ventures/acme', kv['path'])
+            self.assertEqual(64, len(kv['folder_id_sha256']))
+            receipt_file = self.home / 'ventures/acme/knowledge-vault.json'
+            self.assertTrue(receipt_file.is_file())
+            raw_receipt = receipt_file.read_text()
+            raw_manifest = (self.home / 'ventures/acme/manifest.json').read_text()
+            for fid in drive.all_ids():
+                self.assertNotIn(fid, raw_receipt)
+                self.assertNotIn(fid, raw_manifest)
+            readme = drive.find_by_path('Nix/Ventures/acme/README.md')
+            self.assertIsNotNone(readme)
+            self.assertIn('[PRD](PRD.md)', readme['content'])
+            self.assertIn('[GTM](GTM.md)', readme['content'])
+
+            self.discord_config()
+            self.assertEqual(0, self.bind())
+            binding = self.manifest()['integrations']['discord']
+            routes = self.discord_routes()
+
+            # Retry verifies Drive without duplicating artifacts or disturbing the binding.
+            drive.clear_calls()
+            self.assertEqual(0, self.create())
+            self.assertEqual(binding, self.manifest()['integrations']['discord'])
+            self.assertEqual(routes, self.discord_routes())
+            self.assertTrue(drive.calls())
+            self.assertFalse(any(c[:3] == ['drive', 'files', 'create'] for c in drive.calls()))
+            self.assertEqual(kv['folder_id_sha256'], self.manifest()['provisioning']['knowledge_vault']['folder_id_sha256'])
+
+            # Lifecycle transitions reconcile Discord while leaving the vault alone.
+            drive.clear_calls()
+            receipt = receipt_file.read_bytes()
+            for command, enabled in (('pause', False), ('resume', True), ('retire', False)):
+                with self.subTest(command=command):
+                    self.assertEqual(0, self.call(command, '--id', 'acme'))
+                    self.assertEqual([{**routes[0], 'enabled': enabled}], self.discord_routes())
+                    self.assertEqual(receipt, receipt_file.read_bytes())
+                    self.assertEqual([], drive.calls())
+            self.assertIsNotNone(drive.find_by_path('Nix/Ventures/acme/README.md'))
+
+    def test_create_retries_missing_vault_path_and_reports_ambiguous_root(self):
+        drive = self._fake_drive()
+        with patch_env(dict(drive.env(), GWS_BIN=str(drive.bin_dir / 'gws'))):
+            self.assertEqual(0, self.create())
+            original = self.manifest()['provisioning']['knowledge_vault']['folder_id_sha256']
+            state = drive.load_state()
+            old_folder = drive.find_by_path('Nix/Ventures/acme')
+            state['files'][old_folder['id']]['parents'] = ['root']
+            drive.reset_state(state)
+            self.assertEqual(0, self.create())
+            repaired = self.manifest()['provisioning']['knowledge_vault']
+            self.assertEqual('provisioned', repaired['status'])
+            self.assertNotEqual(original, repaired['folder_id_sha256'])
+            self.assertIsNotNone(drive.find_by_path('Nix/Ventures/acme/README.md'))
+
+            state = drive.load_state()
+            repaired_folder = drive.find_by_path('Nix/Ventures/acme')
+            state['files'][repaired_folder['id']]['trashed'] = True
+            drive.reset_state(state)
+            self.assertEqual(0, self.create())
+            self.assertNotEqual(repaired['folder_id_sha256'],
+                                self.manifest()['provisioning']['knowledge_vault']['folder_id_sha256'])
+
+            drive.add_item('drv_other_root', 'Nix', 'application/vnd.google-apps.folder', 'root')
+            drive.clear_calls()
+            self.assertEqual(0, self.create())
+            self.assertEqual('pending', self.manifest()['provisioning']['knowledge_vault']['status'])
+            self.assertFalse(any(c[:3] == ['drive', 'files', 'create'] for c in drive.calls()))
+
+    def test_create_reports_cached_when_offline_without_copying_untrusted_receipt_fields(self):
+        drive = self._fake_drive()
+        with patch_env(dict(drive.env(), GWS_BIN=str(drive.bin_dir / 'gws'))):
+            self.assertEqual(0, self.create())
+            receipt = self.home / 'ventures/acme/knowledge-vault.json'
+            data = json.loads(receipt.read_text())
+            raw_id = drive.find_by_path('Nix/Ventures/acme')['id']
+            data.update(index_note=raw_id, recorded_at=raw_id, extra=raw_id)
+            receipt.write_text(json.dumps(data))
+            with patch_env({'FAKE_GWS_EXIT': '2'}):
+                self.assertEqual(0, self.create())
+            kv = self.manifest()['provisioning']['knowledge_vault']
+            self.assertEqual('cached', kv['status'])
+            self.assertNotIn(raw_id, json.dumps(kv))
+
+    def test_create_projects_approved_package_without_overwriting_founder_edits(self):
+        drive = self._fake_drive()
+        with patch_env(dict(drive.env(), GWS_BIN=str(drive.bin_dir / 'gws'))):
+            self.assertEqual(0, self.create())
+            directory = self.home / 'ventures/acme'
+            for name in ('PRD.md', 'GTM.md'):
+                projected = drive.find_by_path(f'Nix/Ventures/acme/{name}')
+                self.assertIsNotNone(projected)
+                self.assertEqual((directory / name).read_text(), projected['content'])
+                receipt = json.loads((directory / 'knowledge-vault.json').read_text())
+                self.assertEqual('created', receipt['documents'][name]['action'])
+                self.assertEqual(hashlib.sha256((directory / name).read_bytes()).hexdigest(),
+                                 receipt['documents'][name]['expected_sha256'])
+
+            prd = drive.find_by_path('Nix/Ventures/acme/PRD.md')
+            custom = '# Founder-edited PRD\n'
+            state = drive.load_state()
+            state['files'][prd['id']]['content'] = custom
+            drive.reset_state(state)
+            self.assertEqual(0, self.create())
+            self.assertEqual(custom, drive.find_by_path('Nix/Ventures/acme/PRD.md')['content'])
+            self.assertNotEqual(custom, (directory / 'PRD.md').read_text())
+            documents = self.manifest()['provisioning']['knowledge_vault']['documents']
+            self.assertEqual('differs', documents['PRD.md']['action'])
+            self.assertEqual(hashlib.sha256(custom.encode()).hexdigest(), documents['PRD.md']['actual_sha256'])
+            self.assertEqual('unchanged', documents['GTM.md']['action'])
+
+    def test_paused_create_retry_repairs_vault_without_admitting_work(self):
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        held_board = self.manifest()['held_board']
+        drive = self._fake_drive()
+        with patch_env(dict(drive.env(), GWS_BIN=str(drive.bin_dir / 'gws'))):
+            self.assertEqual(0, self.create())
+        manifest = self.manifest()
+        self.assertEqual('provisioned', manifest['provisioning']['knowledge_vault']['status'])
+        self.assertEqual('paused', manifest['lifecycle'])
+        self.assertEqual(held_board, manifest['held_board'])
+        self.assertTrue((self.home / held_board / 'kanban.db').is_file())
+        self.assertFalse((self.home / 'kanban/boards/acme').exists())
+        self.assertTrue(all(job['state'] == 'paused' for job in self.jobs()))
+
+    def test_create_tolerates_gws_unavailable_and_reconciles_pending_on_retry(self):
+        # Default setUp points GWS_BIN to a missing binary: create succeeds and records pending.
+        self.assertEqual(0, self.create())
+        m = self.manifest()
+        self.assertEqual('pending', m['provisioning']['knowledge_vault']['status'])
+        receipt = json.loads((self.home / 'ventures/acme/knowledge-vault.json').read_text())
+        self.assertEqual('pending', receipt['status'])
+
+        # Once gws is available on PATH, retry reconciles pending -> provisioned.
+        drive = self._fake_drive()
+        with patch_env({
+            'PATH': f"{drive.bin_dir}:{os.environ.get('PATH', '')}",
+            'FAKE_GWS_STATE': str(drive.state_path),
+            'FAKE_GWS_LOG': str(drive.log_path),
+            'GWS_BIN': None,
+        }):
+            self.assertEqual(0, self.create())
+            self.assertEqual('provisioned', self.manifest()['provisioning']['knowledge_vault']['status'])
+            self.assertIsNotNone(drive.find_by_path('Nix/Ventures/acme/README.md'))
+
+    def test_create_reuses_partially_provisioned_drive_folder_and_dry_run_skips_gws(self):
+        drive = self._fake_drive()
+        drive.add_item('drv_ventures', 'Ventures', 'application/vnd.google-apps.folder', 'drv_nix_owned')
+        drive.add_item('drv_acme', 'acme', 'application/vnd.google-apps.folder', 'drv_ventures')
+        with patch_env({
+            'PATH': f"{drive.bin_dir}:{os.environ.get('PATH', '')}",
+            'FAKE_GWS_STATE': str(drive.state_path),
+            'FAKE_GWS_LOG': str(drive.log_path),
+            'GWS_BIN': None,
+        }):
+            self.assertEqual(0, self.create('acme', '--dry-run'))
+            self.assertEqual([], drive.calls())
+            self.assertFalse((self.home / 'ventures/acme/knowledge-vault.json').exists())
+
+            self.assertEqual(0, self.create('acme'))
+            acme_folders = [
+                f for f in drive.load_state()['files'].values()
+                if f['name'] == 'acme' and f['mimeType'] == 'application/vnd.google-apps.folder'
+            ]
+            self.assertEqual(1, len(acme_folders))
+            self.assertIsNotNone(drive.find_by_path('Nix/Ventures/acme/README.md'))
+            self.assertEqual('provisioned', self.manifest()['provisioning']['knowledge_vault']['status'])
+
 
 class patch_env:
     def __init__(self, values):
@@ -835,7 +1034,10 @@ class patch_env:
     def __enter__(self):
         for k, v in self.values.items():
             self.saved[k] = os.environ.get(k)
-            os.environ[k] = v
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def __exit__(self, *exc):
         for k, v in self.saved.items():
