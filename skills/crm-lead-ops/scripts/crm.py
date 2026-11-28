@@ -43,12 +43,26 @@ def title_lock(title):
         yield
 
 
+class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    @staticmethod
+    def origin(url):
+        parts = urllib.parse.urlsplit(url)
+        default_port = {'https': 443, 'http': 80}.get(parts.scheme)
+        return parts.scheme, parts.hostname, parts.port if parts.port is not None else default_port
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.origin(req.full_url) != self.origin(newurl):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class Twenty:
     def __init__(self, url=None, key=None, opener=None):
         self.url = (url or os.environ.get('TWENTY_URL') or DEFAULT_URL).rstrip('/')
         self.key = key or os.environ.get('TWENTY_API_KEY')
         if not self.key:
             raise SystemExit('TWENTY_API_KEY is not configured for this venture lead (blocked: founder setup)')
+        self.transport = urllib.request.build_opener(SameOriginRedirect())
         self.opener = opener or self._http
 
     def _http(self, method, path, body=None):
@@ -56,7 +70,7 @@ class Twenty:
                                          data=json.dumps(body).encode() if body is not None else None,
                                          headers={'Authorization': 'Bearer ' + self.key,
                                                   'Content-Type': 'application/json'})
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with self.transport.open(request, timeout=30) as response:
             return json.load(response)
 
     @staticmethod

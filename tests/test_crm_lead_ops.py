@@ -71,6 +71,18 @@ class CrmTests(unittest.TestCase):
             self.crm_mod.main(list(argv), crm=self.crm)
         return json.loads(out.getvalue())
 
+    def test_authenticated_redirects_stay_on_the_original_origin(self):
+        request = self.crm_mod.urllib.request.Request('https://crm.example/start',
+                                                      headers={'Authorization': 'Bearer fixture'})
+        redirect = next(handler for handler in self.crm.transport.handlers
+                        if isinstance(handler, self.crm_mod.SameOriginRedirect))
+        for destination in ('http://crm.example/end', 'https://other.example/end',
+                            'https://crm.example:8443/end'):
+            with self.subTest(destination=destination):
+                self.assertIsNone(redirect.redirect_request(request, None, 302, '', {}, destination))
+        same = redirect.redirect_request(request, None, 302, '', {}, 'https://crm.example:443/end')
+        self.assertEqual(same.get_header('Authorization'), 'Bearer fixture')
+
     def test_intake_is_idempotent_and_qualification_logs_evidence(self):
         a = self.run_cli('intake', '--email', 'owner@bakery.example', '--first', 'Dana', '--company', 'Crumb', '--source', 'referral')
         b = self.run_cli('intake', '--email', 'owner@bakery.example', '--first', 'Dana')
