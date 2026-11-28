@@ -1,14 +1,17 @@
-from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +19,177 @@ spec = importlib.util.spec_from_file_location('health', ROOT / 'skills/company-o
 health = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(health)
 NOW = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+SCRIPTS = ROOT / 'skills/company-ops/scripts'
+
+
+class DigestTests(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.home = Path(td.name)
+        self.manifest = {'id': 'demo', 'board': 'demo', 'lifecycle': 'operating',
+                         'integrations': {'crm': {'enabled': False}}, 'outcome_metrics': {'revenue': 0}}
+        self.write('ventures/demo/manifest.json', self.manifest)
+
+    def write(self, relative, data):
+        path = self.home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    def run_digest(self, now=NOW, *args, script=SCRIPTS / 'digest.py', **env):
+        defaults = dict(os.environ, HERMES_HOME=str(self.home), HERMES_BIN='/missing-hermes',
+                        TWENTY_API_KEY='unused-fixture-key')
+        return subprocess.run([sys.executable, str(script), '--at', now.isoformat(), *args],
+                              env={**defaults, **env}, capture_output=True, text=True)
+
+    def test_scorecard_tracks_previous_value_and_distinguishes_zero_from_unknown(self):
+        first = self.run_digest()
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertIn('| Revenue | 0 | unavailable | unavailable |', first.stdout)
+        self.assertIn('| Paying customers | unavailable | unavailable | unavailable |', first.stdout)
+        self.assertIn('| Blocked cards | unavailable | unavailable | unavailable |', first.stdout)
+        self.assertLess(first.stdout.index('| Revenue'), first.stdout.index('| Blocked cards'))
+        self.assertIn('CRM disabled', first.stdout)
+        self.manifest['outcome_metrics']['revenue'] = 12
+        self.write('ventures/demo/manifest.json', self.manifest)
+        second = self.run_digest(NOW + timedelta(days=1), '--preview')
+        self.assertEqual(0, second.returncode, second.stderr)
+        self.assertIn('| Revenue | 12 | 0 | +12 |', second.stdout)
+        self.assertEqual(second.stdout, self.run_digest(NOW + timedelta(days=1), '--preview').stdout)
+
+    def test_installed_digest_uses_venture_credentials_and_renders_crm(self):
+        self.manifest.update(lead_profile='demo', integrations={'crm': {'enabled': True}})
+        self.write('ventures/demo/manifest.json', self.manifest)
+        installed = self.home / 'scripts/nix-os'
+        installed.mkdir(parents=True)
+        for name in ('digest.py', 'health.py'):
+            shutil.copyfile(SCRIPTS / name, installed / name)
+        shutil.copyfile(ROOT / 'skills/crm-lead-ops/scripts/crm.py', installed / 'crm.py')
+        profile = self.home / 'profiles/demo'
+        profile.mkdir(parents=True)
+        settings = profile / '.env'
+        settings.write_text('TWENTY_API_KEY=\n')
+        script = installed / 'digest.py'
+        result = self.run_digest(NOW, '--preview', script=script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CRM unavailable', result.stdout)
+
+        requests = []
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.headers.get('Authorization'))
+                obj = self.path.split('?', 1)[0].rsplit('/', 1)[-1]
+                rows = ([{'id': 'one', 'stage': 'SCREENING', 'createdAt': (NOW - timedelta(hours=1)).isoformat()}]
+                        if obj == 'opportunities' else [])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'data': {obj: rows}}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(('127.0.0.1', 0), Endpoint) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                settings.write_text(f'TWENTY_URL=http://127.0.0.1:{server.server_port}\nTWENTY_API_KEY="profile-key"\n')
+                result = self.run_digest(NOW, '--preview', script=script)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(requests), {'Bearer profile-key'})
+        for expected in ('| New leads | 1 |', '| Qualified leads | 1 |', 'CRM stages · NEW 0, SCREENING 1'):
+            self.assertIn(expected, result.stdout)
+        self.assertNotIn('profile-key', result.stdout + result.stderr)
+
+    def test_oldest_revenue_decision_first_with_receipt_timings(self):
+        for action, hours, revenue, extra in (
+            ('routine', 48, False, {}), ('recent-sale', 2, True, {}),
+            ('avery-chen-proposal', 30, True, {'todoist_task': 'avery-chen'}), ('sent', 6, True, {
+                'status': 'closed', 'outcome': 'executed', 'recorded_at': '2026-11-24T06:00:00Z',
+                'lead_received_at': '2026-11-24T01:00:00Z', 'draft_ready_at': '2026-11-24T01:30:00Z',
+                'founder_sent_at': '2026-11-24T03:00:00Z'}),
+        ):
+            self.write(f'ventures/demo/actions/{action}.json', {
+                'action_id': action, 'status': 'awaiting-founder', 'requested_at': (NOW - timedelta(hours=hours)).isoformat(),
+                'revenue_blocking': revenue, 'preview': 'private fixture preview', **extra})
+        text = self.run_digest().stdout
+        pending = [line for line in text.splitlines() if line.startswith('- demo ·')]
+        self.assertEqual(pending, [
+            '- demo · 30 h · revenue blocker · founder to decide',
+            '- demo · 2 h · revenue blocker · founder to decide',
+            '- demo · 48 h · founder to decide',
+        ])
+        self.assertNotIn('avery-chen', text)
+        self.assertIn('30 h', text)
+        self.assertIn('| Executed approvals | 1 |', text)
+        self.assertIn('| Lead received → draft ready (min) | 30 |', text)
+        self.assertIn('| Draft ready → founder sent (min) | 90 |', text)
+        self.assertNotIn('private fixture preview', text)
+
+    def test_only_matching_queue_record_supplies_task_reference(self):
+        spec = importlib.util.spec_from_file_location('digest', SCRIPTS / 'digest.py')
+        digest = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'health': health}):
+            spec.loader.exec_module(digest)
+        key = 'a' * 32
+        row = {'action_id': 'sale', 'status_key': key, 'todoist_task': 'legacy-name'}
+        record = {'status': 'open', 'action_id': 'sale', 'venture': 'demo'}
+        with patch.object(digest, 'QUEUE', self.home):
+            for fields, expected in (({}, None), ({'todoist_task': '12345'}, '12345'),
+                                     ({'venture': 'other', 'todoist_task': '12345'}, None)):
+                self.write(f'{key}.json', {**record, **fields})
+                self.assertEqual(digest.receipt_status(row, 'demo')[1], expected)
+
+    def test_missing_and_empty_receipt_directories_are_distinct(self):
+        missing = self.run_digest(NOW, '--preview')
+        (self.home / 'ventures/demo/actions').mkdir()
+        empty = self.run_digest(NOW, '--preview')
+        for metric in ('Pending decisions', 'Requested approvals', 'Executed approvals', 'Declined approvals'):
+            self.assertIn(f'| {metric} | unavailable |', missing.stdout)
+            self.assertIn(f'| {metric} | 0 |', empty.stdout)
+
+    def test_existing_cron_migrates_without_recreating_or_rescheduling(self):
+        self.write('cron/jobs.json', {'jobs': [{'id': 'existing', 'name': 'nix-founder-digest', 'no_agent': False},
+                                               {'name': 'nix-company-health'}, {'name': 'nix-improvement'}]})
+        spec = importlib.util.spec_from_file_location('setup_loops', SCRIPTS / 'setup_loops.py')
+        setup = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(setup)
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home), 'HERMES_BIN': 'hermes'}), \
+                patch.object(setup.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(0, setup.main(['--reconcile']))
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(['hermes', '-p', 'default', 'cron', 'edit', 'existing'], command[:6])
+        self.assertIn('--no-agent', command)
+        self.assertNotIn('--schedule', command)
+
+    def test_native_board_health_and_optional_github_counts(self):
+        self.manifest['integrations']['github_repo'] = 'fixture/sample'
+        self.write('ventures/demo/manifest.json', self.manifest)
+        self.write('ventures/other/manifest.json', {'id': 'other', 'board': 'other', 'lifecycle': 'retired'})
+        self.write('nix/health.json', {'backup_last_success': (NOW - timedelta(days=2)).isoformat(),
+                                      'deployed_at': (NOW - timedelta(hours=1)).isoformat(),
+                                      'deployed_revision': 'a' * 40, 'deploy_attempt_status': 'failed'})
+        cli = self.home / 'hermes'
+        board = [{'status': 'blocked'}, {'status': 'done'}, {'status': 'in_progress',
+                 'started_at': (NOW - timedelta(hours=25)).timestamp()},
+                 {'status': 'running', 'started_at': (NOW - timedelta(hours=30)).timestamp()},  # live Hermes state
+                 {'status': 'running', 'started_at': 0}]  # unset start is not stalled
+        cli.write_text(f'#!/bin/sh\ncase "$5" in\n demo) printf "%s\\n" \'{json.dumps(board)}\';;\n'
+                       ' other) printf "[]\\n";;\n *) exit 2;;\nesac\n')
+        gh = self.home / 'gh'
+        gh.write_text('#!/bin/sh\nprintf \'[{"number":2,"mergedAt":"2026-11-24T00:00:00Z"}]\\n\'\n')
+        for executable in (cli, gh):
+            executable.chmod(0o755)
+        result = self.run_digest(HERMES_BIN=str(cli), PATH=f'{self.home}{os.pathsep}{os.environ["PATH"]}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        for line in ('| Blocked cards | 1 |', '| Stalled cards | 2 |', '| Done cards | 1 |',
+                     '| Blocked cards | 0 |', '| Health incidents | 2 |', '| Merged PRs | 1 |',
+                     '## other · retired', 'Last verified deployed revision · aaaaaaaaaaaa'):
+            self.assertIn(line, result.stdout)
 
 
 def load(name):
@@ -246,6 +420,16 @@ class EvidenceTests(unittest.TestCase):
             bundle, wake = self.run_gate(kind)
             self.assertFalse(wake, kind)
             self.assertEqual('{"wakeAgent": false}', evidence.render(bundle, wake))
+
+    def test_default_outcome_heartbeat_uses_its_own_job_history(self):
+        cron = self.root / 'cron'
+        (cron / 'jobs.json').write_text(json.dumps({'jobs': [{'id': 'o1', 'name': 'default-outcome'}]}))
+        # A fresh named-profile run with the same job ID cannot satisfy the default heartbeat.
+        self.assertIn('charter review due', self.run_gate('outcome', self.root)[0]['wake_reasons'])
+        (cron / 'usage_audit.jsonl').write_text(json.dumps({
+            'ts': (NOW - timedelta(hours=2)).isoformat(), 'job_id': 'o1', 'total_tokens': 20,
+        }) + '\n')
+        self.assertFalse(self.run_gate('outcome', self.root)[1])
 
     def test_outcome_gate_wakes_on_open_work_approvals_and_overdue_review(self):
         self.card('t_a1', 'Write the interview guide', status='ready')
@@ -518,13 +702,17 @@ class EvidenceTests(unittest.TestCase):
         fake = self.root / 'hermes'
         fake.write_text(f'#!{sys.executable}\nprint("[]")\n')
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
-        scripts = self.home / 'scripts/nix-os'
-        scripts.mkdir(parents=True)
-        gate = scripts / 'gate-distill.py'
-        gate.write_text((ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text())
-        env = dict(os.environ, HERMES_BIN=str(fake), HERMES_HOME=str(self.root))  # a routed job may carry the launch home
-        out = subprocess.run([sys.executable, '-I', str(gate), '--now', NOW.isoformat()], capture_output=True, text=True, env=env)
-        self.assertEqual((0, '{"wakeAgent": false}'), (out.returncode, out.stdout.strip()))
+        # The named profile has a recent outcome run. Falling back to the launch home
+        # would incorrectly wake this job for an overdue charter review.
+        env = dict(os.environ, HERMES_BIN=str(fake), HERMES_HOME=str(self.root))
+        for directory in ('nix-gates', 'nix-os'):
+            with self.subTest(directory=directory):
+                gate = self.home / 'scripts' / directory / 'gate-outcome.py'
+                gate.parent.mkdir(parents=True)
+                gate.write_bytes((SCRIPTS / 'collect_evidence.py').read_bytes())
+                out = subprocess.run([sys.executable, '-I', str(gate), '--now', NOW.isoformat()],
+                                     capture_output=True, text=True, env=env)
+                self.assertEqual((0, '{"wakeAgent": false}'), (out.returncode, out.stdout.strip()))
 
 
 class LoopContractTests(unittest.TestCase):
@@ -547,7 +735,7 @@ class LoopContractTests(unittest.TestCase):
 
     def test_lnx_improvement_job_carries_the_gate_and_the_distillation_rule(self):
         job = next(j for j in setup_loops.JOBS if j['name'] == 'nix-improvement')
-        self.assertEqual('nix-os/gate-improvement.py', job['script'])
+        self.assertEqual('nix-gates/gate-improvement.py', job['script'])
         self.assertIn('Deterministic-first', job['prompt'])
         self.assertNotIn('script', next(j for j in setup_loops.JOBS if j['name'] == 'nix-company-health'))
 
@@ -559,7 +747,7 @@ class LoopContractTests(unittest.TestCase):
             fake.write_text(f'#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n')
             fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
             env = dict(os.environ, HERMES_HOME=str(home), HERMES_BIN=str(fake))
-            gate = home / 'scripts/nix-os/gate-improvement.py'
+            gate = home / 'scripts/nix-gates/gate-improvement.py'
             run = lambda *a: subprocess.run([sys.executable, '-I', str(ROOT / 'skills/company-ops/scripts/setup_loops.py'), *a],
                                             capture_output=True, text=True, env=env)
             first = run()  # before the deployment installed the gate: Hermes would refuse the script
@@ -571,21 +759,30 @@ class LoopContractTests(unittest.TestCase):
             self.assertEqual(0, run().returncode)
             creates = [json.loads(line) for line in log.read_text().splitlines()]
             improvement = next(c for c in creates if 'nix-improvement' in c)
-            self.assertEqual('nix-os/gate-improvement.py', improvement[improvement.index('--script') + 1])
+            self.assertEqual('nix-gates/gate-improvement.py', improvement[improvement.index('--script') + 1])
             self.assertEqual(1, sum('--script' in c and '--no-agent' not in c for c in creates))
             log.unlink()
             (home / 'cron').mkdir()
             jobs = [{'id': 'h1', 'name': 'nix-company-health'}, {'id': 'f1', 'name': 'nix-founder-digest'},
-                    {'id': 'i1', 'name': 'nix-improvement'}]
+                    {'id': 'i1', 'name': 'nix-improvement', 'script': 'nix-os/gate-improvement.py'}]
             (home / 'cron/jobs.json').write_text(json.dumps({'jobs': jobs}))
             self.assertEqual(0, run().returncode)
-            self.assertEqual([['-p', 'default', 'cron', 'edit', 'i1', '--script', 'nix-os/gate-improvement.py']],
+            self.assertEqual([['-p', 'default', 'cron', 'edit', 'i1', '--script', 'nix-gates/gate-improvement.py']],
                              [json.loads(line) for line in log.read_text().splitlines()])
             log.unlink()
-            jobs[2]['script'] = 'nix-os/gate-improvement.py'
+            jobs[2]['script'] = 'nix-gates/gate-improvement.py'
             (home / 'cron/jobs.json').write_text(json.dumps({'jobs': jobs}))
             self.assertEqual(0, run().returncode)
             self.assertFalse(log.exists())
+            gate.unlink()
+            for stale in ('nix-os/gate-improvement.py', 'nix-gates/gate-improvement.py'):
+                jobs[2]['script'] = stale
+                (home / 'cron/jobs.json').write_text(json.dumps({'jobs': jobs}))
+                self.assertEqual(0, run().returncode)
+                self.assertEqual(['-p', 'default', 'cron', 'edit', 'i1', '--script', ''],
+                                 json.loads(log.read_text()))
+                log.unlink()
+
 
 
 if __name__ == '__main__':

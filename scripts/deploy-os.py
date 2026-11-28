@@ -1028,20 +1028,13 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
 
 
 GATE_LOOPS = ('outcome', 'distill', 'improvement')
-# Runs as the Hermes user inside its container: Hermes owns, and can already rewrite, everything it executes
-# from its profile directories, so these files are Hermes-owned too. Root never writes into those directories
-# (they are Hermes-writable, so no path check made as root can prove a root write stays where it was checked).
+# Gate files belong to the Hermes user. Deployment-owned cron scripts live in a sibling directory.
 INSTALL_SCRIPT = '\n'.join((
     'set -e; umask 022; dir="$1"; name="$2"; mode="$3"; scripts="${dir%/*}"; profile="${scripts%/*}"',
     # Never follow a link out of the profile: refuse before any write.
     'for p in "$profile" "$scripts" "$dir"; do',
     '  if [ -L "$p" ]; then echo "refusing symlinked $p" >&2; exit 1; fi',
     'done',
-    # An older deployment created this directory as root (0755): uid 10000 cannot write into it, but it can
-    # rename it aside within its own writable parent, then recreate the same path.
-    'if [ -d "$dir" ] && ! { [ -w "$dir" ] && [ -x "$dir" ]; }; then',
-    '  mv "$dir" "$dir.root-legacy-$(date -u +%Y%m%dT%H%M%SZ)-$$"',
-    'fi',
     'mkdir -p "$dir"; cd -P "$dir"',
     'if [ "$(pwd -P)" != "$dir" ]; then echo "refusing $dir: resolves elsewhere" >&2; exit 1; fi',
     # Stage with noclobber (O_EXCL) inside the verified directory and rename within it.
@@ -1054,22 +1047,35 @@ INSTALL_SCRIPT = '\n'.join((
 def _hermes_install(run, home, name, text, mode):
     """Write one file below `home` (a path inside the Hermes container) as uid 10000, content over stdin."""
     run(['docker', 'exec', '-i', '-u', '10000', 'nixos-hermes', 'sh', '-c', INSTALL_SCRIPT,
-         'install-script', f'{home}/scripts/nix-os', name, mode], input=text)
+         'install-script', f'{home}/scripts/nix-gates', name, mode], input=text)
 
 
-def install_health_script(source, state, run=run):
-    """Scripts for Hermes cron (scripts/nix-os/): the health check (LNX) and the idle-gate entry points of the
-    evidence collector. Cron scripts resolve only inside the owning profile's own scripts/ directory, so the
-    gates go to LNX and to every registered venture profile. Installed by the Hermes user, never by root."""
+def install_gate_scripts(source, state, run=run):
+    """Refresh Hermes-owned idle gates in each registered profile."""
     hermes = state / 'hermes'
-    health = (source / 'skills/company-ops/scripts/health.py').read_text()
     collector = (source / 'skills/company-ops/scripts/collect_evidence.py').read_text()
     homes = [HERMES_HOME] + [f'{HERMES_HOME}/profiles/{t.parent.name}' for t in os_skill_targets(state) if t.parent != hermes]
     for home in homes:
-        if home == HERMES_HOME:
-            _hermes_install(run, home, 'health.py', health, '755')
         for loop in GATE_LOOPS:
             _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
+
+
+def install_company_scripts(source, state):
+    """Deployment-owned copies for Hermes' no-agent crons (scripts/nix-os/)."""
+    hermes = state / 'hermes'
+    scripts = hermes / 'scripts'
+    owner = hermes.stat()
+    if scripts.is_symlink():
+        raise ValueError('Hermes scripts path must not be a symlink')
+    if not scripts.exists():
+        scripts.mkdir(mode=0o755)
+        os.chown(scripts, owner.st_uid, owner.st_gid)
+    target = scripts / 'nix-os'
+    if target.is_symlink():
+        raise ValueError('Hermes scripts/nix-os must not be a symlink')
+    target.mkdir(mode=0o755, exist_ok=True)
+    for skill, name in (('company-ops', 'health.py'), ('company-ops', 'digest.py'), ('crm-lead-ops', 'crm.py')):
+        _root_write(target, name, (source / 'skills' / skill / 'scripts' / name).read_text(), 0o755)
 
 
 def apply(revision, source, state, current, run=run, t3_credential=renew_t3_credential,
@@ -1184,7 +1190,8 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         login(source)
         retire_drive(state, run)
         sync_os_skills(source, state)
-        install_health_script(source, state, run)
+        install_company_scripts(source, state)
+        install_gate_scripts(source, state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.

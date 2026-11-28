@@ -159,10 +159,10 @@ def loops(vid, tz):
     """Logical loop templates as native cron jobs owned by the lead profile.
 
     Each carries a pre-run idle gate (`script`, a copy of the evidence collector in the profile's own
-    scripts/nix-os/): Hermes skips the agent, and its tokens, when the gate prints {"wakeAgent": false}.
+    scripts/nix-gates/): Hermes skips the agent, and its tokens, when the gate prints {"wakeAgent": false}.
     """
     return [
-        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *', 'script': 'nix-os/gate-outcome.py',
+        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *', 'script': 'nix-gates/gate-outcome.py',
          'skills': ['venture-lead'],
          'prompt': (f'Venture outcome loop for {vid}. Read your CHARTER and the venture board. '
                     'Observe source-system evidence, pick the single highest-value next task toward the '
@@ -170,7 +170,7 @@ def loops(vid, tz):
                     'record the result and any blocker. Queue privileged external actions; never perform them. '
                     'Work the open cards or approvals in the evidence bundle above; on a "charter review due" wake, '
                     'plan one next card or record that nothing is worth doing.')},
-        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1', 'script': 'nix-os/gate-distill.py',
+        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1', 'script': 'nix-gates/gate-distill.py',
          'skills': ['venture-lead'],
          'prompt': (f'Weekly workflow-distillation review for {vid}. Find a procedure that succeeded at least '
                     'twice. If a deterministic script, skill or workflow would remove repeated reasoning, open '
@@ -404,13 +404,12 @@ def ensure_board(hermes, registry, manifest):
 
 
 def install_gates(hermes, vid, want):
-    """Place the idle-gate scripts in the lead profile's own scripts/nix-os/ (cron resolves scripts only there
-    and refuses to create or edit a job whose script file does not exist). The deployment refreshes these
+    """Install idle gates under the lead profile's scripts/nix-gates/ before naming them in a cron job. The deployment refreshes these
     copies. Returns False, leaving the loops ungated, when the collector or a safe target is unavailable or
     any write fails: gating is best effort and must never block cron lifecycle changes."""
     if not GATE_SOURCE.is_file():
         return False
-    target = hermes.profile_dir(vid) / 'scripts' / 'nix-os'
+    target = hermes.profile_dir(vid) / 'scripts' / 'nix-gates'
     if any(p.is_symlink() for p in (target.parent, target)):
         return False
     if not hermes.dry_run:
@@ -464,7 +463,7 @@ def ensure_loops(hermes, registry, manifest, activate, provision=False):
         is_paused = job.get('paused_at') is not None or job.get('state') == 'paused' or not job.get('enabled', True)
         if activate and gated and job.get('script') != loop['script']:
             hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
-        elif activate and not gated and job.get('script') == loop['script']:
+        elif activate and not gated and job.get('script') in (loop['script'], 'nix-os/' + Path(loop['script']).name):
             hermes.run('cron', 'edit', job['id'], '--script', '', profile=vid)  # no stale gate may suppress runs
         if activate and is_paused:
             hermes.run('cron', 'resume', job['id'], profile=vid)

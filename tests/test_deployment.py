@@ -328,6 +328,9 @@ class DeploymentTests(unittest.TestCase):
                                  (skills / 'nix-os/google-drive/SKILL.md').read_text())
                 self.assertEqual([], [p.name for p in skills.iterdir() if p.name.startswith('.nix-os')])
             self.assertFalse((hermes / 'profiles/engineer/skills/nix-os').exists())
+            for skill, name in (('company-ops', 'health.py'), ('company-ops', 'digest.py'), ('crm-lead-ops', 'crm.py')):
+                installed = hermes / 'scripts/nix-os' / name
+                self.assertEqual((ROOT / 'skills' / skill / 'scripts' / name).read_bytes(), installed.read_bytes())
             self.assertEqual('kit-owned', (hermes / 'skills/brainstorming/SKILL.md').read_text())
 
     def test_deploy_retires_the_drive_bridge_and_removes_the_empty_vault_once(self):
@@ -793,7 +796,6 @@ class DeploymentTests(unittest.TestCase):
         import builtins
         import unittest.mock as mock
         collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
-        health = (ROOT / 'skills/company-ops/scripts/health.py').read_text()
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
             hermes = state / 'hermes'
@@ -820,8 +822,8 @@ class DeploymentTests(unittest.TestCase):
                 return real_os_open(path, *args, **kw)
             with mock.patch.object(builtins, 'open', watch), mock.patch.object(os, 'open', watch_os), \
                     mock.patch.object(deployment, '_root_write', side_effect=AssertionError('root write')):
-                deployment.install_health_script(ROOT, state, runner)
-            expected = {('/opt/data', 'health.py'): health}
+                deployment.install_gate_scripts(ROOT, state, runner)
+            expected = {}
             for home in ('/opt/data', '/opt/data/profiles/acme'):
                 for loop in ('outcome', 'distill', 'improvement'):
                     expected[(home, f'gate-{loop}.py')] = collector
@@ -832,8 +834,8 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(['install-script'], argv[9:10])
                 directory, name, mode = argv[10:]
                 self.assertEqual('755', mode)
-                self.assertTrue(directory.endswith('/scripts/nix-os'))
-                seen[(directory.removesuffix('/scripts/nix-os'), name)] = text  # the content travels over stdin
+                self.assertTrue(directory.endswith('/scripts/nix-gates'))
+                seen[(directory.removesuffix('/scripts/nix-gates'), name)] = text  # the content travels over stdin
             self.assertEqual(expected, seen)
             self.assertEqual(len(expected), len(installs))
             self.assertFalse(any('clone' in str(a) for argv, _ in installs for a in argv))
@@ -851,12 +853,13 @@ class DeploymentTests(unittest.TestCase):
             healthy = self.healthy_runner(calls)
             apply('8' * 40, ROOT, state, Path(td) / 'current', run=lambda argv, input=None: healthy(argv))
             names = sorted(c[10:13] for c in calls if c[:4] == ['docker', 'exec', '-i', '-u'] and 'install-script' in c)
-            self.assertEqual(7, len(names))
-            self.assertFalse((hermes / 'scripts').exists())  # nothing written by root
+            self.assertEqual(6, len(names))
+            self.assertEqual({'health.py', 'digest.py', 'crm.py'},
+                             {p.name for p in (hermes / 'scripts/nix-os').iterdir()})
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
-            directory = Path(td).resolve() / 'profiles/acme/scripts/nix-os'  # parents absent: created by the script
+            directory = Path(td).resolve() / 'profiles/acme/scripts/nix-gates'  # parents absent: created by the script
             for text, mode in (('first\n', '755'), ('second\n', '644')):
                 subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), 'gate.py', mode],
                                input=text, text=True, check=True)
@@ -867,43 +870,44 @@ class DeploymentTests(unittest.TestCase):
                                     input='x', text=True, capture_output=True)
             self.assertNotEqual(0, failed.returncode)
 
-    def install(self, directory, text='new\n', name='health.py', mode='755'):
+    def install(self, directory, text='new\n', name='gate-outcome.py', mode='755'):
         return subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), name, mode],
                               input=text, text=True, capture_output=True)
 
-    @unittest.skipIf(os.geteuid() == 0, 'root can always write: the root-owned directory cannot be simulated')
-    def test_hermes_install_script_upgrades_a_root_owned_legacy_directory_in_place(self):
+    def test_gate_upgrade_preserves_deployment_directory_and_legacy_files(self):
         with tempfile.TemporaryDirectory() as td:
             profile = Path(td).resolve()
-            directory = profile / 'scripts/nix-os'
-            directory.mkdir(parents=True)
-            (directory / 'health.py').write_text('old root-owned\n')
-            directory.chmod(0o555)  # what the previous root installer left: uid 10000 cannot create files here
-            self.addCleanup(lambda: [p.chmod(0o755) for p in profile.glob('scripts/nix-os*') if p.is_dir()])
-            self.assertFalse(os.access(directory, os.W_OK))
-            done = self.install(directory)
-            self.assertEqual(0, done.returncode, done.stderr)
-            self.assertEqual('new\n', (directory / 'health.py').read_text())  # the very same path, now writable
-            self.assertTrue(os.access(directory, os.W_OK))
-            legacy = list((profile / 'scripts').glob('nix-os.root-legacy-*'))
-            self.assertEqual(1, len(legacy))
-            self.assertEqual('old root-owned\n', (legacy[0] / 'health.py').read_text())  # preserved aside
-            self.assertEqual({'nix-os', legacy[0].name}, {p.name for p in (profile / 'scripts').iterdir()})
-            again = self.install(directory, 'newer\n')  # a writable directory is simply reused
-            self.assertEqual(0, again.returncode, again.stderr)
-            self.assertEqual('newer\n', (directory / 'health.py').read_text())
-            self.assertEqual(1, len(list((profile / 'scripts').glob('nix-os.root-legacy-*'))))
+            managed = profile / 'scripts/nix-os'
+            managed.mkdir(parents=True)
+            for name in ('health.py', 'digest.py', 'crm.py', 'gate-outcome.py'):
+                (managed / name).write_text(name)
+            managed.chmod(0o555)
+            try:
+                before = managed.stat()
+                gates = profile / 'scripts/nix-gates'
+                for text in ('first', 'second'):
+                    result = self.install(gates, text)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(text, (gates / 'gate-outcome.py').read_text())
+                    after = managed.stat()
+                    self.assertEqual((before.st_ino, before.st_uid, before.st_mode),
+                                     (after.st_ino, after.st_uid, after.st_mode))
+                    self.assertEqual({'health.py', 'digest.py', 'crm.py', 'gate-outcome.py'},
+                                     {p.read_text() for p in managed.iterdir()})
+                    self.assertEqual({'nix-os', 'nix-gates'}, {p.name for p in gates.parent.iterdir()})
+            finally:
+                managed.chmod(0o755)
 
     def test_hermes_install_script_never_drops_the_file_inside_a_directory_at_the_destination(self):
         with tempfile.TemporaryDirectory() as td:
-            directory = Path(td).resolve() / 'scripts/nix-os'
-            (directory / 'health.py').mkdir(parents=True)  # a directory where the script belongs
+            directory = Path(td).resolve() / 'scripts/nix-gates'
+            (directory / 'gate-outcome.py').mkdir(parents=True)  # a directory where the script belongs
             done = self.install(directory)
             self.assertNotEqual(0, done.returncode)
-            self.assertTrue((directory / 'health.py').is_dir())
-            self.assertEqual([], list((directory / 'health.py').iterdir()))  # nothing staged inside it
+            self.assertTrue((directory / 'gate-outcome.py').is_dir())
+            self.assertEqual([], list((directory / 'gate-outcome.py').iterdir()))  # nothing staged inside it
 
-    def test_hermes_install_script_refuses_symlinked_profile_scripts_or_nix_os_directories(self):
+    def test_hermes_install_script_refuses_symlinked_profile_scripts_or_gate_directories(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             outside = root / 'outside'
@@ -912,13 +916,13 @@ class DeploymentTests(unittest.TestCase):
             real = root / 'real-profile'
             real.mkdir()
             (real / 'scripts').symlink_to(outside, target_is_directory=True)
-            cases['scripts'] = real / 'scripts/nix-os'
+            cases['scripts'] = real / 'scripts/nix-gates'
             second = root / 'second-profile/scripts'
             second.mkdir(parents=True)
-            (second / 'nix-os').symlink_to(outside, target_is_directory=True)
-            cases['nix-os'] = second / 'nix-os'
+            (second / 'nix-gates').symlink_to(outside, target_is_directory=True)
+            cases['nix-gates'] = second / 'nix-gates'
             (root / 'linked-profile').symlink_to(outside, target_is_directory=True)
-            cases['profile'] = root / 'linked-profile/scripts/nix-os'
+            cases['profile'] = root / 'linked-profile/scripts/nix-gates'
             for label, directory in cases.items():
                 with self.subTest(link=label):
                     done = self.install(directory)

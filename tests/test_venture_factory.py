@@ -131,12 +131,12 @@ class VentureFactoryTests(unittest.TestCase):
 
     def test_loops_carry_an_idle_gate_and_the_distillation_rule_and_existing_jobs_get_the_gate(self):
         self.assertEqual(0, self.create())
-        self.assertEqual({'acme-outcome': 'nix-os/gate-outcome.py', 'acme-distill': 'nix-os/gate-distill.py'},
+        self.assertEqual({'acme-outcome': 'nix-gates/gate-outcome.py', 'acme-distill': 'nix-gates/gate-distill.py'},
                          {j['name']: j['script'] for j in self.jobs()})
         self.assertFalse(any(c[:2] == ['-p', 'acme'] and c[2:4] == ['cron', 'edit'] for c in self.calls()))
         collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
         for name in ('gate-outcome.py', 'gate-distill.py'):  # installed before the jobs that name them
-            gate = self.home / 'profiles/acme/scripts/nix-os' / name
+            gate = self.home / 'profiles/acme/scripts/nix-gates' / name
             self.assertEqual((collector, 0o755), (gate.read_text(), gate.stat().st_mode & 0o777))
         distill = next(c for c in self.calls() if 'acme-distill' in c)
         prompt = distill[distill.index('create') + 2]
@@ -145,14 +145,14 @@ class VentureFactoryTests(unittest.TestCase):
             self.assertIn(needle, prompt)
         store = self.home / 'profiles/acme/cron/jobs.json'
         data = json.loads(store.read_text())
-        for job in data['jobs']:  # jobs created by an earlier release have no gate
-            job['script'] = None
+        for job in data['jobs']:  # earlier releases used the shared directory or had no gate
+            job['script'] = 'nix-os/gate-outcome.py' if job['name'].endswith('outcome') else None
         store.write_text(json.dumps(data))
         self.assertEqual(0, self.create())  # rerun reconciles exactly the script field
         edits = [c for c in self.calls() if c[2:4] == ['cron', 'edit']]
         self.assertEqual(2, len(edits))
         self.assertTrue(all(c[5] == '--script' and len(c) == 7 for c in edits))
-        self.assertEqual(['nix-os/gate-outcome.py', 'nix-os/gate-distill.py'], sorted(j['script'] for j in self.jobs())[::-1])
+        self.assertEqual(['nix-gates/gate-outcome.py', 'nix-gates/gate-distill.py'], sorted(j['script'] for j in self.jobs())[::-1])
         self.assertEqual(0, self.create())
         self.assertEqual(2, len([c for c in self.calls() if c[2:4] == ['cron', 'edit']]))  # no further edits
 
@@ -169,7 +169,7 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual(0, self.call('stage', '--id', 'acme', '--to', 'operating'))
         real_write = self.v.atomic_write
         def denied(path, text, mode=0o600):
-            if 'nix-os' in path.parts:
+            if 'nix-gates' in path.parts:
                 raise PermissionError('read-only profile scripts')
             return real_write(path, text, mode)
         with mock.patch.object(self.v, 'atomic_write', denied):
@@ -211,12 +211,12 @@ class VentureFactoryTests(unittest.TestCase):
         data = json.loads(store.read_text())
         data['jobs'] = [j for j in data['jobs'] if j['name'] != 'acme-distill']  # one job went missing
         store.write_text(json.dumps(data))
-        gate = self.home / 'profiles/acme/scripts/nix-os/gate-outcome.py'
+        gate = self.home / 'profiles/acme/scripts/nix-gates/gate-outcome.py'
         gate.unlink()  # and its gate file: a pause must not recreate it either
         before = len(self.calls())
         real_write = self.v.atomic_write
         def only_state(path, text, mode=0o600):  # the manifest is saved; nothing may reach the gate directory
-            self.assertNotIn('nix-os', path.parts)
+            self.assertNotIn('nix-gates', path.parts)
             return real_write(path, text, mode)
         with mock.patch.object(self.v, 'install_gates', side_effect=AssertionError('gates installed')), \
                 mock.patch.object(self.v, 'atomic_write', only_state):
@@ -232,12 +232,16 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual(0, self.create())
         self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
         self.assertTrue(all(j['script'] for j in self.jobs()))  # the gated jobs sit paused with their gate
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        data['jobs'][0]['script'] = data['jobs'][0]['script'].replace('nix-gates/', 'nix-os/')
+        store.write_text(json.dumps(data))
         real_write = self.v.atomic_write
         def denied(path, text, mode=0o600):
-            if 'nix-os' in path.parts:
+            if 'nix-gates' in path.parts:
                 raise PermissionError('read-only profile scripts')
             return real_write(path, text, mode)
-        (self.home / 'profiles/acme/scripts/nix-os/gate-outcome.py').write_text('stale')  # stale gate content
+        (self.home / 'profiles/acme/scripts/nix-gates/gate-outcome.py').write_text('stale')  # stale gate content
         with mock.patch.object(self.v, 'atomic_write', denied):
             self.assertEqual(0, self.call('resume', '--id', 'acme'))
         self.assertTrue(all(j['state'] == 'scheduled' for j in self.jobs()))
@@ -246,7 +250,7 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual(2, len(edits))
         self.assertTrue(all(c[5:] == ['--script', ''] for c in edits))
         self.assertEqual(0, self.call('resume', '--id', 'acme'))  # installation works again: gated once more
-        self.assertEqual(['nix-os/gate-distill.py', 'nix-os/gate-outcome.py'], sorted(j['script'] for j in self.jobs()))
+        self.assertEqual(['nix-gates/gate-distill.py', 'nix-gates/gate-outcome.py'], sorted(j['script'] for j in self.jobs()))
 
     def test_create_is_idempotent(self):
         self.assertEqual(0, self.create())

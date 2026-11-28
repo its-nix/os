@@ -20,7 +20,7 @@ One bounded pass per loop run. Prefer a small verified step over a large unverif
    **Deterministic-first:** when a correction or rejection recurs (at least 2 sanitized examples in the evidence bundle), first propose a script, CI check, lint or API constraint; use skill prose only when that is impossible, and say why. Changes go through a T3 PR and are never auto-applied. A PR must not edit or delete the existing tests, evaluator, metric or CI that judge it.
 
 ## Evidence and idle gate
-Your outcome and distillation loops start with a pre-run gate (`scripts/nix-os/gate-*.py`, from `company-ops/scripts/collect_evidence.py`). When it prints `{"wakeAgent": false}` you are not run at all; when you are run, the evidence bundle above your prompt lists what woke you. Work exactly that: open cards or undelivered approvals for the outcome loop, repeated patterns or corrections for distillation. On "charter review due" (no real run in 7 days) review the charter and plan one next card, or record that nothing is worth doing.
+Your outcome and distillation loops start with a pre-run gate (`scripts/nix-gates/gate-*.py`, from `company-ops/scripts/collect_evidence.py`). When it prints `{"wakeAgent": false}` you are not run at all; when you are run, the evidence bundle above your prompt lists what woke you. Work exactly that: open cards or undelivered approvals for the outcome loop, repeated patterns or corrections for distillation. On "charter review due" (no real run in 7 days) review the charter and plan one next card, or record that nothing is worth doing.
 
 ## Loop contract (all eleven fields, per loop)
 Defaults are bounds; the full version with LNX loops is in `company-ops`. Create cards with `--max-runtime 2h --max-retries 2`.
