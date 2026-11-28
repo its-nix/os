@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Idempotent launch guard and outcome receipt for T3 coding threads (one Kanban card, one thread).
 
-  launch_guard.py begin    --venture V --card C [--branch B] [--recover --reason TEXT]
-  launch_guard.py launched --venture V --card C --thread-id T [--provider P] [--branch B] [--link URL]
-  launch_guard.py complete --venture V --card C --pr URL [--ci S] [--review S] [--merge S] [--deploy S] [--evidence TEXT]
+  launch_guard.py begin    --venture V --card C [--branch B] [--recover --attempt N --reason TEXT [--confirm-no-thread]]
+  launch_guard.py launched --venture V --card C --attempt N --thread-id T [--provider P] [--branch B] [--link URL]
+  launch_guard.py complete --venture V --card C --attempt N --pr URL [--ci S] [--review S] [--merge S] [--deploy S] [--evidence TEXT]
   launch_guard.py show     --venture V --card C
   launch_guard.py receipt  --venture V --card C
 
-State is one record per card at $HERMES_HOME/ventures/<V>/t3/<C>.json (status intent -> launched ->
-completed), written atomically under a per-card lock. `begin` runs BEFORE t3_thread_launch and
-succeeds once: a second call (retry, lost reply, restart) is refused and says which thread to read.
-A relaunch needs `--recover --reason` and is only for an operator who has read the old thread.
+State is one record per card at <root>/ventures/<V>/t3/<C>.json (status intent -> launched ->
+completed), written atomically under a per-card lock. <root> is the shared Hermes registry root: a
+HERMES_HOME of <root>/profiles/<id> (a venture profile) resolves to <root>, so the shared root and
+every profile see the same record and lock. `begin` runs BEFORE t3_thread_launch and succeeds once:
+a second call (retry, lost reply, restart) is refused and says which thread to read.
+
+Every attempt has a number. `launched` and `complete` must name the attempt they belong to; a stale
+number (an older attempt's late receipt) is refused. A relaunch needs `--recover --attempt N --reason`,
+where N is the attempt the operator reconciled, so two recoveries based on the same old thread cannot
+both win. Recovering an attempt that never recorded a thread (the launch outcome is ambiguous: the
+thread may exist) additionally needs `--confirm-no-thread`, stating that a title search found none;
+until then the attempt stays pending.
 
 Exit codes: 0 ok, 2 invalid input or unreadable record, 3 refused (a launch already exists),
 4 invalid state transition, 5 lock busy.
@@ -49,11 +57,17 @@ def now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+def registry_root():
+    """The shared Hermes root. A profile home (<root>/profiles/<id>) maps to <root>, so one card has one record."""
+    home = Path(os.path.realpath(os.environ.get('HERMES_HOME', '/opt/data')))
+    return home.parent.parent if home.parent.name == 'profiles' else home
+
+
 def paths(args):
     for label in ('venture', 'card'):
         if not ID.match(getattr(args, label)):
             raise Refusal(INVALID, f'invalid {label} id (letters, digits, _ . - only)')
-    base = Path(os.environ.get('HERMES_HOME', '/opt/data')) / 'ventures' / args.venture / 't3'
+    base = registry_root() / 'ventures' / args.venture / 't3'
     return base / f'{args.card}.json', base / f'{args.card}.lock'
 
 
@@ -102,15 +116,24 @@ def store(path, record):
 
 def guidance(record):
     """What the lead does next with an existing record. Never relaunch from this."""
-    thread = record.get('threadId')
+    thread, attempt = record.get('threadId'), record.get('attempt', 1)
     if record['status'] == 'intent':
-        return {'action': 'search_thread',
-                'next': f'No thread id is recorded. Call t3_thread_search for "{record["card"]}:". '
-                        'If a thread exists, run `launched --thread-id` with it and read it. If none '
-                        'exists after reading the search result, recover with `begin --recover --reason`.'}
-    return {'action': 'read_thread', 'threadId': thread,
+        return {'action': 'search_thread', 'attempt': attempt,
+                'next': f'No thread id is recorded for attempt {attempt}; the launch may still exist. Call '
+                        f't3_thread_search for "{record["card"]}:". If a thread exists, run `launched --attempt '
+                        f'{attempt} --thread-id` with it and read it. If none exists, recover with `begin '
+                        f'--recover --attempt {attempt} --confirm-no-thread --reason`.'}
+    return {'action': 'read_thread', 'threadId': thread, 'attempt': attempt,
             'next': f'Read thread {thread} (t3_thread_read) and continue with t3_thread_send. '
                     'Do not call t3_thread_launch for this card.'}
+
+
+def fence(record, attempt):
+    """Refuse a write that belongs to any attempt but the current one."""
+    current = record.get('attempt', 1)
+    if attempt != current:
+        raise Refusal(CONFLICT, f'stale attempt {attempt}: the card is on attempt {current}; re-read the record '
+                      'with `show` and reconcile before writing', currentAttempt=current)
 
 
 def cmd_begin(args, record, path):
@@ -121,14 +144,21 @@ def cmd_begin(args, record, path):
         record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
                   'branch': branch, 'threadId': None, 'prUrl': None, 'createdAt': now(), 'history': []}
         store(path, record)
-        return {'action': 'launch', 'status': 'intent', 'branch': branch,
-                'next': 'Call t3_thread_launch now, then run `launched --thread-id <id>`.'}
+        return {'action': 'launch', 'status': 'intent', 'branch': branch, 'attempt': 1,
+                'next': 'Call t3_thread_launch on `branch`, then run `launched --attempt 1 --thread-id <id>`.'}
     if not args.recover:
         raise Refusal(REFUSED, f'a launch already exists for this card (status {record["status"]})',
                       status=record['status'], branch=record.get('branch'), prUrl=record.get('prUrl'),
                       **guidance(record))
     if not (args.reason or '').strip():
         raise Refusal(INVALID, '--recover needs --reason naming what you read in the old thread')
+    if args.attempt is None:
+        raise Refusal(INVALID, '--recover needs --attempt N, the attempt you reconciled')
+    fence(record, args.attempt)
+    if record['status'] == 'intent' and not args.confirm_no_thread:
+        raise Refusal(REFUSED, f'attempt {record["attempt"]} has no recorded thread and its launch outcome is '
+                      'unconfirmed; search by title, then pass --confirm-no-thread if none exists',
+                      status='intent', **guidance(record))
     record['history'].append({k: record.get(k) for k in ('attempt', 'status', 'threadId', 'branch', 'prUrl')}
                              | {'recoveredAt': now(), 'reason': args.reason.strip()})
     record['attempt'] += 1
@@ -137,12 +167,14 @@ def cmd_begin(args, record, path):
     record.pop('launchedAt', None), record.pop('completedAt', None), record.pop('receipt', None)
     store(path, record)
     return {'action': 'launch', 'status': 'intent', 'branch': record['branch'], 'attempt': record['attempt'],
-            'next': 'Recovery recorded. Call t3_thread_launch on the new branch, then run `launched`.'}
+            'next': 'Recovery recorded. Call t3_thread_launch on `branch`, then run '
+                    f'`launched --attempt {record["attempt"]} --thread-id <id>`.'}
 
 
 def cmd_launched(args, record, path):
     if record is None:
         raise Refusal(CONFLICT, 'run `begin` before launching')
+    fence(record, args.attempt)
     if record['status'] != 'intent':
         if record.get('threadId') == args.thread_id:
             return {'action': 'noop', 'status': record['status'], 'threadId': args.thread_id}
@@ -159,6 +191,7 @@ def cmd_launched(args, record, path):
 def cmd_complete(args, record, path):
     if record is None or record['status'] == 'intent':
         raise Refusal(CONFLICT, 'complete needs a launched thread (run `launched` first)')
+    fence(record, args.attempt)
     if not PR.match(args.pr):
         raise Refusal(INVALID, '--pr must be a https://github.com/<owner>/<repo>/pull/<n> URL')
     if record.get('prUrl') not in (None, args.pr):
@@ -212,12 +245,16 @@ def parser():
             p.add_argument('--branch')
             p.add_argument('--recover', action='store_true')
             p.add_argument('--reason')
+            p.add_argument('--attempt', type=int)
+            p.add_argument('--confirm-no-thread', action='store_true')
         if name == 'launched':
+            p.add_argument('--attempt', type=int, required=True)
             p.add_argument('--thread-id', required=True)
             p.add_argument('--provider')
             p.add_argument('--branch')
             p.add_argument('--link')
         if name == 'complete':
+            p.add_argument('--attempt', type=int, required=True)
             p.add_argument('--pr', required=True)
             for key, choices in STATES.items():
                 p.add_argument(f'--{key}', choices=choices)
