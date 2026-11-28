@@ -397,7 +397,8 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
             reasons.append('open cards')
         if undelivered:
             reasons.append('undelivered approvals')
-        fired = last_fire.get((mine or 'default', f'{mine}-outcome'))
+        profile = mine or 'default'
+        fired = last_fire.get((profile, f'{profile}-outcome'))
         if fired is None or now - fired > timedelta(days=HEARTBEAT_DAYS):
             reasons.append('charter review due')
     else:

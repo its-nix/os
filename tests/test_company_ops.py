@@ -246,6 +246,16 @@ class EvidenceTests(unittest.TestCase):
             self.assertFalse(wake, kind)
             self.assertEqual('{"wakeAgent": false}', evidence.render(bundle, wake))
 
+    def test_default_outcome_heartbeat_uses_its_own_job_history(self):
+        cron = self.root / 'cron'
+        (cron / 'jobs.json').write_text(json.dumps({'jobs': [{'id': 'o1', 'name': 'default-outcome'}]}))
+        # A fresh named-profile run with the same job ID cannot satisfy the default heartbeat.
+        self.assertIn('charter review due', self.run_gate('outcome', self.root)[0]['wake_reasons'])
+        (cron / 'usage_audit.jsonl').write_text(json.dumps({
+            'ts': (NOW - timedelta(hours=2)).isoformat(), 'job_id': 'o1', 'total_tokens': 20,
+        }) + '\n')
+        self.assertFalse(self.run_gate('outcome', self.root)[1])
+
     def test_outcome_gate_wakes_on_open_work_approvals_and_overdue_review(self):
         self.card('t_a1', 'Write the interview guide', status='ready')
         self.assertEqual(['open cards'], self.run_gate('outcome')[0]['wake_reasons'])
