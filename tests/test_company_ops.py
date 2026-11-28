@@ -731,7 +731,9 @@ class LoopContractTests(unittest.TestCase):
                 self.assertIn(field, rows, f'{name}: {field}')
             self.assertIn('Deterministic-first', text)
             self.assertIn('auto-applied', text)
-            self.assertIn('--max-retries 2', text)
+            self.assertIn('3 cards per day', text)
+            self.assertIn('5 minutes per attempt', text)
+            self.assertNotIn('--max-runtime 2h', text)
 
     def test_lnx_improvement_job_carries_the_gate_and_the_distillation_rule(self):
         job = next(j for j in setup_loops.JOBS if j['name'] == 'nix-improvement')

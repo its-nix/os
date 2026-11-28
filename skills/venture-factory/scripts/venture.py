@@ -3,13 +3,15 @@
 
 Runs inside the Hermes container (HERMES_HOME). The registry is native runtime state at
 $HERMES_HOME/ventures/<id>/; Git holds only this tool and its templates. Every native
-change goes through the `hermes` CLI; profile cron stores are only read back.
+cron mutation goes through the `hermes` CLI. Board admission uses the pinned Kanban store.
 
   venture.py create  --id ID --name NAME --mission TEXT --approval-ref REF [--prd F] [--gtm F]
                      [--pack P ...] [--crm] [--repo OWNER/NAME] [--timezone TZ] [--dry-run]
   venture.py bind-discord ID --channel CHANNEL_ID
   venture.py pause|resume|retire --id ID [--reason TEXT]
   venture.py stage   --id ID --to operating|scaling|pivoting
+  venture.py reconcile --id ID
+  venture.py release --id ID TASK_ID [TASK_ID ...]
   venture.py status  [--id ID]
 
 No venture name is built in. A pre-existing profile that this registry did not create is
@@ -17,14 +19,16 @@ never adopted, so historical/legacy profiles cannot be reactivated by a new vent
 """
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import string
 import subprocess
 import sys
@@ -45,6 +49,13 @@ DEFAULT_PACKS = ['core', 'product', 'research', 'growth', 'sales']
 PACKS = {'core', 'engineering', 'product', 'growth', 'sales', 'content', 'design', 'research',
          'operations', 'data-ai'}
 MARKER = 'nix-venture.json'
+BUDGETS = {
+    'max_cards_per_window': 3, 'max_attempt_minutes': 5, 'failure_limit': 2,
+    'max_work_minutes_per_window': 30, 'max_concurrent_workers': 1, 'spend_limit': 0,
+}
+FACTORY = '/opt/data/skills/nix-os/venture-factory/scripts/venture.py'
+CONSTRAINT = re.compile(r'^#{1,6} Current constraint\s*$', re.MULTILINE)
+RETIRED_KEYS = re.compile(r'^\s*(?:export\s+)?(?:MCP_T3_API_KEY|TWENTY_API_KEY)\s*=')
 VAULT_SCRIPT = HERE.parent.parent / 'google-drive' / 'scripts' / 'vault.py'
 VAULT_RECEIPT = 'knowledge-vault.json'
 
@@ -78,7 +89,7 @@ class Hermes:
     """Thin CLI wrapper; tests substitute HERMES_BIN with a fake."""
 
     def __init__(self, home, binary=None, dry_run=False):
-        self.home = Path(home)
+        self.home = Path(home).expanduser().absolute()
         self.binary = binary or os.environ.get('HERMES_BIN', 'hermes')
         self.dry_run = dry_run
         self.planned = []
@@ -125,10 +136,10 @@ class Hermes:
     def cron_jobs(self, profile):
         store = self.profile_dir(profile) / 'cron' / 'jobs.json'
         if not store.exists():
-            return {}
+            return []
         data = json.loads(store.read_text())
         jobs = data.get('jobs', []) if isinstance(data, dict) else data
-        return {j.get('name'): j for j in jobs if j.get('name')}
+        return jobs
 
 
 class Registry:
@@ -144,6 +155,9 @@ class Registry:
         return json.loads(manifest.read_text()) if manifest.exists() else None
 
     def save(self, manifest):
+        current = self.load(manifest['id'])
+        if current == manifest:
+            return
         manifest['updated_at'] = now()
         atomic_write(self.path(manifest['id']) / 'manifest.json', json.dumps(manifest, indent=2) + '\n')
 
@@ -157,29 +171,33 @@ def render(name, values):
     return string.Template((TEMPLATES / name).read_text()).substitute(values)
 
 
-def loops(vid, tz):
-    """Logical loop templates as native cron jobs owned by the lead profile.
-
-    Each carries a pre-run idle gate (`script`, a copy of the evidence collector in the profile's own
-    scripts/nix-gates/): Hermes skips the agent, and its tokens, when the gate prints {"wakeAgent": false}.
-    """
+def loops(manifest):
+    """Logical loop templates as native cron jobs owned by the lead profile."""
+    vid = manifest['id']
+    budget = manifest['budgets']
+    guard = (f'Read /opt/data/ventures/{vid}/manifest.json first. Stop unless its lifecycle is '
+             'incubating, operating, scaling or pivoting.')
     return [
         {'name': f'{vid}-outcome', 'schedule': '0 7 * * *', 'script': 'nix-gates/gate-outcome.py',
-         'skills': ['venture-lead'],
-         'prompt': (f'Venture outcome loop for {vid}. Read your CHARTER and the venture board. '
-                    'Observe source-system evidence, pick the single highest-value next task toward the '
-                    'mission metric, execute or delegate it (Kanban card; T3 for code), verify on evidence, '
-                    'record the result and any blocker. Queue privileged external actions; never perform them. '
-                    'Work the open cards or approvals in the evidence bundle above; on a "charter review due" wake, '
-                    'plan one next card or record that nothing is worth doing.')},
+         'prompt': (f'Venture outcome loop for {vid}. {guard} Work the open cards or undelivered approvals in the evidence bundle. '
+                    'On a charter review wake, record the next priorities or that nothing is worth doing. '
+                    'Read CHARTER.md, measure its outcome metrics '
+                    'at their sources, and rank eligible Kanban cards with the Current constraint first. '
+                    f'Release up to {budget["max_cards_per_window"]} via python3 {FACTORY} release '
+                    f'--id {vid} TASK_ID [TASK_ID ...], in rank and dependency order. '
+                    f'Reserve {budget["max_attempt_minutes"]} minutes per attempt with failure limit '
+                    f'{budget["failure_limit"]}, up to {budget["max_work_minutes_per_window"]} work minutes '
+                    f'per window, {budget["max_concurrent_workers"]} worker per lead and zero spend. '
+                    'Leave unselected cards unassigned. Let native Kanban run the batch and advance dependencies. '
+                    'Review the previous results and blockers on evidence. Queue founder-gated actions.')},
         {'name': f'{vid}-distill', 'schedule': '0 6 * * 1', 'script': 'nix-gates/gate-distill.py',
-         'skills': ['venture-lead'],
-         'prompt': (f'Weekly workflow-distillation review for {vid}. Find a procedure that succeeded at least '
-                    'twice. If a deterministic script, skill or workflow would remove repeated reasoning, open '
-                    'a Kanban card to distill it through a PR with tests. Deterministic-first: a correction that '
-                    'recurs (>=2 sanitized examples in the evidence bundle above) gets a script, CI check, lint or '
-                    'API constraint before any skill prose. Never auto-apply; never edit the tests or metric that '
-                    'judge your own change in the same PR.')},
+         'prompt': (f'Weekly workflow-distillation review for {vid}. {guard} Find a procedure that succeeded '
+                    'at least twice. If a deterministic script, skill or workflow would remove repeated reasoning, '
+                    'open an unassigned Kanban card for the outcome loop to rank. Do not change the metric '
+                    'that judges it. Distill through a PR with tests. Deterministic-first: a correction that '
+                    'recurs (>=2 sanitized examples in the evidence bundle) gets a script, CI check, lint or '
+                    'API constraint before any skill prose. Never auto-apply; never edit the tests or metric '
+                    'that judge your own change in the same PR.')},
     ]
 
 
@@ -426,51 +444,340 @@ def install_gates(hermes, vid, want):
     return True
 
 
-def ensure_loops(hermes, registry, manifest, activate, provision=False):
-    """Create missing loops PAUSED (recorded immediately); resume them only when `activate`.
+def reconcile_budgets(manifest):
+    budget = manifest.setdefault('budgets', {})
+    for key, value in BUDGETS.items():
+        budget.setdefault(key, value)
+        if type(budget[key]) is not int or not (0 < budget[key] <= value or budget[key] == value == 0):
+            raise Refusal(f'Invalid venture budget: {key}')
+    return budget
 
-    Gate installation and missing-job creation belong to `provision` (the paused pre-commit step) and
-    `activate` only. Pause and retire touch the enabled state of the jobs that already exist and nothing
-    else: they never install gates and never create jobs. On activation a failed installation clears the
-    managed `script` of existing jobs (`cron edit --script ""`) so no stale gate suppresses their runs.
-    """
+
+def cron_enabled(job):
+    return job.get('enabled', True) and job.get('state') != 'paused' and not job.get('paused_at')
+
+
+def ensure_loops(hermes, registry, manifest, activate):
+    """Reconcile factory jobs by name in place and record the verified spec for each job ID."""
     vid = manifest['id']
-    want = loops(vid, manifest.get('timezone'))
-    manifest['loops'] = [l['name'] for l in want]
-    build = activate or provision
-    jobs = hermes.cron_jobs(vid)
-    gated = build and install_gates(hermes, vid, want)
-    if build:
-        for loop in want:
-            if loop['name'] in jobs:
-                continue
-            argv = ['cron', 'create', loop['schedule'], loop['prompt'], '--name', loop['name'], '--catch-up', 'off',
-                    '--paused', '--paused-reason', 'venture provisioning']
-            for skill in loop['skills']:
-                argv += ['--skill', skill]
-            if gated:
-                argv += ['--script', loop['script']]
-            if manifest.get('timezone'):
-                argv += ['--timezone', manifest['timezone']]
-            hermes.run(*argv, profile=vid)
-            if not hermes.dry_run:
-                registry.save(manifest)
-        jobs = hermes.cron_jobs(vid)
+    reconcile_budgets(manifest)
+    want = loops(manifest)
+    manifest['loops'] = [loop['name'] for loop in want]
+    gated = install_gates(hermes, vid, want)
     for loop in want:
-        job = jobs.get(loop['name'])
+        name, schedule, prompt = (loop[key] for key in ('name', 'schedule', 'prompt'))
+        tz = manifest.get('timezone')
+        jobs = [job for job in hermes.cron_jobs(vid) if job.get('name') == name]
+        if len(jobs) > 1:
+            raise Refusal(f'Ambiguous venture cron job: {name}')
+        job = jobs[0] if jobs else None
+        flags = ['--skill', 'venture-lead', '--catch-up', 'off']
+        script = loop['script'] if gated else None
+        current_script = job.get('script') if job else None
+        if not gated and current_script not in (loop['script'], 'nix-os/' + Path(loop['script']).name):
+            script = current_script  # Only clear factory-managed gates on installation failure.
+        spec = (schedule, prompt, ['venture-lead'], tz, False, script)
+        changed = job is None or cron_spec(job) != spec
         if job is None:
-            if hermes.dry_run or not build:
-                continue
-            raise Refusal(f'Cron job {loop["name"]} did not read back after creation')
-        is_paused = job.get('paused_at') is not None or job.get('state') == 'paused' or not job.get('enabled', True)
-        if activate and gated and job.get('script') != loop['script']:
-            hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
-        elif activate and not gated and job.get('script') in (loop['script'], 'nix-os/' + Path(loop['script']).name):
-            hermes.run('cron', 'edit', job['id'], '--script', '', profile=vid)  # no stale gate may suppress runs
-        if activate and is_paused:
-            hermes.run('cron', 'resume', job['id'], profile=vid)
-        elif not activate and not is_paused:
-            hermes.run('cron', 'pause', job['id'], profile=vid)
+            hermes.run('cron', 'create', schedule, prompt, '--name', name, *flags,
+                       '--paused', '--paused-reason', 'venture provisioning',
+                       *(['--timezone', tz] if tz else []), *(['--script', script] if script else []), profile=vid)
+        elif changed:
+            edits = []
+            if cron_spec(job)[:-1] != spec[:-1]:
+                edits.extend(['--schedule', schedule, '--prompt', prompt, *flags, '--timezone', tz or ''])
+            if current_script != script:
+                edits.extend(['--script', script or ''])
+            hermes.run('cron', 'edit', job['id'], *edits, profile=vid)
+        if hermes.dry_run:
+            continue
+        actual = next((j for j in hermes.cron_jobs(vid) if j.get('name') == name), None)
+        if actual is None or cron_spec(actual) != spec:
+            raise Refusal(f'Cron job {name} did not read back with the expected spec')
+        receipt = {'job_id': actual['id'], 'spec_sha256': sha256(json.dumps(spec))}
+        receipts = manifest.setdefault('loop_reconciliation', {})
+        previous = receipts.get(name, {})
+        if changed or any(previous.get(key) != value for key, value in receipt.items()):
+            receipts[name] = dict(receipt, reconciled_at=now())
+            registry.save(manifest)
+        if activate and not cron_enabled(actual):
+            hermes.run('cron', 'resume', actual['id'], profile=vid)
+        elif not activate and cron_enabled(actual):
+            hermes.run('cron', 'pause', actual['id'], profile=vid)
+
+
+def cron_spec(job):
+    return ((job.get('schedule') or {}).get('expr'), job.get('prompt'), job.get('skills'),
+            job.get('timezone'), job.get('catch_up'), job.get('script'))
+
+
+def board_paths(hermes, manifest):
+    slug = manifest['board']
+    if slug != manifest['id'] or not manifest.get('provisioning', {}).get('board_created'):
+        raise Refusal('Venture board ownership is required')
+    root = hermes.home / 'kanban' / 'boards'
+    return root / slug, root / '_archived' / f'nix-hold-{slug}'
+
+
+class ShutdownErrors:
+    """Finish independent operations, then report every failed action to the caller."""
+
+    def __init__(self):
+        self.errors = []
+
+    def attempt(self, label, action, *args, **kwargs):
+        try:
+            action(*args, **kwargs)
+        except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
+            self.errors.append(f'{label}: {exc}')
+
+    def check(self):
+        if self.errors:
+            raise Refusal('; '.join(self.errors))
+
+
+@contextmanager
+def dispatch_lock(directory):
+    with (directory / 'kanban.db.dispatch.lock').open('ab') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def connect_board(directory):
+    db = sqlite3.connect((directory / 'kanban.db').as_uri() + '?mode=rw', uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def hold_board(hermes, registry, manifest):
+    board, held = board_paths(hermes, manifest)
+    if board.exists():
+        if held.exists() or board.is_symlink() or not (board / 'kanban.db').is_file():
+            raise Refusal('Venture board hold conflicts with existing board state')
+        metadata = json.loads((board / 'board.json').read_text())
+        if metadata.get('archived') and metadata.get('nix_venture_hold') != manifest['id']:
+            raise Refusal('Venture board is already archived outside the factory')
+        # Match Hermes' archive directory layout and serialize against its native dispatch tick.
+        with dispatch_lock(board):
+            errors = ShutdownErrors()
+            metadata['archived'] = True
+            metadata['nix_venture_hold'] = manifest['id']
+            errors.attempt('archive metadata', atomic_write, board / 'board.json', json.dumps(metadata) + '\n')
+            with closing(connect_board(board)) as db:
+                errors.attempt('reclaims', reclaim_claims, db, hermes, manifest)
+            errors.check()  # keep the CLI-addressable board for retry until every claim is clear
+            held.parent.mkdir(exist_ok=True)
+            board.rename(held)
+    if not (held / 'kanban.db').is_file():
+        raise Refusal('Venture board database is missing')
+    # The archived directory is enough to exclude the board; no live metadata remains.
+    receipt = str(held.relative_to(hermes.home))
+    if manifest.get('held_board') != receipt:
+        manifest['held_board'] = receipt
+        registry.save(manifest)
+
+
+UNRESERVED = """NOT EXISTS (SELECT 1 FROM task_events e
+                WHERE e.task_id=tasks.id AND e.kind='venture_released')"""
+CLAIMED = "(status='running' OR claim_lock IS NOT NULL) AND status NOT IN ('done','archived')"
+
+
+def reclaim_claims(db, hermes, manifest, *, legacy_only=False):
+    predicate = CLAIMED + (' AND ' + UNRESERVED if legacy_only else '')
+    errors = ShutdownErrors()
+    for row in db.execute('SELECT id FROM tasks WHERE ' + predicate).fetchall():
+        tid = row['id']
+        try:
+            hermes.run('reclaim', tid, '--reason', 'venture admission control', board=manifest['board'])
+        except (Refusal, OSError) as exc:
+            # The worker can finish while the CLI is opening the board.
+            if db.execute('SELECT 1 FROM tasks WHERE id=? AND ' + predicate, (tid,)).fetchone():
+                errors.errors.append(f'reclaim {tid}: {exc}')
+    if db.execute('SELECT 1 FROM tasks WHERE ' + predicate).fetchone() and not errors.errors:
+        raise Refusal('Board still has claims to reclaim')
+    errors.check()
+
+
+def normalize_assignments(db, hermes, manifest):
+    # Commit the disarm before invoking reclaim on a separate CLI connection. A
+    # failed reclaim remains identifiable by its claim, even after losing its assignee.
+    with db:
+        db.execute("UPDATE tasks SET assignee=NULL WHERE assignee IS NOT NULL "
+                   "AND status NOT IN ('done','archived') AND " + UNRESERVED)
+    reclaim_claims(db, hermes, manifest, legacy_only=True)
+
+
+def restore_board(hermes, manifest):
+    board, held = board_paths(hermes, manifest)
+    directory = held if held.exists() else board
+    if directory.is_symlink() or (directory == held and board.exists()):
+        raise Refusal('Venture board restore conflicts with existing board state')
+    with dispatch_lock(directory):
+        metadata = json.loads((directory / 'board.json').read_text())
+        owned_hold = metadata.get('nix_venture_hold') == manifest['id']
+        if (directory == held or metadata.get('archived')) and not owned_hold:
+            raise Refusal('Venture board hold ownership is required')
+        if directory == held:
+            held.rename(board)  # keep archived and carry the locked inode to the live CLI path
+        with closing(connect_board(board)) as db:
+            normalize_assignments(db, hermes, manifest)
+        check_dispatch_config(hermes, manifest['budgets'])
+        if owned_hold:
+            metadata.pop('nix_venture_hold')
+            metadata['archived'] = False
+            atomic_write(board / 'board.json', json.dumps(metadata) + '\n')
+    manifest.pop('held_board', None)
+
+
+def suspend_cron(hermes, registry, manifest):
+    vid = manifest['id']
+    jobs = hermes.cron_jobs(vid)
+    recorded = set(manifest.get('suspended_cron', []))
+    managed = {f'{vid}-outcome', f'{vid}-distill'}
+    errors = ShutdownErrors()
+    newly_enabled = {job['id'] for job in jobs if job.get('name') not in managed and cron_enabled(job)} - recorded
+    if newly_enabled:
+        manifest['suspended_cron'] = sorted(recorded | newly_enabled)
+        # A custom pause depends on its resume receipt. Cancellation is independent.
+        errors.attempt('record enabled custom jobs', registry.save, manifest)
+    receipt_failed = bool(errors.errors)
+    for job in jobs:
+        tid = job['id']
+        if cron_enabled(job) and not (receipt_failed and tid in newly_enabled):
+            errors.attempt(f'pause {tid}', hermes.run, 'cron', 'pause', tid, profile=vid)
+        errors.attempt(f'cancel {tid}', hermes.run, 'cron', 'cancel', tid, '--reason',
+                       'venture lifecycle hold', profile=vid)
+    errors.check()
+
+
+def retire_profile(hermes, manifest):
+    profile = hermes.profile_dir(manifest['lead_profile'])
+    parked = profile / 'gateway.parked'
+    errors = ShutdownErrors()
+    errors.attempt('park gateway', park_gateway, parked)
+    errors.attempt('strip credentials', strip_credentials, profile / '.env')
+    errors.check()
+
+
+def park_gateway(parked):
+    if not parked.exists():
+        atomic_write(parked, '')
+
+
+def strip_credentials(env):
+    if env.is_symlink():
+        raise Refusal('Retired profile .env is a symlink')
+    if env.exists():
+        with env.open(newline='') as handle:
+            current = handle.read()
+        kept = ''.join(line for line in current.splitlines(keepends=True) if not RETIRED_KEYS.match(line))
+        if kept != current:
+            atomic_write(env, kept)
+
+
+def activate_venture(hermes, registry, manifest):
+    reconcile_budgets(manifest)
+    restore_board(hermes, manifest)
+    ensure_loops(hermes, registry, manifest, activate=True)
+    for job in hermes.cron_jobs(manifest['id']):
+        if job['id'] in manifest.get('suspended_cron', []) and not cron_enabled(job):
+            hermes.run('cron', 'resume', job['id'], profile=manifest['id'])
+    manifest.pop('suspended_cron', None)
+
+
+def reconcile_lifecycle(hermes, registry, manifest):
+    state = manifest['lifecycle']
+    if state in {'paused', 'retired'}:
+        errors = ShutdownErrors()
+        errors.attempt('disable Discord', reconcile_discord, hermes, registry, manifest, active=False)
+        errors.attempt('hold board', hold_board, hermes, registry, manifest)
+        if state == 'retired':
+            errors.attempt('retire profile', retire_profile, hermes, manifest)
+        errors.attempt('suspend cron', suspend_cron, hermes, registry, manifest)
+        errors.check()
+    elif state in ACTIVE:
+        activate_venture(hermes, registry, manifest)
+    else:
+        raise Refusal('Venture provisioning is incomplete; retry create')
+
+
+def release(hermes, registry, vid, ranked):
+    """Admit a ranked batch, reserving its worst-case minutes in native task events."""
+    with venture_lock(registry, vid):
+        manifest = registry.load(vid)
+        if not manifest or manifest['lifecycle'] not in ACTIVE or manifest.get('held_board'):
+            raise Refusal('Venture is not admitting work')
+        require_owned(hermes, manifest)
+        budget = reconcile_budgets(manifest)
+        zone = ZoneInfo(manifest.get('timezone') or 'UTC')
+        # Use read/write mode so a missing or held board can never become an empty live board.
+        board, _ = board_paths(hermes, manifest)
+        if board.is_symlink():
+            raise Refusal('Venture board is a symlink')
+        with dispatch_lock(board), closing(connect_board(board)) as db:
+            metadata = json.loads((board / 'board.json').read_text())
+            if metadata.get('archived') or metadata.get('nix_venture_hold'):
+                raise Refusal('Venture board is held')
+            normalize_assignments(db, hermes, manifest)
+            check_dispatch_config(hermes, budget)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                window = datetime.now(zone).date().isoformat()
+                return release_batch(db, manifest['lead_profile'], window, budget, ranked)
+
+
+def check_dispatch_config(hermes, budget):
+    config = json.loads(hermes.run('config', 'get', 'kanban', '--json', profile='default', mutate=False))
+    if (config.get('max_in_progress_per_profile') != budget['max_concurrent_workers']
+            or config.get('max_in_progress') not in (1, 2) or config.get('default_assignee')):
+        raise Refusal('Set a shared Kanban cap of 1 or 2, one worker per profile and no default assignee, '
+                      'then reload the gateway before releasing work')
+
+
+def release_batch(db, lead, window, budget, ranked):
+    cards = {row['id']: row for row in db.execute(
+        'SELECT id, body, status, assignee, priority FROM tasks')}
+    open_states = {'ready', 'todo', 'running', 'review'}
+    reservations = {}
+    for event in db.execute("SELECT task_id, payload FROM task_events WHERE kind = 'venture_released'"):
+        reservations[event['task_id']] = json.loads(event['payload'])
+    charged = [record for tid, record in reservations.items()
+               if record['window'] == window or (tid in cards and cards[tid]['status'] not in {'done', 'archived'})]
+    minutes = budget['max_attempt_minutes'] * budget['failure_limit']
+    remaining = min(budget['max_cards_per_window'] - len(charged),
+                    (budget['max_work_minutes_per_window'] - sum(r['minutes'] for r in charged)) // minutes)
+    # Refuse if an external CLI writer assigned new work since normalization.
+    if any(card['assignee'] and card['status'] not in {'done', 'archived'} and tid not in reservations
+           for tid, card in cards.items()):
+        raise Refusal('Board assignments changed during admission; retry release')
+
+    candidates = {tid for tid, card in cards.items()
+                  if card['status'] in {'ready', 'todo', 'review'} and not card['assignee'] and tid not in reservations}
+    constraints = sorted((tid for tid in candidates if CONSTRAINT.search(cards[tid]['body'] or '')),
+                         key=lambda tid: (-cards[tid]['priority'], tid))
+    parents = {}
+    for link in db.execute('SELECT parent_id, child_id FROM task_links'):
+        parents.setdefault(link['child_id'], []).append(link['parent_id'])
+    viable = {tid for tid, card in cards.items()
+              if card['status'] in {'done', 'archived'} or (tid in reservations and card['status'] in open_states)}
+    released = []
+    priority = max((card['priority'] for card in cards.values()), default=0) + max(remaining, 0)
+    for tid in dict.fromkeys([*constraints, *ranked]):
+        if len(released) >= remaining:
+            break
+        if tid not in candidates or not all(parent in viable for parent in parents.get(tid, [])):
+            continue
+        # The pinned CLI has no edit flags for attempt limits on existing cards. Commit the
+        # native assignment, limits and reservation together before the dispatcher can claim.
+        db.execute('UPDATE tasks SET assignee=?, max_runtime_seconds=?, max_retries=?, priority=? WHERE id=?',
+                   (lead, 60 * budget['max_attempt_minutes'], budget['failure_limit'], priority, tid))
+        db.execute("INSERT INTO task_events(task_id, kind, payload, created_at) VALUES (?, 'venture_released', ?, ?)",
+                   (tid, json.dumps({'window': window, 'minutes': minutes, 'assignee': lead}),
+                    int(datetime.now(timezone.utc).timestamp())))
+        released.append(tid)
+        viable.add(tid)
+        priority -= 1
+    return {'window': window, 'released': released}
 
 
 def ensure_mission(hermes, registry, manifest):
@@ -479,7 +786,7 @@ def ensure_mission(hermes, registry, manifest):
     vid = manifest['id']
     body = render('MISSION.md', {'id': vid, 'name': manifest['name'], 'mission': manifest['mission'],
                                  'registry': f'/opt/data/ventures/{vid}'})
-    out = hermes.run('create', f'Mission 1: {manifest["mission"][:80]}', '--body', body, '--assignee', vid,
+    out = hermes.run('create', f'Mission 1: {manifest["mission"][:80]}', '--body', body,
                      '--idempotency-key', f'venture:{vid}:mission:1', '--created-by', 'venture-factory',
                      '--json', board=manifest['board'])
     if hermes.dry_run:
@@ -577,17 +884,23 @@ def create(args, hermes, registry):
         own_profile(hermes, registry, manifest)
         ensure_soul(hermes, manifest)
         registry.save(manifest)
-        ensure_board(hermes, registry, manifest)
+        if manifest['lifecycle'] == 'paused':
+            reconcile_lifecycle(hermes, registry, manifest)
+            ensure_knowledge_vault(hermes, registry, manifest)
+            registry.save(manifest)
+            return manifest
+        if not manifest.get('held_board'):
+            ensure_board(hermes, registry, manifest)
         ensure_knowledge_vault(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
-            ensure_loops(hermes, registry, manifest, activate=False, provision=True)  # pre-commit: created paused
+            ensure_loops(hermes, registry, manifest, activate=False)  # pre-commit: created paused
         ensure_mission(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
             manifest['lifecycle'] = 'incubating'
             manifest['history'].append({'at': now(), 'to': 'incubating', 'by': 'venture-factory'})
             manifest.pop('provisioning_incomplete', None)
             registry.save(manifest)  # commit point: routines start only after this
-        ensure_loops(hermes, registry, manifest, activate=manifest['lifecycle'] in ACTIVE)
+        reconcile_lifecycle(hermes, registry, manifest)
         registry.save(manifest)
         return manifest
 
@@ -616,7 +929,7 @@ def new_manifest(args, packs):
         'integrations': {'crm': {'enabled': bool(args.crm), 'workspace': None},
                          'discord': {'channel': None, 'status': 'unbound'},
                          'github_repo': args.repo, 'knowledge_folder': f'Ventures/{args.id}'},
-        'timezone': args.timezone, 'created_at': now(), 'history': [], 'provisioning': {},
+        'budgets': dict(BUDGETS), 'timezone': args.timezone, 'created_at': now(), 'history': [], 'provisioning': {},
     }
 
 
@@ -634,7 +947,7 @@ def plan(args, hermes, registry, packs):
     ensure_soul(hermes, manifest)
     ensure_board(hermes, registry, manifest)
     ensure_knowledge_vault(hermes, registry, manifest)
-    ensure_loops(hermes, registry, manifest, activate=False, provision=True)
+    ensure_loops(hermes, registry, manifest, activate=False)
     ensure_mission(hermes, registry, manifest)
     return {'dry_run': True, 'planned': [' '.join(c[1:6]) for c in hermes.planned]}
 
@@ -646,14 +959,21 @@ def transition(args, hermes, registry, target):
             raise Refusal('Unknown venture')
         require_owned(hermes, manifest)
         state = manifest['lifecycle']
-        if target != state and (target != 'resume' or state not in ACTIVE):
+        if target is not None and target != state and (target != 'resume' or state not in ACTIVE):
             if state == 'retired':
                 raise Refusal('Venture is retired')
             if target == 'resume':
                 if state != 'paused':
                     raise Refusal('Only a paused venture can resume')
                 target = manifest.get('resume_to', 'incubating')
-                reconcile_discord(hermes, registry, manifest, active=True)
+                # Helper receipts may save the manifest. Keep its durable lifecycle paused
+                # until every admission prerequisite has succeeded under the venture lock.
+                try:
+                    reconcile_discord(hermes, registry, manifest, active=True)
+                    activate_venture(hermes, registry, manifest)
+                except Exception:
+                    reconcile_lifecycle(hermes, registry, manifest)  # restore the paused controls
+                    raise
             elif target == 'paused':
                 if state not in ACTIVE:
                     raise Refusal('Only an active venture can pause')
@@ -662,15 +982,12 @@ def transition(args, hermes, registry, target):
                 raise Refusal('Resume the venture before changing its stage')
             manifest['lifecycle'] = target
             manifest['history'].append({'at': now(), 'to': target, 'reason': getattr(args, 'reason', None)})
-            registry.save(manifest)  # the decision is durable first; a failed reconciliation is retried
-        active = manifest['lifecycle'] in ACTIVE
-        if state in ACTIVE and args.command == 'resume':
+            registry.save(manifest)
+            if args.command == 'resume':
+                return manifest  # activation already succeeded before this commit
+        elif target == 'resume' and state in ACTIVE:
             reconcile_discord(hermes, registry, manifest, active=True)
-        try:
-            if not active:
-                reconcile_discord(hermes, registry, manifest, active=False)
-        finally:
-            ensure_loops(hermes, registry, manifest, activate=active)
+        reconcile_lifecycle(hermes, registry, manifest)
         registry.save(manifest)
         return manifest
 
@@ -704,6 +1021,11 @@ def main(argv=None):
     s.add_argument('--id', required=True)
     s.add_argument('--to', required=True, choices=['operating', 'scaling', 'pivoting'])
     s.add_argument('--reason')
+    rec = sub.add_parser('reconcile')
+    rec.add_argument('--id', required=True)
+    rel = sub.add_parser('release')
+    rel.add_argument('--id', required=True)
+    rel.add_argument('tasks', nargs='+')
     st = sub.add_parser('status')
     st.add_argument('--id')
     args = parser.parse_args(argv)
@@ -718,10 +1040,14 @@ def main(argv=None):
         elif args.command == 'status':
             result = registry.load(args.id) if args.id else [
                 {k: v[k] for k in ('id', 'name', 'lifecycle', 'board')} for v in registry.all()]
+        elif args.command == 'release':
+            validate_id(args.id)
+            result = release(hermes, registry, args.id, args.tasks)
         else:
-            target = {'pause': 'paused', 'resume': 'resume', 'retire': 'retired', 'stage': None}[args.command]
-            result = transition(args, hermes, registry, target or args.to)
-    except (Refusal, OSError, json.JSONDecodeError, KeyError) as exc:
+            validate_id(args.id)
+            target = {'reconcile': None, 'pause': 'paused', 'resume': 'resume', 'retire': 'retired', 'stage': None}[args.command]
+            result = transition(args, hermes, registry, target if args.command != 'stage' else args.to)
+    except (Refusal, OSError, json.JSONDecodeError, KeyError, sqlite3.Error) as exc:
         print(f'venture: {exc}', file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
