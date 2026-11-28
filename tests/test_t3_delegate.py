@@ -392,6 +392,29 @@ class RecoveryArchiveTests(GuardCase):
         self.assertEqual('http://t3.invalid/new', self.stored()['link'])
 
 
+    def test_recovery_after_complete_archives_outcome_evidence(self):
+        self.begin()
+        self.launch('thr-old')
+        self.assertEqual(0, self.complete('--pr', PR, '--evidence', 'before/after screenshots')[0])
+        before = self.stored()
+        self.assertEqual(0, self.begin('--recover', '--attempt', '1', '--reason', 'needs a different PR')[0])
+        archived = self.stored()['history'][0]
+        for key in ('receipt', 'launchedAt', 'completedAt', 'prUrl'):
+            self.assertEqual(before[key], archived[key], key)
+        self.assertIn('before/after screenshots', json.dumps(archived['receipt']))
+
+
+class UnreadableRecordTests(GuardCase):
+    def test_os_error_reading_the_record_is_exit_2_and_leaves_it_untouched(self):
+        self.begin()
+        original = self.record_path.read_bytes()
+        with mock.patch.object(guard.Path, 'read_text', side_effect=PermissionError('denied')):
+            code, _, err = self.begin()
+        self.assertEqual(2, code)
+        self.assertIn('unreadable', err['error'] if isinstance(err, dict) else err)
+        self.assertEqual(original, self.record_path.read_bytes())
+
+
 class RestartTests(GuardCase):
     def test_new_process_reads_existing_record_instead_of_relaunching(self):
         def cli(*argv):

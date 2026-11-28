@@ -124,8 +124,9 @@ def load(path):
         if not isinstance(record, dict) or record.get('status') not in ('intent', 'launched', 'completed'):
             raise ValueError('unexpected shape')
         return record
-    except ValueError as exc:
-        raise Refusal(INVALID, f'record {path.name} is unreadable ({exc}); inspect it, do not relaunch blindly')
+    except (ValueError, OSError) as exc:
+        raise Refusal(INVALID, f'record {path.name} is unreadable ({type(exc).__name__}); inspect it, '
+                      'do not relaunch blindly')
 
 
 def store(path, record):
@@ -226,7 +227,9 @@ def cmd_begin(args, record, path):
                       'unconfirmed; replay the launch with its clientRequestId, or search by title and pass '
                       '--confirm-no-thread if none exists', status='intent', **guidance(record))
     record['history'].append({k: record.get(k) for k in ('attempt', 'status', 'threadId', 'project', 'branch',
-                                                         'clientRequestId', 'provider', 'link', 'prUrl')}
+                                                         'clientRequestId', 'provider', 'link', 'prUrl',
+                                                         'attemptStartedAt', 'launchedAt', 'completedAt', 'receipt')
+                              if k in record}
                              | {'recoveredAt': now(), 'reason': args.reason.strip()})
     record['attempt'] += 1
     record.update(status='intent', threadId=None, prUrl=None, project=args.project or record['project'],
