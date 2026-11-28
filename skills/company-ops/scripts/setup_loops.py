@@ -3,6 +3,7 @@
 
 Creates missing jobs by name. `--reconcile` upgrades an existing digest in place.
 The health and digest jobs use deployment-owned copies under $HERMES_HOME/scripts.
+The improvement job uses its idle gate once installed.
 """
 
 import argparse
@@ -20,9 +21,12 @@ JOBS = [
      'argv': ['--no-agent', '--script', 'nix-os/health.py', '--deliver', 'discord']},
     {'name': DIGEST, 'schedule': '0 8 * * *',
      'argv': ['--no-agent', '--script', DIGEST_SCRIPT, '--deliver', 'discord']},
-    {'name': 'nix-improvement', 'schedule': '0 5 * * 1',
+    {'name': 'nix-improvement', 'schedule': '0 5 * * 1', 'script': 'nix-gates/gate-improvement.py',
      'argv': ['--skill', 'company-ops', '--skill', 't3-delegate', '--deliver', 'local'],
-     'prompt': 'Weekly NixKit+T3 improvement loop: follow the company-ops skill. At most one evidence-backed change, metric fixed first.'},
+     'prompt': ('Weekly NixKit+T3 improvement loop: follow the company-ops skill and the evidence bundle above. '
+                'At most one evidence-backed change, metric fixed first. Deterministic-first: a recurring correction '
+                '(>=2 examples) gets a script/CI check/lint first, skill prose only if impossible. PR via T3 only; '
+                'never edit the tests or evaluator that judge your own change.')},
 ]
 
 
@@ -46,17 +50,28 @@ def main(argv=None):
         current = have.get(name)
         # Explicit profile: a sticky `hermes profile use` must not redirect LNX's loops.
         cmd = [os.environ.get('HERMES_BIN', 'hermes'), '-p', 'default', 'cron']
+        gate = job.get('script')
+        installed = gate and (home / 'scripts' / gate).is_file()
+        if gate and not installed:
+            print(f'gate script not installed yet, ungated for now: {name}')
         if current is not None:
-            if not (args.reconcile and name == DIGEST
+            if (args.reconcile and name == DIGEST
                     and (not current.get('no_agent') or current.get('script') != DIGEST_SCRIPT)):
+                cmd += ['edit', current['id'], '--no-agent', '--script', DIGEST_SCRIPT, '--clear-skills']
+            elif installed and current.get('script') != gate:
+                cmd += ['edit', current['id'], '--script', gate]
+            elif gate and not installed and current.get('script') in (gate, 'nix-os/gate-improvement.py'):
+                cmd += ['edit', current['id'], '--script', '']
+            else:
                 print(f'present: {name}')
                 continue
-            cmd += ['edit', current['id'], '--no-agent', '--script', DIGEST_SCRIPT, '--clear-skills']
         else:
             cmd += ['create', job['schedule']]
             if job.get('prompt'):
                 cmd.append(job['prompt'])
             cmd += ['--name', name, '--catch-up', 'off', *job['argv']]
+            if installed:
+                cmd += ['--script', gate]
         if args.dry_run:
             print(f'plan: {cmd[4]} {name}')
             continue
