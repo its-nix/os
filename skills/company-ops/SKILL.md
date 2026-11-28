@@ -40,6 +40,14 @@ Every loop states all eleven fields. Defaults are bounds, not targets; tighten p
 ## Deterministic-first distillation
 When the same correction or rejection recurs (at least 2 sanitized examples, e.g. `repeated_corrections` in the bundle), first propose a script, CI check, lint or API constraint that makes the mistake impossible. Fall back to skill prose only when a deterministic check is not possible, and say why on the card. Every change goes through a T3 PR; nothing is auto-applied. A PR may add a new check but must not edit or delete the existing tests, evaluator, metric, CI workflow or CODEOWNERS entries that judge it. Those changes go in a separate PR with founder review.
 
+## Company health
+
+The existing host approval timer refreshes `nix/health.json` under the deploy lock. The check reports degraded Compose services, a stale approval worker (15 minutes), stale recovery or pack sync, missing T3 harness auth files, and exhaustion of the configured reviewer pool. Reviewer cooldown entries contain provider names and reset times. Auth presence is a filesystem signal. Verify a suspected login failure with the [provider recovery runbook](../../docs/runbooks/PROVIDER-AUTH-RECOVERY.md).
+
+The default profile and active venture profiles contribute cron failures and usage data. The check reports blocked cards and running cards older than 24 hours on their boards. For usage, it compares the last seven days with the preceding seven days. It alerts when recorded cron tokens or recorded model cost at least double a positive baseline, with an increase of at least 100,000 tokens or $5 respectively. Cost uses actual spend when recorded and otherwise the estimate. Session usage rows that span windows are excluded.
+
+To enable the builder PAT reminder, record its expiry in the root-owned host file `/etc/nixos/builder-pat-expiry` as a single UTC date in `YYYY-MM-DD` format. Update the date when rotating the PAT. The check alerts within 14 days of expiry.
+
 ## Founder digest
 Read the venture registry (`venture.py status`) and each venture board. Report:
 - progress against each charter's metric, from source systems only
