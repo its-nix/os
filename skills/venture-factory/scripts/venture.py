@@ -32,6 +32,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE.parent / 'templates'
+GATE_SOURCE = HERE.parent.parent / 'company-ops' / 'scripts' / 'collect_evidence.py'
 SCHEMA_VERSION = 1
 ID_RE = re.compile(r'[a-z][a-z0-9]{1,23}')
 DISCORD_ID_RE = re.compile(r'[1-9][0-9]{14,19}')
@@ -157,19 +158,28 @@ def render(name, values):
 
 
 def loops(vid, tz):
-    """Logical loop templates as native cron jobs owned by the lead profile."""
+    """Logical loop templates as native cron jobs owned by the lead profile.
+
+    Each carries a pre-run idle gate (`script`, a copy of the evidence collector in the profile's own
+    scripts/nix-gates/): Hermes skips the agent, and its tokens, when the gate prints {"wakeAgent": false}.
+    """
     return [
-        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *',
+        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *', 'script': 'nix-gates/gate-outcome.py',
          'skills': ['venture-lead'],
          'prompt': (f'Venture outcome loop for {vid}. Read your CHARTER and the venture board. '
                     'Observe source-system evidence, pick the single highest-value next task toward the '
                     'mission metric, execute or delegate it (Kanban card; T3 for code), verify on evidence, '
-                    'record the result and any blocker. Queue privileged external actions; never perform them.')},
-        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1',
+                    'record the result and any blocker. Queue privileged external actions; never perform them. '
+                    'Work the open cards or approvals in the evidence bundle above; on a "charter review due" wake, '
+                    'plan one next card or record that nothing is worth doing.')},
+        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1', 'script': 'nix-gates/gate-distill.py',
          'skills': ['venture-lead'],
          'prompt': (f'Weekly workflow-distillation review for {vid}. Find a procedure that succeeded at least '
                     'twice. If a deterministic script, skill or workflow would remove repeated reasoning, open '
-                    'a Kanban card to distill it through a PR with tests. Do not change the metric that judges it.')},
+                    'a Kanban card to distill it through a PR with tests. Deterministic-first: a correction that '
+                    'recurs (>=2 sanitized examples in the evidence bundle above) gets a script, CI check, lint or '
+                    'API constraint before any skill prose. Never auto-apply; never edit the tests or metric that '
+                    'judge your own change in the same PR.')},
     ]
 
 
@@ -395,32 +405,68 @@ def ensure_board(hermes, registry, manifest):
         registry.save(manifest)
 
 
-def ensure_loops(hermes, registry, manifest, activate):
-    """Create missing loops PAUSED (recorded immediately); resume them only when `activate`."""
+def install_gates(hermes, vid, want):
+    """Install idle gates under the lead profile's scripts/nix-gates/ before naming them in a cron job. The deployment refreshes these
+    copies. Returns False, leaving the loops ungated, when the collector or a safe target is unavailable or
+    any write fails: gating is best effort and must never block cron lifecycle changes."""
+    if not GATE_SOURCE.is_file():
+        return False
+    target = hermes.profile_dir(vid) / 'scripts' / 'nix-gates'
+    if any(p.is_symlink() for p in (target.parent, target)):
+        return False
+    if not hermes.dry_run:
+        try:
+            text = GATE_SOURCE.read_text()
+            for loop in want:
+                path = target / Path(loop['script']).name
+                if not path.is_file() or path.read_text() != text:
+                    atomic_write(path, text, 0o755)
+        except (OSError, UnicodeError):
+            return False
+    return True
+
+
+def ensure_loops(hermes, registry, manifest, activate, provision=False):
+    """Create missing loops PAUSED (recorded immediately); resume them only when `activate`.
+
+    Gate installation and missing-job creation belong to `provision` (the paused pre-commit step) and
+    `activate` only. Pause and retire touch the enabled state of the jobs that already exist and nothing
+    else: they never install gates and never create jobs. On activation a failed installation clears the
+    managed `script` of existing jobs (`cron edit --script ""`) so no stale gate suppresses their runs.
+    """
     vid = manifest['id']
     want = loops(vid, manifest.get('timezone'))
     manifest['loops'] = [l['name'] for l in want]
+    build = activate or provision
     jobs = hermes.cron_jobs(vid)
-    for loop in want:
-        if loop['name'] in jobs:
-            continue
-        argv = ['cron', 'create', loop['schedule'], loop['prompt'], '--name', loop['name'], '--catch-up', 'off',
-                '--paused', '--paused-reason', 'venture provisioning']
-        for skill in loop['skills']:
-            argv += ['--skill', skill]
-        if manifest.get('timezone'):
-            argv += ['--timezone', manifest['timezone']]
-        hermes.run(*argv, profile=vid)
-        if not hermes.dry_run:
-            registry.save(manifest)
-    jobs = hermes.cron_jobs(vid)
+    gated = build and install_gates(hermes, vid, want)
+    if build:
+        for loop in want:
+            if loop['name'] in jobs:
+                continue
+            argv = ['cron', 'create', loop['schedule'], loop['prompt'], '--name', loop['name'], '--catch-up', 'off',
+                    '--paused', '--paused-reason', 'venture provisioning']
+            for skill in loop['skills']:
+                argv += ['--skill', skill]
+            if gated:
+                argv += ['--script', loop['script']]
+            if manifest.get('timezone'):
+                argv += ['--timezone', manifest['timezone']]
+            hermes.run(*argv, profile=vid)
+            if not hermes.dry_run:
+                registry.save(manifest)
+        jobs = hermes.cron_jobs(vid)
     for loop in want:
         job = jobs.get(loop['name'])
         if job is None:
-            if hermes.dry_run:
+            if hermes.dry_run or not build:
                 continue
             raise Refusal(f'Cron job {loop["name"]} did not read back after creation')
         is_paused = job.get('paused_at') is not None or job.get('state') == 'paused' or not job.get('enabled', True)
+        if activate and gated and job.get('script') != loop['script']:
+            hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
+        elif activate and not gated and job.get('script') in (loop['script'], 'nix-os/' + Path(loop['script']).name):
+            hermes.run('cron', 'edit', job['id'], '--script', '', profile=vid)  # no stale gate may suppress runs
         if activate and is_paused:
             hermes.run('cron', 'resume', job['id'], profile=vid)
         elif not activate and not is_paused:
@@ -534,7 +580,7 @@ def create(args, hermes, registry):
         ensure_board(hermes, registry, manifest)
         ensure_knowledge_vault(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
-            ensure_loops(hermes, registry, manifest, activate=False)  # pre-commit: created paused
+            ensure_loops(hermes, registry, manifest, activate=False, provision=True)  # pre-commit: created paused
         ensure_mission(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
             manifest['lifecycle'] = 'incubating'
@@ -588,7 +634,7 @@ def plan(args, hermes, registry, packs):
     ensure_soul(hermes, manifest)
     ensure_board(hermes, registry, manifest)
     ensure_knowledge_vault(hermes, registry, manifest)
-    ensure_loops(hermes, registry, manifest, activate=False)
+    ensure_loops(hermes, registry, manifest, activate=False, provision=True)
     ensure_mission(hermes, registry, manifest)
     return {'dry_run': True, 'planned': [' '.join(c[1:6]) for c in hermes.planned]}
 

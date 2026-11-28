@@ -522,6 +522,10 @@ def ensure_venture_path(client, vid, name, mission, receipt_path, dry_run, docum
     venture_id, folder_action = (None, 'would_create') if ventures_id is None else find_or_create_folder(
         client, ventures_id, vid, rel_venture, dry_run=dry_run)
 
+    existing_readme = list_children(client, venture_id, name='README.md') if venture_id else []
+    if existing_readme and (len(existing_readme) != 1 or not is_markdown_file(existing_readme[0])):
+        raise VaultError(f'{rel_venture}/README.md must resolve to one Markdown file')
+
     projection, local_notes = {}, set()
     for filename in ('PRD.md', 'GTM.md'):
         matches = list_children(client, venture_id, name=filename) if venture_id else []
@@ -536,7 +540,7 @@ def ensure_venture_path(client, vid, name, mission, receipt_path, dry_run, docum
     index_id_sha256 = None
     if venture_id is None:
         index_action = 'would_create'
-    elif existing_readme := list_children(client, venture_id, name='README.md', exclude_folders=True):
+    elif existing_readme:
         index_action, index_id_sha256 = 'existing', sha256_text(existing_readme[0]['id'])
     elif dry_run:
         index_action = 'would_create'
@@ -634,7 +638,7 @@ def lint_markdown(rel_path, text):
         issues.append({'path': rel_path, 'code': 'missing-frontmatter', 'detail': 'YAML frontmatter block is required'})
     else:
         if duplicates:
-            issues.append({'path': rel_path, 'code': 'duplicate-frontmatter-key', 'keys': sorted(set(duplicates)),
+            issues.append({'path': rel_path, 'code': 'duplicate-frontmatter-key', 'count': len(set(duplicates)),
                            'detail': 'Duplicate YAML frontmatter keys are not allowed'})
         if missing := [k for k in REQUIRED_FRONTMATTER_KEYS if not (fm.get(k) or '').strip()]:
             issues.append({'path': rel_path, 'code': 'missing-frontmatter-keys', 'keys': missing,
@@ -662,7 +666,7 @@ def cmd_lint(client, folder=None):
         cur_label = '/'.join(('Nix', *cur_parts))
         for child in children:
             name, mime = child.get('name') or '', child.get('mimeType')
-            if mime != FOLDER_MIME and (name.lower().endswith('.md') or mime == MARKDOWN_MIME):
+            if mime == MARKDOWN_MIME or (name.lower().endswith('.md') and is_markdown_file(child)):
                 checked += 1
                 note_issues = lint_markdown(f'{cur_label}/{name}', client.download_text(child['id']))
                 if note_issues:

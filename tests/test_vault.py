@@ -447,6 +447,34 @@ class VaultTests(unittest.TestCase):
         self.assertEqual('existing', json.loads(res2.stdout)['index_action'])
         self.assertEqual('# Hand-edited Beta Index\n', self.drive.find_by_path('Nix/Ventures/beta/README.md')['content'])
 
+    def test_lint_skips_shortcuts_and_redacts_duplicate_keys(self):
+        self.drive.add_item('drv_shortcut', 'PRD.md', 'application/vnd.google-apps.shortcut', 'drv_nix_owned')
+        self.drive.add_item('drv_note', 'Note.md', 'text/markdown', 'drv_nix_owned',
+                            content='---\ndrv_private: one\ndrv_private: two\n---\n')
+        result = self.run_vault('lint')
+        self.assertEqual(1, result.returncode, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(1, report['checked'])
+        issue = next(item for item in report['issues'] if item['code'] == 'duplicate-frontmatter-key')
+        self.assertEqual(1, issue['count'])
+        self.assertNotIn('drv_private', result.stdout + result.stderr)
+
+    def test_provisioning_requires_one_markdown_readme(self):
+        folder = 'application/vnd.google-apps.folder'
+        self.drive.add_item('ventures', 'Ventures', folder, 'drv_nix_owned')
+        for vid, mimes in [('shortcut', ['application/vnd.google-apps.shortcut']),
+                           ('native', ['application/vnd.google-apps.document']),
+                           ('ambiguous', ['text/markdown', 'text/plain'])]:
+            with self.subTest(venture=vid):
+                self.drive.add_item(vid, vid, folder, 'ventures')
+                for n, mime in enumerate(mimes):
+                    self.drive.add_item(f'{vid}-{n}', 'README.md', mime, vid, content='preserve')
+                before = self.drive.load_state()
+                result = self.run_vault('ensure-venture', vid)
+                self.assertEqual(1, result.returncode)
+                self.assertIn('README.md', result.stderr)
+                self.assertEqual(before, self.drive.load_state())
+
     def test_recursive_index_attributes_notes_by_drive_ancestry(self):
         for fid, name, parent in [('v', 'Ventures', 'drv_nix_owned'), ('a', 'acme', 'v'),
                                   ('deep', 'Research/Q1', 'a'), ('b', 'beta', 'v'),
