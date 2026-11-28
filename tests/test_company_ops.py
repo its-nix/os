@@ -26,6 +26,7 @@ def load(name):
 
 
 evidence = load('collect_evidence')
+setup_loops = load('setup_loops')
 
 
 class HealthTests(unittest.TestCase):
@@ -524,6 +525,67 @@ class EvidenceTests(unittest.TestCase):
         env = dict(os.environ, HERMES_BIN=str(fake), HERMES_HOME=str(self.root))  # a routed job may carry the launch home
         out = subprocess.run([sys.executable, '-I', str(gate), '--now', NOW.isoformat()], capture_output=True, text=True, env=env)
         self.assertEqual((0, '{"wakeAgent": false}'), (out.returncode, out.stdout.strip()))
+
+
+class LoopContractTests(unittest.TestCase):
+    FIELDS = ('Owner', 'Scope', 'Trigger', 'Objective', 'Source-of-truth metric', 'Allowed change surface',
+              'Budget and retry', 'Evaluator', 'Decision window', 'Promote or rollback', 'Reporting')
+    LOOPS = ('Venture outcome', 'Workflow distillation', 'NixKit + T3 improvement', 'Company health')
+
+    def test_skills_state_all_eleven_fields_for_all_four_loops(self):
+        for name in ('company-ops', 'venture-lead'):
+            text = (ROOT / f'skills/{name}/SKILL.md').read_text()
+            header = next(line for line in text.splitlines() if line.startswith('| Field |'))
+            for loop in self.LOOPS:
+                self.assertIn(loop, header, name)
+            rows = [line.split('|')[1].strip() for line in text.splitlines() if line.startswith('| ')]
+            for field in self.FIELDS:
+                self.assertIn(field, rows, f'{name}: {field}')
+            self.assertIn('Deterministic-first', text)
+            self.assertIn('auto-applied', text)
+            self.assertIn('--max-retries 2', text)
+
+    def test_lnx_improvement_job_carries_the_gate_and_the_distillation_rule(self):
+        job = next(j for j in setup_loops.JOBS if j['name'] == 'nix-improvement')
+        self.assertEqual('nix-os/gate-improvement.py', job['script'])
+        self.assertIn('Deterministic-first', job['prompt'])
+        self.assertNotIn('script', next(j for j in setup_loops.JOBS if j['name'] == 'nix-company-health'))
+
+    def test_setup_loops_adds_the_gate_and_reconciles_only_the_script_field(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            log = home / 'calls.log'
+            fake = home / 'hermes'
+            fake.write_text(f'#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n')
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+            env = dict(os.environ, HERMES_HOME=str(home), HERMES_BIN=str(fake))
+            gate = home / 'scripts/nix-os/gate-improvement.py'
+            run = lambda *a: subprocess.run([sys.executable, '-I', str(ROOT / 'skills/company-ops/scripts/setup_loops.py'), *a],
+                                            capture_output=True, text=True, env=env)
+            first = run()  # before the deployment installed the gate: Hermes would refuse the script
+            self.assertIn('ungated', first.stdout)
+            self.assertFalse(any('--script' in line and 'gate-improvement' in line for line in log.read_text().splitlines()))
+            log.unlink()
+            gate.parent.mkdir(parents=True)
+            gate.write_text('# installed by the deployment')
+            self.assertEqual(0, run().returncode)
+            creates = [json.loads(line) for line in log.read_text().splitlines()]
+            improvement = next(c for c in creates if 'nix-improvement' in c)
+            self.assertEqual('nix-os/gate-improvement.py', improvement[improvement.index('--script') + 1])
+            self.assertEqual(1, sum('--script' in c and '--no-agent' not in c for c in creates))
+            log.unlink()
+            (home / 'cron').mkdir()
+            jobs = [{'id': 'h1', 'name': 'nix-company-health'}, {'id': 'f1', 'name': 'nix-founder-digest'},
+                    {'id': 'i1', 'name': 'nix-improvement'}]
+            (home / 'cron/jobs.json').write_text(json.dumps({'jobs': jobs}))
+            self.assertEqual(0, run().returncode)
+            self.assertEqual([['-p', 'default', 'cron', 'edit', 'i1', '--script', 'nix-os/gate-improvement.py']],
+                             [json.loads(line) for line in log.read_text().splitlines()])
+            log.unlink()
+            jobs[2]['script'] = 'nix-os/gate-improvement.py'
+            (home / 'cron/jobs.json').write_text(json.dumps({'jobs': jobs}))
+            self.assertEqual(0, run().returncode)
+            self.assertFalse(log.exists())
 
 
 if __name__ == '__main__':
