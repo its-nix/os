@@ -862,6 +862,7 @@ class DeploymentTests(unittest.TestCase):
             now = datetime.now(timezone.utc)
             stamp = now.isoformat()
             active_reset = now + timedelta(hours=1)
+            long_reset = now + timedelta(days=30)  # long cooldowns still count toward pool exhaustion
             auth_home = state / 't3/home'
             generation = 'a' * 64
             core = state / 'pack-releases' / generation
@@ -877,6 +878,7 @@ class DeploymentTests(unittest.TestCase):
                     'codex': {'reason': 'usage-limit', 'untilEpochMs': int(active_reset.timestamp() * 1000),
                               'extra': 'private-marker'},
                     'claude': {'reason': 'usage-limit', 'untilEpochMs': int(now.timestamp() * 1000)},
+                    'opencode': {'reason': 'usage-limit', 'untilEpochMs': int(long_reset.timestamp() * 1000)},
                 }),
                 state / 'packs.compose.json': json.dumps({'services': {'t3': {'volumes': [
                     {'source': str(core), 'target': '/opt/nixkit'}
@@ -909,11 +911,21 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('b' * 40, snapshot['deployed_revision'])
             self.assertEqual(['antigravity', 'codex'], snapshot['reviewer_pool'])
             reset = datetime.fromtimestamp(int(active_reset.timestamp() * 1000) / 1000, timezone.utc)
-            self.assertEqual({'codex': reset.isoformat()}, snapshot['reviewer_cooldowns'])
+            long = datetime.fromtimestamp(int(long_reset.timestamp() * 1000) / 1000, timezone.utc)
+            self.assertEqual({'codex': reset.isoformat(), 'opencode': long.isoformat()},
+                             snapshot['reviewer_cooldowns'])
             self.assertEqual({'claude': False, 'codex': True, 'opencode': False, 'grok': False,
                               'antigravity': True}, snapshot['t3_provider_auth'])
             self.assertEqual(generation, snapshot['pack_sync']['generation'])
             self.assertEqual('2030-01-02', snapshot['builder_pat_expires_on'])
+
+    def test_approval_unit_refreshes_health_even_without_credentials(self):
+        unit = (ROOT / 'scripts/approval/nixos-approval.service').read_text()
+        self.assertNotIn('ExecCondition=', unit)  # a skipped unit would never run ExecStopPost
+        start = next(line for line in unit.splitlines() if line.startswith('ExecStart='))
+        self.assertIn('/srv/nix-clean/todoist/token', start)
+        self.assertIn('|| exit 0', start)
+        self.assertIn('--refresh-health', next(line for line in unit.splitlines() if line.startswith('ExecStopPost=')))
 
     def test_paperclip_is_stopped_never_removed_and_not_required(self):
         with tempfile.TemporaryDirectory() as td:

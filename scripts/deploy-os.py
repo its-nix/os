@@ -975,7 +975,8 @@ def reviewer_health(state, now):
         if not isinstance(entry, dict) or entry.get('reason') != 'usage-limit':
             continue
         reset = entry.get('untilEpochMs')
-        if type(reset) is int and now.timestamp() * 1000 < reset <= (now + timedelta(days=7)).timestamp() * 1000:
+        # Any future reset is an active cooldown, however long; dropping long ones would hide pool exhaustion.
+        if type(reset) is int and reset > now.timestamp() * 1000:
             cooldowns[provider] = datetime.fromtimestamp(reset / 1000, timezone.utc).isoformat()
     return pool, cooldowns
 
