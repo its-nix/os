@@ -55,10 +55,17 @@ class GuardCase(unittest.TestCase):
         return (command, '--venture', 'acme', '--card', 't_card1', *extra)
 
     def begin(self, *extra, **kw):
+        if '--recover' not in extra:
+            extra = ('--project', 'proj-1', *extra)
         return self.run_guard(*self.ids('begin', *extra), **kw)
 
-    def launch(self, thread='thr-1', *extra, attempt=1):
+    @staticmethod
+    def branch_of(attempt):
+        return 'acme/t_card1' if attempt == 1 else f'acme/t_card1-r{attempt}'
+
+    def launch(self, thread='thr-1', *extra, attempt=1, project='proj-1', branch=None):
         return self.run_guard(*self.ids('launched', '--attempt', str(attempt), '--thread-id', thread,
+                                        '--project', project, '--branch', branch or self.branch_of(attempt),
                                         '--provider', 'codex', *extra))
 
     def complete(self, *extra, attempt=1):
@@ -78,7 +85,7 @@ class DoubleLaunchTests(GuardCase):
 
         code, _, err = self.begin()  # intent, no thread yet: retry after a crash before the launch reply
         self.assertEqual(3, code)
-        self.assertEqual('search_thread', err['action'])
+        self.assertEqual('replay_launch', err['action'])
         self.assertEqual(before, self.record_path.read_text())
 
         self.launch()
@@ -93,12 +100,12 @@ class DoubleLaunchTests(GuardCase):
 
     def test_other_cards_and_ventures_are_independent(self):
         self.begin()
-        self.assertEqual(0, self.run_guard('begin', '--venture', 'acme', '--card', 't_other')[0])
-        self.assertEqual(0, self.run_guard('begin', '--venture', 'beta', '--card', 't_card1')[0])
+        self.assertEqual(0, self.run_guard('begin', '--venture', 'acme', '--card', 't_other', '--project', 'p')[0])
+        self.assertEqual(0, self.run_guard('begin', '--venture', 'beta', '--card', 't_card1', '--project', 'p')[0])
 
     def test_invalid_ids_are_rejected_without_touching_disk(self):
         for venture, card in (('..', 'c'), ('acme', '../x'), ('acme', 'a/b'), ('', 'c'), ('acme', '.hidden')):
-            code, _, err = self.run_guard('begin', '--venture', venture, '--card', card)
+            code, _, err = self.run_guard('begin', '--venture', venture, '--card', card, '--project', 'p')
             self.assertEqual(2, code, (venture, card))
         self.assertFalse((self.home / 'ventures').exists())
 
@@ -137,7 +144,7 @@ class SharedRootTests(GuardCase):
         with mock.patch.dict(os.environ, {'HERMES_HOME': str(profile)}):
             code, _, err = self.begin()  # same card from the venture profile
             self.assertEqual(3, code)
-            self.assertEqual('search_thread', err['action'])
+            self.assertEqual('replay_launch', err['action'])
             self.assertEqual(0, self.launch('thr-1')[0])
             self.assertEqual('thr-1', self.stored()['threadId'])
         self.assertFalse((profile / 'ventures').exists())
@@ -211,7 +218,7 @@ class AttemptFenceTests(GuardCase):
 
     def test_launched_and_complete_require_an_attempt(self):
         self.begin()
-        for command in (('launched', '--thread-id', 'thr-1'), ('complete', '--pr', PR)):
+        for command in (('launched', '--thread-id', 'thr-1', '--project', 'proj-1', '--branch', 'acme/t_card1'), ('complete', '--pr', PR)):
             code, _, _ = self.run_guard(*self.ids(*command))
             self.assertEqual(2, code)
         self.assertEqual('intent', self.stored()['status'])
@@ -220,7 +227,7 @@ class AttemptFenceTests(GuardCase):
         self.begin()  # intent recorded, reply lost: a thread may exist unrecorded
         code, _, err = self.recover(1)
         self.assertEqual(3, code)
-        self.assertEqual('search_thread', err['action'])
+        self.assertEqual('replay_launch', err['action'])
         self.assertIn('--confirm-no-thread', err['next'])
         data = self.stored()
         self.assertEqual((1, 'intent', []), (data['attempt'], data['status'], data['history']))
@@ -232,14 +239,109 @@ class AttemptFenceTests(GuardCase):
         self.assertEqual('intent', self.stored()['status'])
 
 
+class BindingTests(GuardCase):
+    """Finding 1: a thread from another attempt, project or branch cannot be attached to this attempt."""
+
+    def test_old_attempts_thread_cannot_be_attached_to_a_new_attempt(self):
+        self.begin()
+        self.launch('thr-old')
+        self.assertEqual(0, self.begin('--recover', '--attempt', '1', '--reason', 'dead')[0])
+        code, _, err = self.launch('thr-old', attempt=2)  # the title search found attempt 1's thread
+        self.assertEqual(4, code)
+        self.assertIn('earlier attempt', err['error'])
+        data = self.stored()
+        self.assertEqual(('intent', None), (data['status'], data['threadId']))
+        self.assertEqual(0, self.launch('thr-new', attempt=2)[0])
+
+    def test_begin_issues_project_branch_and_client_request_id(self):
+        code, out, _ = self.begin()
+        self.assertEqual((0, 'proj-1', 'acme/t_card1', 'nix:acme:t_card1:a1'),
+                         (code, out['project'], out['branch'], out['clientRequestId']))
+        self.launch()
+        code, out, _ = self.begin('--recover', '--attempt', '1', '--reason', 'dead')
+        self.assertEqual((0, 'proj-1', 'acme/t_card1-r2', 'nix:acme:t_card1:a2'),
+                         (code, out['project'], out['branch'], out['clientRequestId']))
+
+    def test_launched_must_name_the_branch_and_project_it_bound(self):
+        self.begin()
+        for kwargs, label in (({'branch': 'acme/t_card1-r2'}, 'branch'), ({'project': 'proj-other'}, 'project')):
+            code, _, err = self.launch('thr-x', **kwargs)
+            self.assertEqual(4, code)
+            self.assertIn(f'{label} mismatch', err['error'])
+            self.assertEqual(('proj-1', 'acme/t_card1'), (err['expectedProject'], err['expectedBranch']))
+        self.assertEqual('intent', self.stored()['status'])
+        for omitted in ('--project', '--branch'):
+            argv = list(self.ids('launched', '--attempt', '1', '--thread-id', 'thr-x', '--project', 'proj-1',
+                                 '--branch', 'acme/t_card1'))
+            at = argv.index(omitted)
+            del argv[at:at + 2]
+            self.assertEqual(2, self.run_guard(*argv)[0], omitted)
+
+    def test_begin_requires_a_project(self):
+        self.assertEqual(2, self.run_guard(*self.ids('begin'))[0])
+        self.assertFalse(self.record_path.exists())
+
+
+class LostReplyTests(GuardCase):
+    """Finding 2: a lost reply is replayed with the same clientRequestId; a stale confirmation is refused."""
+
+    def test_unresolved_launch_stays_pending_and_replays_with_the_same_request_id(self):
+        _, first, _ = self.begin()
+        code, _, err = self.begin()  # reply lost, restart: replay, do not start another attempt
+        self.assertEqual((3, 'replay_launch'), (code, err['action']))
+        self.assertEqual((first['clientRequestId'], first['project'], first['branch']),
+                         (err['clientRequestId'], err['project'], err['branch']))
+        self.assertIn('Replay t3_thread_launch', err['next'])
+        self.assertEqual(1, self.stored()['attempt'])
+        self.assertEqual(0, self.launch('thr-1')[0])  # the replay returned the one thread
+
+    def test_confirm_no_thread_is_rejected_once_a_thread_is_recorded(self):
+        self.begin()  # title search finds nothing ...
+        self.launch('thr-late')  # ... then the thread is recorded before the operator acts on that search
+        code, _, err = self.begin('--recover', '--attempt', '1', '--reason', 'search found none', '--confirm-no-thread')
+        self.assertEqual(3, code)
+        self.assertIn('stale', err['error'])
+        data = self.stored()
+        self.assertEqual((1, 'launched', 'thr-late', []), (data['attempt'], data['status'], data['threadId'], data['history']))
+
+    def test_confirm_no_thread_is_rejected_on_a_completed_attempt_too(self):
+        self.begin()
+        self.launch()
+        self.complete('--pr', PR)
+        code, _, _ = self.begin('--recover', '--attempt', '1', '--reason', 'x', '--confirm-no-thread')
+        self.assertEqual(3, code)
+        self.assertEqual(1, self.stored()['attempt'])
+
+
+class RecoveryArchiveTests(GuardCase):
+    """Finding 3: link and provider belong to the attempt that produced them."""
+
+    def test_recovery_archives_link_and_provider_and_clears_the_active_record(self):
+        self.begin()
+        self.launch('thr-old', '--link', 'http://t3.invalid/old')
+        self.assertEqual(('codex', 'http://t3.invalid/old'), tuple(self.stored()[k] for k in ('provider', 'link')))
+        self.assertEqual(0, self.begin('--recover', '--attempt', '1', '--reason', 'dead')[0])
+        data = self.stored()
+        self.assertNotIn('link', data)
+        self.assertNotIn('provider', data)
+        self.assertEqual(('codex', 'http://t3.invalid/old', 'thr-old', 'nix:acme:t_card1:a1'),
+                         tuple(data['history'][0][k] for k in ('provider', 'link', 'threadId', 'clientRequestId')))
+        code, text, _ = self.run_guard(*self.ids('receipt'))
+        self.assertNotIn('t3.invalid/old', text)
+        self.assertIn('Provider: -', text)
+        self.launch('thr-new', '--link', 'http://t3.invalid/new', attempt=2)
+        self.assertEqual('http://t3.invalid/new', self.stored()['link'])
+
+
 class RestartTests(GuardCase):
     def test_new_process_reads_existing_record_instead_of_relaunching(self):
         def cli(*argv):
             return subprocess.run([sys.executable, '-I', str(TOOL), *argv], capture_output=True, text=True,
                                   env={**os.environ, 'HERMES_HOME': str(self.home)})
-        first = cli(*self.ids('begin'))
+        first = cli(*self.ids('begin', '--project', 'proj-1'))
         self.assertEqual(0, first.returncode, first.stderr)
-        cli(*self.ids('launched', '--attempt', '1', '--thread-id', 'thr-9', '--link', 'http://t3.invalid/thr-9'))
+        cli(*self.ids('launched', '--attempt', '1', '--project', 'proj-1', '--branch', 'acme/t_card1', '--thread-id', 'thr-9',
+                      '--link', 'http://t3.invalid/thr-9'))
         again = cli(*self.ids('begin'))  # lead restarted and replays the launch step
         self.assertEqual(3, again.returncode)
         self.assertEqual('thr-9', json.loads(again.stderr)['threadId'])
@@ -265,7 +367,7 @@ class ReceiptTests(GuardCase):
         self.assertEqual('intent', self.stored()['status'])
         self.assertEqual(4, self.complete('--pr', PR)[0])  # no thread yet
 
-        self.assertEqual(0, self.launch('thr-1', '--branch', 'acme/t_card1', '--link', 'http://t3.invalid/1')[0])
+        self.assertEqual(0, self.launch('thr-1', '--link', 'http://t3.invalid/1')[0])
         data = self.stored()
         self.assertEqual(('launched', 'thr-1', 'codex'), (data['status'], data['threadId'], data['provider']))
         self.assertIn('launchedAt', data)
@@ -321,7 +423,7 @@ class LockTests(GuardCase):
         self.assertEqual(0, self.begin(timeout=0.2)[0])  # released: works
 
     def test_concurrent_begins_yield_exactly_one_launch(self):
-        procs = [subprocess.Popen([sys.executable, '-I', str(TOOL), *self.ids('begin')], stdout=subprocess.PIPE,
+        procs = [subprocess.Popen([sys.executable, '-I', str(TOOL), *self.ids('begin', '--project', 'proj-1')], stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, env={**os.environ, 'HERMES_HOME': str(self.home)})
                  for _ in range(8)]
         codes = sorted(p.wait(timeout=60) for p in procs)
@@ -339,7 +441,7 @@ class SkillContractTests(unittest.TestCase):
                        'launch_guard.py receipt', '--recover --attempt', '--confirm-no-thread', 'never call `t3_thread_launch`',
                        'Verification oracle', '`test-change`', 'Before/after evidence', 'Expensive to reverse',
                        'migration and rollback sketch', 'No planning documents', 'Expected diff size', 'Task packs',
-                       'verification evidence'):
+                       'verification evidence', 'clientRequestId', '--project', '--confirm-no-thread'):
             self.assertIn(needle, text)
         self.assertLess(text.index('Launch guard'), text.index('4. **Launch**'))
 
