@@ -7,13 +7,16 @@ overwrites existing files, never shares or deletes, and never prints or stores
 raw Drive folder/file IDs or URLs in logs or receipts.
 
   vault.py bootstrap [--dry-run]
-  vault.py ensure-venture <id> [--name NAME] [--mission TEXT] [--receipt PATH] [--dry-run]
+  vault.py ensure-venture <id> [--name NAME] [--mission TEXT] [--prd PATH] [--gtm PATH]
+                         [--receipt PATH] [--dry-run]
   vault.py index-native <folder> [--no-recursive] [--dry-run]
   vault.py lint [--folder PATH]
 """
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -34,11 +37,14 @@ NATIVE_MIME_TYPES = {
 REQUIRED_FRONTMATTER_KEYS = ('title', 'type', 'venture', 'status', 'updated', 'source')
 SKIP_FOLDERS = {'.obsidian', '_attachments', 'backups'}
 VENTURE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-DRIVE_URL_RE = re.compile(r'https?://drive\.google\.com/[^\s)\]>"]+', re.IGNORECASE)
+GOOGLE_URL = r'https?://(?:docs|drive)\.google\.com(?:/[^\s()<>"\[\]]*)?(?![\w.:-])'
+DRIVE_URL_RE = re.compile(GOOGLE_URL, re.IGNORECASE)
 DRIVE_FOLDER_URL_RE = re.compile(r'https?://drive\.google\.com/drive/(?:u/\d+/)?folders/[^\s)\]>"]+', re.IGNORECASE)
-SOURCE_LINE_RE = re.compile(r'^\s*[-*]\s+\*\*Source:\*\*\s+', re.IGNORECASE)
+SOURCE_LINE_RE = re.compile(rf'\s*[-*]\s+\*\*Source:\*\*\s+\[[^\]]+\]\(({GOOGLE_URL})\)\s*', re.IGNORECASE)
+SOURCE_PROPERTY_RE = re.compile(rf'source_link:\s*["\']?({GOOGLE_URL})["\']?\s*')
 UPDATED_LINE_RE = re.compile(r'^updated:\s*.*$', re.MULTILINE)
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+TIMESTAMP_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00', re.ASCII)
 MAX_PAGES = 500
 SCHEMA_VERSION = 1
 
@@ -54,7 +60,7 @@ class VaultError(RuntimeError):
 
 
 class GwsUnavailable(VaultError):
-    """Raised when `gws` is missing, timed out, or unauthenticated."""
+    """Raised when `gws` cannot reach or authenticate to Drive."""
 
 
 class GwsCommandError(VaultError):
@@ -95,6 +101,17 @@ def atomic_write(path, text, mode=0o600):
         raise
 
 
+@contextmanager
+def vault_lock():
+    home = Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes').resolve()
+    if home.parent.name == 'profiles':
+        home = home.parent.parent
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (home / '.knowledge-vault.lock').open('a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def sanitize_title(title):
     cleaned = re.sub(r'\s+', ' ', re.sub(r'[/\\\x00]+', '-', (title or '').strip()).strip())
     return cleaned or 'untitled'
@@ -110,8 +127,9 @@ def normalize_subpath(raw):
     return parts
 
 
-def render_frontmatter(title, note_type, venture, status, source, today=None):
+def render_frontmatter(title, note_type, venture, status, source, today=None, source_link=None):
     date = today or utc_today()
+    link_property = f'source_link: {yaml_quote(source_link)}\n' if source_link else ''
     return (
         f'---\n'
         f'title: {yaml_quote(title)}\n'
@@ -120,6 +138,7 @@ def render_frontmatter(title, note_type, venture, status, source, today=None):
         f'status: {status}\n'
         f'updated: {yaml_quote(date)}\n'
         f'source: {source}\n'
+        f'{link_property}'
         f'---\n\n'
     )
 
@@ -155,15 +174,15 @@ def render_conventions(today=None):
         '- `source`: origin of the note (e.g. `founder`, `venture-factory`, `google-drive-native`)\n\n'
         '## Links\n\n'
         '- Use **relative Markdown links** between local notes and folders, such as `[Vault Home](START-HERE.md)`.\n'
-        '- Never use absolute Google Drive URLs to link between local Markdown notes or vault folders.\n\n'
+        '- Keep absolute Google Docs and Drive links in native index notes’ source fields.\n\n'
         '## Attachments\n\n'
         '- Store binary assets (images, PDFs, exports) in an `_attachments/` folder within each area '
         '(configured via `.obsidian/app.json` with `attachmentFolderPath: "./_attachments"`).\n\n'
         '## Native Google Docs, Sheets, and Slides\n\n'
         '- Never treat `.gdoc`, `.gsheet`, or `.gslides` files as editable Markdown.\n'
-        '- Keep the original native file in Google Drive and create a sibling `<title>.index.md` Markdown note '
-        'containing required YAML frontmatter, a one-line summary, and its `webViewLink`.\n'
-        '- Link to native documents from other notes by linking relatively to their `<title>.index.md` note.\n'
+        '- Keep the original native file in Google Drive. Create a sibling `<title>.index.md` note with '
+        'the required frontmatter, a one-line summary, and its `webViewLink` in the `source_link` property.\n'
+        '- Use numbered filenames when titles collide. Link to each index note with a relative Markdown link.\n'
     )
 
 
@@ -171,24 +190,27 @@ def render_obsidian_app_json():
     return json.dumps(OBSIDIAN_APP_CONFIG, indent=2) + '\n'
 
 
-def render_venture_index(vid, name=None, mission=None, today=None):
+def render_venture_index(vid, name, mission, local_notes, vault_notes):
     heading = (name or vid).strip()
     mission_block = f'\n{mission.strip()}\n' if (mission or '').strip() else ''
-    return render_frontmatter(f'{heading} — Venture Index', 'index', vid, 'active', 'venture-factory', today) + (
+    links = ''.join(f'- [{stem}]({stem}.md)\n' for stem in ('PRD', 'GTM') if f'{stem}.md' in local_notes)
+    core = f'## Core documents\n\n{links}\n' if links else ''
+    return render_frontmatter(f'{heading} — Venture Index', 'index', vid, 'active', 'venture-factory') + (
         f'# {heading}\n{mission_block}\n'
-        '## Core documents\n\n'
-        '- [PRD](PRD.md) — approved product requirements and measurable outcomes\n'
-        '- [GTM](GTM.md) — acquisition hypothesis, channels, and approval boundaries\n\n'
+        f'{core}'
         '## Workspace conventions\n\n'
         '- Place binary assets under `_attachments/`.\n'
         '- Keep native Google Docs, Sheets, and Slides as sibling `<title>.index.md` notes.\n'
-        '- See [Vault Home](../../START-HERE.md) and [Vault Conventions](../../CONVENTIONS.md).\n'
+        + ''.join(f'- [{label}](../../{filename})\n' for label, filename in
+                  (('Vault Home', 'START-HERE.md'), ('Vault Conventions', 'CONVENTIONS.md'))
+                  if filename in vault_notes)
     )
 
 
 def render_native_index(title, native_type, venture, web_view_link, today=None):
     clean = ' '.join(str(title).splitlines()).strip() or 'Untitled'
-    return render_frontmatter(clean, 'index-note', venture, 'draft', 'google-drive-native', today) + (
+    return render_frontmatter(clean, 'index-note', venture, 'draft', 'google-drive-native', today,
+                              source_link=web_view_link) + (
         f'# {clean}\n\n'
         f'- **Format:** {native_type}\n'
         '- **Summary:** TODO: Add a one-line summary.\n'
@@ -213,6 +235,13 @@ class GwsClient:
         if result.returncode == 2:
             raise GwsUnavailable('gws authentication failed (exit 2); ask founder to restore grant')
         if result.returncode != 0:
+            # gws reports API, discovery, and transport errors as JSON on stdout.
+            try:
+                status = json.loads(result.stdout)['error']['code']
+            except (ValueError, KeyError, TypeError):
+                status = None
+            if type(status) is int and (status in (401, 429) or 500 <= status < 600):
+                raise GwsUnavailable('gws could not access Drive')
             raise GwsCommandError(f'gws command failed (exit {result.returncode})')
         return result.stdout
 
@@ -261,14 +290,17 @@ class GwsClient:
             raise GwsCommandError('gws file upload returned no id')
         return data
 
-    def download_text(self, file_id):
+    def download_text(self, file_id, *, json_media=False):
         with tempfile.TemporaryDirectory() as tmpdir:
-            self._run('drive', 'files', 'get', '--params', json.dumps({'fileId': file_id, 'alt': 'media'}),
-                      '--output', 'download.tmp', cwd=tmpdir)
+            stdout = self._run('drive', 'files', 'get', '--params', json.dumps({'fileId': file_id, 'alt': 'media'}),
+                               '--output', 'download.tmp', cwd=tmpdir)
             target = Path(tmpdir) / 'download.tmp'
-            if not target.is_file():
-                raise GwsCommandError('gws download did not produce the expected output file')
-            return target.read_text(encoding='utf-8', errors='replace')
+            if target.is_file():
+                return target.read_bytes().decode('utf-8', errors='replace')
+            # gws v0.22.5 prints application/json even with --output.
+            if json_media and stdout.strip():
+                return stdout
+            raise GwsCommandError('gws download did not produce the expected output file')
 
 
 def resolve_nix_root(client):
@@ -374,7 +406,7 @@ def compare_managed_file(path, expected, actual, is_json=False):
             'path': path, 'action': 'differs',
             'missing_keys': sorted(k for k in exp_obj if not isinstance(act_obj, dict) or k not in act_obj),
             'mismatched_keys': sorted(k for k in exp_obj if isinstance(act_obj, dict) and k in act_obj and act_obj[k] != exp_obj[k]),
-            'extra_keys': sorted(k for k in act_obj if k not in exp_obj) if isinstance(act_obj, dict) else [],
+            'extra_key_count': len(act_obj.keys() - exp_obj.keys()) if isinstance(act_obj, dict) else 0,
             'actual_sha256': sha256_text(actual), 'expected_sha256': sha256_text(expected),
         }
     norm = lambda s: UPDATED_LINE_RE.sub('updated: "<DATE>"', s.replace('\r\n', '\n')).strip()
@@ -420,7 +452,8 @@ def cmd_bootstrap(client, dry_run=False):
             file_results.append(entry)
             differences.append(entry)
         else:
-            entry = compare_managed_file(rel_path, content, client.download_text(existing[0]['id']), is_json=is_json)
+            actual = client.download_text(existing[0]['id'], json_media=is_json)
+            entry = compare_managed_file(rel_path, content, actual, is_json=is_json)
             file_results.append(entry)
             if entry['action'] != 'unchanged':
                 differences.append(entry)
@@ -436,26 +469,69 @@ def load_valid_receipt(receipt_path, vid):
         return None
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
-    if (isinstance(data, dict) and data.get('status') == 'provisioned' and data.get('venture') == vid
-            and data.get('path') == f'Nix/Ventures/{vid}'
-            and isinstance(data.get('folder_id_sha256'), str) and SHA256_RE.fullmatch(data['folder_id_sha256'])):
-        return data
-    return None
+    rel_path = f'Nix/Ventures/{vid}'
+    if (not isinstance(data, dict) or data.get('schema_version') != SCHEMA_VERSION
+            or data.get('status') != 'provisioned' or data.get('venture') != vid or data.get('path') != rel_path
+            or not isinstance(data.get('folder_id_sha256'), str)
+            or not SHA256_RE.fullmatch(data['folder_id_sha256'])):
+        return None
+    cached = {
+        'schema_version': SCHEMA_VERSION, 'venture': vid, 'path': rel_path, 'status': 'cached',
+        'folder_id_sha256': data['folder_id_sha256'], 'index_note': 'README.md',
+    }
+    if isinstance(recorded_at := data.get('recorded_at'), str) and TIMESTAMP_RE.fullmatch(recorded_at):
+        cached['recorded_at'] = recorded_at
+    return cached
 
 
-def cmd_ensure_venture(client, vid, name=None, mission=None, receipt_path=None, dry_run=False):
+def project_document(client, parent_id, filename, text, matches, dry_run):
+    expected = sha256_text(text)
+    if not matches:
+        if not dry_run:
+            client.upload_file(filename, parent_id, text, MARKDOWN_MIME)
+        return {'action': 'would_create' if dry_run else 'created', 'expected_sha256': expected}
+    if len(matches) != 1 or not is_markdown_file(matches[0]):
+        return {'action': 'blocked', 'count': len(matches), 'expected_sha256': expected}
+    actual = sha256_text(client.download_text(matches[0]['id']))
+    return {'action': 'unchanged' if actual == expected else 'differs',
+            'expected_sha256': expected, 'actual_sha256': actual}
+
+
+def is_markdown_file(item):
+    return item.get('mimeType') in (MARKDOWN_MIME, 'text/plain', 'application/octet-stream')
+
+
+def cmd_ensure_venture(client, vid, name=None, mission=None, receipt_path=None, dry_run=False, documents=None):
     if not VENTURE_ID_RE.fullmatch(vid or '') or vid in ('.', '..'):
         raise VaultError('Invalid venture id for Drive folder name')
-    if receipt_path and (reused := load_valid_receipt(receipt_path, vid)) is not None:
-        return dict(reused, reused_receipt=True)
+    cached = load_valid_receipt(receipt_path, vid) if receipt_path and not dry_run else None
+    try:
+        return ensure_venture_path(client, vid, name, mission, receipt_path, dry_run, documents or {})
+    except GwsUnavailable:
+        if cached is None:
+            raise
+        return cached
 
+
+def ensure_venture_path(client, vid, name, mission, receipt_path, dry_run, documents):
     nix_id = resolve_nix_root(client)
     ventures_id, _ = find_or_create_folder(client, nix_id, 'Ventures', 'Nix/Ventures', dry_run=dry_run)
     rel_venture = f'Nix/Ventures/{vid}'
     venture_id, folder_action = (None, 'would_create') if ventures_id is None else find_or_create_folder(
         client, ventures_id, vid, rel_venture, dry_run=dry_run)
+
+    projection, local_notes = {}, set()
+    for filename in ('PRD.md', 'GTM.md'):
+        matches = list_children(client, venture_id, name=filename) if venture_id else []
+        if len(matches) == 1 and is_markdown_file(matches[0]):
+            local_notes.add(filename)
+        if filename in documents:
+            entry = project_document(client, venture_id, filename, documents[filename], matches, dry_run)
+            projection[filename] = entry
+            if entry['action'] == 'created':
+                local_notes.add(filename)
 
     index_id_sha256 = None
     if venture_id is None:
@@ -465,7 +541,11 @@ def cmd_ensure_venture(client, vid, name=None, mission=None, receipt_path=None, 
     elif dry_run:
         index_action = 'would_create'
     else:
-        created = client.upload_file('README.md', venture_id, render_venture_index(vid, name=name, mission=mission), MARKDOWN_MIME)
+        vault_notes = {filename for filename in ('START-HERE.md', 'CONVENTIONS.md')
+                       if len(matches := list_children(client, nix_id, name=filename)) == 1
+                       and is_markdown_file(matches[0])}
+        content = render_venture_index(vid, name, mission, local_notes, vault_notes)
+        created = client.upload_file('README.md', venture_id, content, MARKDOWN_MIME)
         index_action, index_id_sha256 = 'created', sha256_text(created['id'])
 
     receipt = {
@@ -473,6 +553,8 @@ def cmd_ensure_venture(client, vid, name=None, mission=None, receipt_path=None, 
         'status': 'planned' if dry_run else 'provisioned', 'folder_action': folder_action,
         'index_note': 'README.md', 'index_action': index_action, 'recorded_at': utc_now(),
     }
+    if projection:
+        receipt['documents'] = projection
     if not dry_run:
         receipt['parent_id_sha256'] = sha256_text(ventures_id)
         receipt['folder_id_sha256'] = sha256_text(venture_id)
@@ -490,30 +572,63 @@ def cmd_index_native(client, folder, recursive=True, dry_run=False):
     indexed = []
     fields = 'nextPageToken,files(id,name,mimeType,parents,webViewLink)'
     for cur_id, cur_label, children in walk_drive_tree(client, start_id, start_label, fields, recursive=recursive):
-        existing = {c.get('name') for c in children if c.get('mimeType') != FOLDER_MIME and c.get('name')}
+        existing = {c.get('name') for c in children}
+        by_source = {}
+        native = [child for child in children if child.get('mimeType') in NATIVE_MIME_TYPES]
+        if not native:
+            continue
         for child in children:
-            native_type = NATIVE_MIME_TYPES.get(child.get('mimeType'))
-            if not native_type:
-                continue
+            note = child.get('name') or ''
+            if note.endswith('.index.md') and is_markdown_file(child):
+                if link := index_source(client.download_text(child['id'])):
+                    by_source.setdefault(link, note)
+        for child in native:
+            native_type = NATIVE_MIME_TYPES[child['mimeType']]
             name = child.get('name') or ''
-            index_name = f'{sanitize_title(name)}.index.md'
-            rel_index = f'{cur_label}/{index_name}'
-            if index_name in existing:
-                indexed.append({'path': rel_index, 'native_type': native_type, 'action': 'existing'})
-            elif not (link := (child.get('webViewLink') or '').strip()):
-                indexed.append({'path': rel_index, 'native_type': native_type, 'action': 'skipped_missing_link'})
-            elif dry_run:
-                indexed.append({'path': rel_index, 'native_type': native_type, 'action': 'would_create'})
+            link = (child.get('webViewLink') or '').strip()
+            stem = sanitize_title(name)
+            if link in by_source:
+                index_name, action = by_source[link], 'existing'
             else:
-                client.upload_file(index_name, cur_id, render_native_index(name, native_type, venture, link), MARKDOWN_MIME)
-                existing.add(index_name)
-                indexed.append({'path': rel_index, 'native_type': native_type, 'action': 'created'})
+                index_name = f'{stem}.index.md'
+                number = 2
+                while index_name in existing:
+                    index_name = f'{stem} ({number}).index.md'
+                    number += 1
+                if not valid_source_link(link):
+                    action = 'skipped_missing_link'
+                else:
+                    action = 'would_create' if dry_run else 'created'
+                    if not dry_run:
+                        content = render_native_index(name, native_type, venture, link)
+                        client.upload_file(index_name, cur_id, content, MARKDOWN_MIME)
+                    existing.add(index_name)
+                    by_source[link] = index_name
+            indexed.append({'path': f'{cur_label}/{index_name}', 'native_type': native_type, 'action': action})
     return {'command': 'index-native', 'folder': start_label, 'dry_run': dry_run, 'indexed': indexed}
+
+
+def valid_source_link(link):
+    return DRIVE_URL_RE.fullmatch(link) and not DRIVE_FOLDER_URL_RE.search(link)
+
+
+def index_source(text):
+    fm, body, _, duplicates = parse_frontmatter(text)
+    if not fm or fm.get('type') != 'index-note' or duplicates:
+        return None
+    if 'source_link' in fm:
+        return fm['source_link'] if valid_source_link(fm['source_link']) else None
+    # Older index notes recorded only the Markdown source link.
+    sources = {match[1] for line in body.splitlines()
+               if (match := SOURCE_LINE_RE.fullmatch(line)) and valid_source_link(match[1])}
+    if len(sources) == 1:
+        return sources.pop()
+    return None
 
 
 def lint_markdown(rel_path, text):
     issues = []
-    fm, body, body_start, duplicates = parse_frontmatter(text)
+    fm, _, body_start, duplicates = parse_frontmatter(text)
     if fm is None:
         issues.append({'path': rel_path, 'code': 'missing-frontmatter', 'detail': 'YAML frontmatter block is required'})
     else:
@@ -523,13 +638,15 @@ def lint_markdown(rel_path, text):
         if missing := [k for k in REQUIRED_FRONTMATTER_KEYS if not (fm.get(k) or '').strip()]:
             issues.append({'path': rel_path, 'code': 'missing-frontmatter-keys', 'keys': missing,
                            'detail': 'Missing required YAML frontmatter keys'})
-    is_index = rel_path.endswith('.index.md') or (isinstance(fm, dict) and fm.get('type') == 'index-note')
-    for offset, line in enumerate(body.splitlines()):
-        lineno = body_start + offset
+    is_index = fm is not None and fm.get('type') == 'index-note'
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not DRIVE_URL_RE.search(line):
+            continue
+        source_match = (SOURCE_PROPERTY_RE if lineno < body_start else SOURCE_LINE_RE).fullmatch(line)
         if DRIVE_FOLDER_URL_RE.search(line):
             issues.append({'path': rel_path, 'code': 'absolute-drive-url', 'line': lineno,
                            'detail': 'Use relative links for vault folders instead of absolute Google Drive URLs'})
-        elif DRIVE_URL_RE.search(line) and not (is_index and SOURCE_LINE_RE.match(line)):
+        elif not (is_index and source_match):
             issues.append({'path': rel_path, 'code': 'absolute-drive-url', 'line': lineno,
                            'detail': 'Use relative links for local notes instead of absolute Google Drive URLs'})
     return issues
@@ -553,6 +670,20 @@ def cmd_lint(client, folder=None):
             'passed': checked - failed, 'failed': failed, 'issues': issues}
 
 
+def read_documents(args):
+    documents = {}
+    for filename, path in (('PRD.md', args.prd), ('GTM.md', args.gtm)):
+        if path is not None:
+            try:
+                text = path.read_bytes().decode('utf-8')
+            except (OSError, UnicodeError):
+                raise VaultError(f'Could not read approved {filename} as UTF-8') from None
+            if not text.strip():
+                raise VaultError(f'Approved {filename} is empty')
+            documents[filename] = text
+    return documents
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--gws', help='Path to gws binary (default: GWS_BIN env or `gws` on PATH)')
@@ -562,7 +693,9 @@ def main(argv=None):
     p_vent.add_argument('id', help='Venture identifier')
     p_vent.add_argument('--name', help='Human-readable venture name')
     p_vent.add_argument('--mission', help='Venture mission statement')
-    p_vent.add_argument('--receipt', help='Local path to write/reuse a redacted provisioning receipt')
+    p_vent.add_argument('--prd', type=Path, help='Approved Markdown to project as PRD.md')
+    p_vent.add_argument('--gtm', type=Path, help='Approved Markdown to project as GTM.md')
+    p_vent.add_argument('--receipt', help='Local path to record redacted provisioning history')
     p_vent.add_argument('--dry-run', action='store_true')
     p_idx = sub.add_parser('index-native', help='Generate <title>.index.md notes for native Docs/Sheets/Slides')
     p_idx.add_argument('folder', help='Folder path relative to Nix (e.g. Ventures/<id>)')
@@ -572,19 +705,25 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     client = GwsClient(binary=args.gws)
+    mutates = args.command != 'lint' and not args.dry_run
     try:
-        if args.command == 'bootstrap':
-            result = cmd_bootstrap(client, dry_run=args.dry_run)
-        elif args.command == 'ensure-venture':
-            result = cmd_ensure_venture(client, args.id, name=args.name, mission=args.mission,
-                                        receipt_path=args.receipt, dry_run=args.dry_run)
-        elif args.command == 'index-native':
-            result = cmd_index_native(client, args.folder, recursive=not args.no_recursive, dry_run=args.dry_run)
-        else:
-            result = cmd_lint(client, folder=args.folder)
+        with vault_lock() if mutates else nullcontext():
+            if args.command == 'bootstrap':
+                result = cmd_bootstrap(client, dry_run=args.dry_run)
+            elif args.command == 'ensure-venture':
+                result = cmd_ensure_venture(client, args.id, name=args.name, mission=args.mission,
+                                            receipt_path=args.receipt, dry_run=args.dry_run,
+                                            documents=read_documents(args))
+            elif args.command == 'index-native':
+                result = cmd_index_native(client, args.folder, recursive=not args.no_recursive, dry_run=args.dry_run)
+            else:
+                result = cmd_lint(client, folder=args.folder)
     except VaultError as exc:
         print(f'vault: {exc}', file=sys.stderr)
         return 2 if isinstance(exc, GwsUnavailable) else 1
+    except OSError:
+        print('vault: local filesystem or process error', file=sys.stderr)
+        return 1
     print(json.dumps(result, indent=2))
     return 1 if args.command == 'lint' and result.get('failed', 0) > 0 else 0
 

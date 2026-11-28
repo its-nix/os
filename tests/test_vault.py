@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,13 @@ VAULT_TOOL = ROOT / 'skills/google-drive/scripts/vault.py'
 # Supports drive files list (with pagination), create (folders + --upload), and get (alt=media --output).
 # Rejects absolute paths on --output / --upload to mirror real gws v0.22.5 path-safety checks.
 FAKE_GWS = r'''#!/usr/bin/env python3
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import time
 
 state_path = Path(os.environ['FAKE_GWS_STATE'])
 log_path = Path(os.environ['FAKE_GWS_LOG'])
@@ -31,13 +34,17 @@ fail_code = os.environ.get('FAKE_GWS_EXIT')
 if fail_code:
     # Include a tempting fake ID on stderr to ensure vault.py never leaks raw gws stderr.
     print('raw gws error for id_secret_999', file=sys.stderr)
+    if code := os.environ.get('FAKE_GWS_HTTP_CODE'):
+        print(json.dumps({'error': {'code': int(code), 'message': 'id_secret_999'}}))
     sys.exit(int(fail_code))
 
 state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {'next_id': 1, 'files': {}}
 
 
 def save():
-    state_path.write_text(json.dumps(state, indent=2), encoding='utf-8')
+    tmp = state_path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(state, indent=2), encoding='utf-8')
+    tmp.replace(state_path)
 
 
 def flag_value(name):
@@ -107,10 +114,16 @@ if args[:3] == ['drive', 'files', 'list']:
     }
     if offset + page_size < len(all_items):
         out['nextPageToken'] = str(offset + page_size)
+    if not all_items and ('name', 'Ventures') in conds and os.environ.get('FAKE_GWS_DELAY_EMPTY'):
+        # Give a second command a chance to read the same empty snapshot.
+        time.sleep(0.6)
     print(json.dumps(out))
     sys.exit(0)
 
 if args[:3] == ['drive', 'files', 'create']:
+    state_lock = state_path.with_suffix('.lock').open('a')
+    fcntl.flock(state_lock, fcntl.LOCK_EX)
+    state = json.loads(state_path.read_text(encoding='utf-8'))
     body = json.loads(flag_value('--json') or '{}')
     upload = flag_value('--upload')
     content = ''
@@ -147,6 +160,9 @@ if args[:3] == ['drive', 'files', 'get']:
         if not out_path or Path(out_path).is_absolute() or '..' in Path(out_path).parts:
             print('output path must be relative to cwd', file=sys.stderr)
             sys.exit(3)
+        if item['mimeType'] == 'application/json' and not os.environ.get('FAKE_GWS_JSON_FILE'):
+            print(item.get('content', ''))
+            sys.exit(0)
         Path(out_path).write_text(item.get('content', ''), encoding='utf-8')
         print(json.dumps({'saved': out_path}))
         sys.exit(0)
@@ -205,6 +221,7 @@ class FakeDriveHarness:
     def env(self, extra=None):
         env = dict(os.environ)
         env['PATH'] = f"{self.bin_dir}:{env.get('PATH', '')}"
+        env['HERMES_HOME'] = str(self.root / 'hermes')
         env['FAKE_GWS_STATE'] = str(self.state_path)
         env['FAKE_GWS_LOG'] = str(self.log_path)
         env.pop('GWS_BIN', None)
@@ -226,7 +243,8 @@ class FakeDriveHarness:
         cur = 'root'
         found = None
         for part in parts:
-            matches = [f for f in state.values() if f['name'] == part and cur in f.get('parents', [])]
+            matches = [f for f in state.values()
+                       if f['name'] == part and cur in f.get('parents', []) and not f.get('trashed')]
             if not matches:
                 return None
             found = matches[0]
@@ -310,7 +328,9 @@ class VaultTests(unittest.TestCase):
         start_id = self.drive.find_by_path('Nix/START-HERE.md')['id']
         app_id = self.drive.find_by_path('Nix/.obsidian/app.json')['id']
         custom_start = '# Custom Founder Home\nKept intact.\n'
-        custom_app = json.dumps({'useMarkdownLinks': False, 'attachmentFolderPath': './files'})
+        custom_app = json.dumps({
+            'useMarkdownLinks': False, 'attachmentFolderPath': './files', start_id: app_id,
+        })
         state['files'][start_id]['content'] = custom_start
         state['files'][app_id]['content'] = custom_app
         self.drive.reset_state(state)
@@ -325,6 +345,11 @@ class VaultTests(unittest.TestCase):
         self.assertEqual('differs', diff_paths['Nix/START-HERE.md']['action'])
         self.assertIn('newLinkFormat', diff_paths['Nix/.obsidian/app.json']['missing_keys'])
         self.assertIn('useMarkdownLinks', diff_paths['Nix/.obsidian/app.json']['mismatched_keys'])
+        self.assertEqual(1, diff_paths['Nix/.obsidian/app.json']['extra_key_count'])
+        file_result = self.run_vault('bootstrap', extra_env={'FAKE_GWS_JSON_FILE': '1'})
+        self.assertEqual(0, file_result.returncode, file_result.stderr)
+        self.assertNoDriveIdsLeaked(file_result.stdout, file_result.stderr)
+        self.assertEqual(1, json.loads(file_result.stdout)['differences'][1]['extra_key_count'])
         self.assertFalse(any(c[:3] == ['drive', 'files', 'create'] for c in self.drive.calls()))
         # Original file contents are untouched.
         self.assertEqual(custom_start, self.drive.find_by_path('Nix/START-HERE.md')['content'])
@@ -353,8 +378,11 @@ class VaultTests(unittest.TestCase):
 
     def test_ensure_venture_creates_reuses_and_persists_redacted_receipt(self):
         receipt = Path(self.td.name) / 'knowledge-vault.json'
+        prd, gtm = Path(self.td.name) / 'PRD.md', Path(self.td.name) / 'GTM.md'
+        prd.write_text('# Approved PRD\n')
+        gtm.write_text('# Approved GTM\n')
         first = self.run_vault(
-            'ensure-venture', 'acme',
+            'ensure-venture', 'acme', '--prd', str(prd), '--gtm', str(gtm),
             '--name', 'Acme Widgets',
             '--mission', 'Validate 5 shops',
             '--receipt', str(receipt),
@@ -375,12 +403,13 @@ class VaultTests(unittest.TestCase):
         self.assertIn('[GTM](GTM.md)', readme['content'])
         self.assertIn('venture: "acme"', readme['content'])
 
-        # Retry with the same receipt reuses it with ZERO gws calls.
+        # Retry checks Drive again without creating duplicates.
         self.drive.clear_calls()
         second = self.run_vault('ensure-venture', 'acme', '--receipt', str(receipt))
         self.assertEqual(0, second.returncode, second.stderr)
-        self.assertTrue(json.loads(second.stdout)['reused_receipt'])
-        self.assertEqual([], self.drive.calls())
+        self.assertEqual('provisioned', json.loads(second.stdout)['status'])
+        self.assertTrue(self.drive.calls())
+        self.assertFalse(any(c[:3] == ['drive', 'files', 'create'] for c in self.drive.calls()))
 
         # Direct call without receipt reuses existing folder and README without creating duplicates.
         self.drive.clear_calls()
@@ -438,7 +467,7 @@ class VaultTests(unittest.TestCase):
             'drv_doc2', 'Existing Doc', 'application/vnd.google-apps.document', acme_id,
             web_view_link='https://docs.google.com/document/d/drv_doc2/edit',
         )
-        existing_body = '---\ntitle: Existing Doc\ntype: index-note\nventure: acme\nstatus: active\nupdated: "2026-11-28"\nsource: founder\n---\n\nCustom summary.\n'
+        existing_body = '---\ntitle: Existing Doc\ntype: index-note\nventure: acme\nstatus: active\nupdated: "2026-11-28"\nsource: founder\n---\n\nCustom summary.\n- **Source:** [Open in Google Drive](https://docs.google.com/document/d/drv_doc2/edit)\n'
         self.drive.add_item('drv_doc2_idx', 'Existing Doc.index.md', 'text/markdown', acme_id, content=existing_body)
 
         self.drive.clear_calls()
@@ -539,6 +568,119 @@ class VaultTests(unittest.TestCase):
         codes = {i['code'] for i in issues}
         self.assertIn('missing-frontmatter-keys', codes)
         self.assertIn('absolute-drive-url', codes)
+
+    def test_concurrent_first_provisioning_creates_one_shared_ventures_folder(self):
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [
+                workers.submit(self.run_vault, 'ensure-venture', vid, extra_env={'FAKE_GWS_DELAY_EMPTY': '1'})
+                for vid in ('alpha', 'beta')
+            ]
+            for future in futures:
+                result = future.result(timeout=15)
+                self.assertEqual(0, result.returncode, result.stderr)
+        files = self.drive.load_state()['files'].values()
+        ventures = [f for f in files if f['name'] == 'Ventures']
+        self.assertEqual(1, len(ventures))
+        for vid in ('alpha', 'beta'):
+            self.assertIsNotNone(self.drive.find_by_path(f'Nix/Ventures/{vid}/README.md'))
+
+    def test_bootstrap_shares_the_provisioning_lock_across_hermes_profiles(self):
+        env = {'FAKE_GWS_DELAY_EMPTY': '1'}
+        profile = Path(self.drive.env()['HERMES_HOME']) / 'profiles' / 'alpha'
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            bootstrap = workers.submit(self.run_vault, 'bootstrap', extra_env=env)
+            ensure = workers.submit(self.run_vault, 'ensure-venture', 'alpha',
+                                    extra_env={**env, 'HERMES_HOME': str(profile)})
+            for future in (bootstrap, ensure):
+                result = future.result(timeout=15)
+                self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, sum(f['name'] == 'Ventures' for f in self.drive.load_state()['files'].values()))
+        self.assertIsNotNone(self.drive.find_by_path('Nix/Ventures/alpha/README.md'))
+
+    def test_unavailable_drive_returns_only_validated_historical_receipt_fields(self):
+        receipt = Path(self.td.name) / 'knowledge-vault.json'
+        first = self.run_vault('ensure-venture', 'acme', '--receipt', str(receipt))
+        self.assertEqual(0, first.returncode, first.stderr)
+        data = json.loads(receipt.read_text())
+        raw_id = self.drive.find_by_path('Nix/Ventures/acme')['id']
+        data.update(index_note=raw_id, recorded_at=raw_id, folder_action=raw_id, extra=raw_id)
+        receipt.write_text(json.dumps(data))
+
+        offline = self.run_vault('ensure-venture', 'acme', '--receipt', str(receipt),
+                                 extra_env={'FAKE_GWS_EXIT': '2'})
+        self.assertEqual(0, offline.returncode, offline.stderr)
+        self.assertNoDriveIdsLeaked(offline.stdout, offline.stderr)
+        cached = json.loads(offline.stdout)
+        self.assertEqual('cached', cached['status'])
+        self.assertEqual(data['folder_id_sha256'], cached['folder_id_sha256'])
+        self.assertNotIn('extra', cached)
+        self.assertNotIn('recorded_at', cached)
+        self.assertEqual('provisioned', json.loads(receipt.read_text())['status'])
+
+    def test_drive_outage_can_use_history_but_other_api_errors_fail(self):
+        receipt = Path(self.td.name) / 'knowledge-vault.json'
+        args = ('ensure-venture', 'acme', '--receipt', str(receipt))
+        self.assertEqual(0, self.run_vault(*args).returncode)
+        outage = self.run_vault(*args, extra_env={'FAKE_GWS_EXIT': '1', 'FAKE_GWS_HTTP_CODE': '503'})
+        self.assertEqual(0, outage.returncode, outage.stderr)
+        self.assertEqual('cached', json.loads(outage.stdout)['status'])
+        rejected = self.run_vault(*args, extra_env={'FAKE_GWS_EXIT': '1', 'FAKE_GWS_HTTP_CODE': '403'})
+        self.assertEqual(1, rejected.returncode, rejected.stderr)
+        self.assertNoDriveIdsLeaked(outage.stdout, outage.stderr, rejected.stdout, rejected.stderr)
+
+    def test_standalone_venture_readme_only_links_existing_notes(self):
+        self.assertEqual(0, self.run_vault('ensure-venture', 'acme').returncode)
+        content = self.drive.find_by_path('Nix/Ventures/acme/README.md')['content']
+        self.assertNotIn('(PRD.md)', content)
+        self.assertNotIn('(GTM.md)', content)
+        self.assertNotIn('(../../START-HERE.md)', content)
+        self.assertNotIn('(../../CONVENTIONS.md)', content)
+
+    def test_native_indexes_disambiguate_same_titles_and_match_by_source(self):
+        self.assertEqual(0, self.run_vault('ensure-venture', 'acme').returncode)
+        parent = self.drive.find_by_path('Nix/Ventures/acme')['id']
+        self.drive.add_item('drv_unrelated', 'Spec - Draft.index.md', 'text/markdown', parent,
+                            content='A founder note without a source.\n')
+        links = []
+        for n, title in enumerate(('Spec / Draft', 'Spec - Draft', 'Spec - Draft')):
+            fid = f'drv_native_{n}'
+            link = f'https://docs.google.com/document/d/{fid}/edit'
+            links.append(link)
+            self.drive.add_item(fid, title, 'application/vnd.google-apps.document', parent, web_view_link=link)
+
+        first = self.run_vault('index-native', 'Ventures/acme')
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertNoDriveIdsLeaked(first.stdout, first.stderr)
+        entries = json.loads(first.stdout)['indexed']
+        self.assertEqual(['created'] * 3, [entry['action'] for entry in entries])
+        self.assertEqual(3, len({entry['path'] for entry in entries}))
+        for link in links:
+            sources = [f for f in self.drive.load_state()['files'].values()
+                       if f'source_link: "{link}"' in f['content']]
+            self.assertEqual(1, len(sources))
+        self.assertEqual('A founder note without a source.\n',
+                         self.drive.find_by_path('Nix/Ventures/acme/Spec - Draft.index.md')['content'])
+
+        state = self.drive.load_state()
+        state['files']['drv_native_0']['name'] = 'Renamed by founder'
+        self.drive.reset_state(state)
+        again = self.run_vault('index-native', 'Ventures/acme')
+        self.assertEqual(0, again.returncode, again.stderr)
+        self.assertEqual(['existing'] * 3, [entry['action'] for entry in json.loads(again.stdout)['indexed']])
+
+    def test_lint_flags_both_google_hosts_in_frontmatter_and_body(self):
+        doc = 'https://docs.google.com/document/d/id_secret_999/edit'
+        drive = 'https://drive.google.com/file/d/id_secret_999/view'
+        content = (f'---\ntitle: Example\ntype: note\nventure: company\nstatus: draft\n'
+                   f'updated: "2026-11-28"\nsource: "{drive}"\nother: "{doc}"\n---\n'
+                   f'- **Source:** [Doc]({doc})\n[Drive]({drive})\n')
+        self.drive.add_item('drv_note', 'sample.md', 'text/markdown', 'drv_nix_owned', content=content)
+        lint = self.run_vault('lint')
+        self.assertEqual(1, lint.returncode, lint.stderr)
+        self.assertNoDriveIdsLeaked(lint.stdout, lint.stderr)
+        issues = json.loads(lint.stdout)['issues']
+        self.assertEqual([7, 8, 10, 11], [issue['line'] for issue in issues
+                                         if issue['code'] == 'absolute-drive-url'])
 
     def test_no_legacy_venture_names_hardcoded(self):
         text = (

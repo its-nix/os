@@ -44,7 +44,6 @@ PACKS = {'core', 'engineering', 'product', 'growth', 'sales', 'content', 'design
 MARKER = 'nix-venture.json'
 VAULT_SCRIPT = HERE.parent.parent / 'google-drive' / 'scripts' / 'vault.py'
 VAULT_RECEIPT = 'knowledge-vault.json'
-SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 
 
 class Refusal(ValueError):
@@ -329,76 +328,52 @@ def ensure_mission(hermes, registry, manifest):
     registry.save(manifest)
 
 
-def vault_receipt_ok(registry, vid):
-    path = registry.path(vid) / VAULT_RECEIPT
-    if path.is_symlink() or not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-    if (isinstance(data, dict)
-            and data.get('status') == 'provisioned'
-            and data.get('venture') == vid
-            and data.get('path') == f'Nix/Ventures/{vid}'
-            and isinstance(data.get('folder_id_sha256'), str)
-            and SHA256_RE.fullmatch(data['folder_id_sha256'])):
-        return data
-    return None
-
-
-def _vault_summary(data):
-    return {
-        'status': 'provisioned', 'path': data['path'], 'folder_id_sha256': data['folder_id_sha256'],
-        'index_note': data.get('index_note', 'README.md'), 'receipt': VAULT_RECEIPT,
-        'recorded_at': data.get('recorded_at'),
-    }
-
-
 def ensure_knowledge_vault(hermes, registry, manifest):
-    """Idempotently provision Nix/Ventures/<id>/ via vault.py; tolerate gws unavailable."""
+    """Reconcile the private Drive projection from the approved registry package."""
     vid = manifest['id']
-    receipt_path = registry.path(vid) / VAULT_RECEIPT
-    if (reused := vault_receipt_ok(registry, vid)) is not None:
-        manifest.setdefault('provisioning', {})['knowledge_vault'] = _vault_summary(reused)
-        if not hermes.dry_run:
-            registry.save(manifest)
-        return
     if hermes.dry_run:
         hermes.planned.append(['vault', 'ensure-venture', vid])
         return
+
+    directory = registry.path(vid)
+    receipt_path = directory / VAULT_RECEIPT
     if receipt_path.is_symlink():
         raise Refusal('Knowledge vault receipt path is a symlink; refusing to write through it')
 
+    summary = {'status': 'pending', 'path': f'Nix/Ventures/{vid}', 'receipt': VAULT_RECEIPT}
     script = Path(os.environ.get('VAULT_SCRIPT', str(VAULT_SCRIPT)))
-    pending_reason = 'vault helper script not installed'
+    cmd = [sys.executable, str(script), 'ensure-venture', vid,
+           '--name', manifest['name'], '--mission', manifest['mission'], '--receipt', str(receipt_path),
+           '--prd', str(directory / 'PRD.md'), '--gtm', str(directory / 'GTM.md')]
+    reason = 'vault helper script not installed'
     if script.is_file():
-        cmd = [sys.executable, str(script), 'ensure-venture', vid,
-               '--name', manifest['name'], '--mission', manifest['mission'], '--receipt', str(receipt_path)]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
+                                    env=dict(os.environ, HERMES_HOME=str(hermes.home)))
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                if not isinstance(data, dict) or data.get('status') not in ('provisioned', 'cached'):
+                    raise ValueError('Invalid vault result')
+                # The helper validates and redacts cached data before emitting it.
+                summary.update({k: data[k] for k in ('status', 'folder_id_sha256', 'index_note',
+                                                    'recorded_at', 'documents') if k in data})
+            elif result.returncode == 2:
+                reason = 'Drive unavailable or unauthenticated'
+            else:
+                reason = f'vault provisioning failed (exit {result.returncode})'
         except (OSError, subprocess.TimeoutExpired):
-            pending_reason = 'gws unavailable'
-        else:
-            if result.returncode == 0 and (recorded := vault_receipt_ok(registry, vid)) is not None:
-                manifest.setdefault('provisioning', {})['knowledge_vault'] = _vault_summary(recorded)
-                registry.save(manifest)
-                return
-            pending_reason = (
-                'vault provisioning did not write a valid receipt' if result.returncode == 0 else
-                'gws unavailable or unauthenticated' if result.returncode == 2 else
-                f'vault provisioning failed (exit {result.returncode})'
-            )
+            reason = 'vault helper unavailable'
+        except ValueError:
+            reason = 'vault helper returned an invalid result'
 
-    pending = {'schema_version': SCHEMA_VERSION, 'venture': vid, 'path': f'Nix/Ventures/{vid}',
-               'status': 'pending', 'reason': pending_reason, 'recorded_at': now()}
-    atomic_write(receipt_path, json.dumps(pending, indent=2) + '\n')
-    manifest.setdefault('provisioning', {})['knowledge_vault'] = {
-        'status': 'pending', 'path': pending['path'], 'reason': pending_reason,
-        'receipt': VAULT_RECEIPT, 'recorded_at': pending['recorded_at'],
-    }
+    if summary['status'] == 'pending':
+        summary.update(reason=reason, recorded_at=now())
+        if not receipt_path.exists():
+            pending = {**summary, 'schema_version': SCHEMA_VERSION, 'venture': vid}
+            atomic_write(receipt_path, json.dumps(pending, indent=2) + '\n')
+        print(f'venture: knowledge vault {summary["path"]} pending ({reason})', file=sys.stderr)
+    manifest.setdefault('provisioning', {})['knowledge_vault'] = summary
     registry.save(manifest)
-    print(f'venture: knowledge vault {pending["path"]} pending ({pending_reason})', file=sys.stderr)
 
 
 def create(args, hermes, registry):

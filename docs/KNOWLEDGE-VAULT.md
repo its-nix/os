@@ -2,7 +2,7 @@
 
 Hermes works directly in **My Drive → Nix** on the founder’s own Google account. The pinned Google Workspace CLI (`gws`) runs in the Hermes container. The host sync bridge from PR #109 was retired before activation.
 
-Keep shared notes, templates and links as ordinary Markdown files under **Nix**. For a native Google Doc, Sheet or Slides file, write a sibling `<title>.index.md` index note with YAML frontmatter, a one-line summary and its `webViewLink`, and keep the original in Google Drive. Keep raw customer data and bulk transcript imports out of shared notes. Reviewed policy stays in the read-only Git KB snapshot at `/knowledge/company`. Propose evidence-linked policy changes by PR against the KB.
+Keep shared notes, templates and links as ordinary Markdown files under **Nix**. For a native Google Doc, Sheet or Slides file, write a sibling `<title>.index.md` index note with YAML frontmatter, a one-line summary and its `webViewLink` in the private `source_link` frontmatter property, and keep the original in Google Drive. Keep raw customer data and bulk transcript imports out of shared notes. Reviewed policy stays in the read-only Git KB snapshot at `/knowledge/company`. Propose evidence-linked policy changes by PR against the KB.
 
 ## Obsidian vault structure
 
@@ -11,7 +11,7 @@ Keep shared notes, templates and links as ordinary Markdown files under **Nix**.
 - `Nix/START-HERE.md` — vault home explaining what lives where, with relative links to `CONVENTIONS.md`, `Company/`, and `Ventures/`.
 - `Nix/CONVENTIONS.md` — required YAML frontmatter keys (`title`, `type`, `venture`, `status`, `updated`, `source`), relative links (no absolute Drive URLs for local notes), per-area `_attachments/` folders, and the `<title>.index.md` rule for native Google Docs, Sheets, and Slides.
 - `Nix/.obsidian/app.json` — minimal vault config (`useMarkdownLinks: true`, `newLinkFormat: "relative"`, `attachmentFolderPath: "./_attachments"`).
-- `Nix/Ventures/<id>/` — per-venture working folder with a `README.md` index note linking to `PRD.md` and `GTM.md`.
+- `Nix/Ventures/<id>/` — per-venture working folder with a `README.md` index note linking to the available Markdown artifacts.
 
 Deterministic maintenance runs through `skills/google-drive/scripts/vault.py` (deployed inside Hermes at `/opt/data/skills/nix-os/google-drive/scripts/vault.py`). It resolves the single owned top-level **Nix** folder, never overwrites existing files, never shares or deletes, and never prints or stores raw Drive IDs in logs or receipts:
 
@@ -23,7 +23,11 @@ docker exec -u 10000 nixos-hermes python3 /opt/data/skills/nix-os/google-drive/s
 docker exec -u 10000 nixos-hermes python3 /opt/data/skills/nix-os/google-drive/scripts/vault.py lint
 ```
 
-Venture Factory (`skills/venture-factory/scripts/venture.py create`) calls `vault.py ensure-venture` automatically, persists a local redacted receipt (`$HERMES_HOME/ventures/<id>/knowledge-vault.json`, storing only SHA-256 digests of Drive IDs), reuses that receipt on retry, and records `pending` without failing venture creation when `gws` is unavailable or unauthenticated.
+Venture Factory (`skills/venture-factory/scripts/venture.py create`) calls `vault.py ensure-venture` with the approved registry PRD and GTM. The helper projects each Markdown file into Drive if absent and reports SHA-256 digests for existing differences. Existing Drive files stay intact. The registry remains the approval source.
+
+Every create retry checks the owned `Nix` root and the venture's current path. The local receipt (`$HERMES_HOME/ventures/<id>/knowledge-vault.json`) records the last verified provisioning with Drive IDs represented by SHA-256 digests. The manifest reports `cached` when Drive is unavailable and validated history exists, and `pending` when provisioning cannot be verified and there is no usable fallback. An ambiguous root blocks provisioning. Vault writes across Hermes profiles share `$HERMES_HOME/.knowledge-vault.lock` in the runtime root.
+
+Native indexes match their source links, including legacy index notes with a matching body source link. When titles collide, the helper allocates a numbered filename. Lint checks both frontmatter and body for absolute Docs and Drive URLs. Native index notes may use those URLs in their source fields.
 
 ## Founder sign-in
 
