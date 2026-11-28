@@ -13,6 +13,7 @@ the lead is an external action and goes through approval.py instead.
 """
 
 import argparse
+import http.client
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
@@ -236,7 +237,7 @@ def venture_summary(args, crm):
             crm = Twenty(url=settings.get('TWENTY_URL') or DEFAULT_URL, key=settings['TWENTY_API_KEY'])
         until = args.until or datetime.now(timezone.utc)
         return summary(crm, args.since or until - timedelta(days=1), until)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
         return {'status': 'unavailable'}  # Never print a response, request URL or credential.
 
 

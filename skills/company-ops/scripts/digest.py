@@ -59,9 +59,11 @@ def board_counts(board, now):
     if not isinstance(tasks, list) or any(not isinstance(row, dict) or not isinstance(row.get('status'), str)
                                           for row in tasks):
         return empty
-    active = [row.get('started_at') for row in tasks if row['status'] == 'in_progress']
+    # Hermes marks claimed cards `running`; older builds used `in_progress`. A start of 0 means unset.
+    active = [row.get('started_at') for row in tasks if row['status'] in ('running', 'in_progress')]
+    cutoff = (now - DAY).timestamp()
     return {'blocked': sum(row['status'] == 'blocked' for row in tasks),
-            'stalled': sum(start <= (now - DAY).timestamp() for start in active) if all(map(number, active)) else None,
+            'stalled': sum(0 < start <= cutoff for start in active) if all(map(number, active)) else None,
             'done': sum(row['status'] == 'done' for row in tasks)}
 
 
@@ -94,7 +96,8 @@ def receipt_status(row, venture):
     key = row.get('status_key')
     if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key):
         queue = read_state(QUEUE / f'{key}.json') or {}
-        if (queue.get('venture'), queue.get('action_id')) == (venture, row['action_id']):
+        rejected = queue.get('status') == 'closed' and queue.get('reason') == 'invalid-request'
+        if rejected or (queue.get('venture'), queue.get('action_id')) == (venture, row['action_id']):
             return queue.get('status'), queue.get('todoist_task') or row.get('todoist_task')
     return row.get('queue_status'), row.get('todoist_task')
 

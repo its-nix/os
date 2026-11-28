@@ -96,7 +96,9 @@ class DigestTests(unittest.TestCase):
                                       'deployed_revision': 'a' * 40, 'deploy_attempt_status': 'failed'})
         cli = self.home / 'hermes'
         board = [{'status': 'blocked'}, {'status': 'done'}, {'status': 'in_progress',
-                 'started_at': (NOW - timedelta(hours=25)).timestamp()}]
+                 'started_at': (NOW - timedelta(hours=25)).timestamp()},
+                 {'status': 'running', 'started_at': (NOW - timedelta(hours=30)).timestamp()},  # live Hermes state
+                 {'status': 'running', 'started_at': 0}]  # unset start is not stalled
         cli.write_text(f'#!/bin/sh\ncase "$5" in\n demo) printf "%s\\n" \'{json.dumps(board)}\';;\n'
                        ' other) printf "[]\\n";;\n *) exit 2;;\nesac\n')
         gh = self.home / 'gh'
@@ -105,7 +107,7 @@ class DigestTests(unittest.TestCase):
             executable.chmod(0o755)
         result = self.run_digest(HERMES_BIN=str(cli), PATH=f'{self.home}{os.pathsep}{os.environ["PATH"]}')
         self.assertEqual(0, result.returncode, result.stderr)
-        for line in ('| Blocked cards | 1 |', '| Stalled cards | 1 |', '| Done cards | 1 |',
+        for line in ('| Blocked cards | 1 |', '| Stalled cards | 2 |', '| Done cards | 1 |',
                      '| Blocked cards | 0 |', '| Health incidents | 2 |', '| Merged PRs | 1 |',
                      '## other · retired', 'Last verified deployed revision · aaaaaaaaaaaa'):
             self.assertIn(line, result.stdout)
