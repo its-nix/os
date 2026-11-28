@@ -1,6 +1,7 @@
 import fcntl
 import importlib.util
 import io
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -30,10 +31,14 @@ class GuardCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.record_path = self.home / 'ventures/acme/t3/t_card1.json'
-        # Most cases exercise recovery logic directly; the settle window has its own test below.
-        settle = mock.patch.object(guard, 'SETTLE_SECONDS', 0)
-        settle.start()
-        self.addCleanup(settle.stop)
+
+    def expire_order(self):
+        """Age the current attempt past the settle window, as if 30 minutes had passed."""
+        record = json.loads(self.record_path.read_text())
+        for key in ('attemptStartedAt', 'createdAt', 'lastDispatchAt'):
+            if key in record:
+                record[key] = '2000-01-01T00:00:00Z'
+        self.record_path.write_text(json.dumps(record))
 
     def run_guard(self, *argv, timeout=None):
         """In-process call; returns (exit code, stdout JSON or text, stderr JSON or text)."""
@@ -236,6 +241,8 @@ class AttemptFenceTests(GuardCase):
         data = self.stored()
         self.assertEqual((1, 'intent', []), (data['attempt'], data['status'], data['history']))
         self.assertEqual(3, self.begin()[0])
+        self.assertEqual(3, self.recover(1, '--confirm-no-thread')[0])  # order still live: hold
+        self.expire_order()
         self.assertEqual(0, self.recover(1, '--confirm-no-thread')[0])
         self.assertEqual(2, self.stored()['attempt'])
         code, _, err = self.launch('thr-found-late', attempt=1)  # the ambiguous launch surfaces after recovery
@@ -330,14 +337,39 @@ class SettleWindowTests(GuardCase):
 
     def test_threadless_recovery_proceeds_after_the_window(self):
         self.assertEqual(0, self.begin()[0])
-        record = json.loads(self.record_path.read_text())
-        record['attemptStartedAt'] = '2000-01-01T00:00:00Z'
-        self.record_path.write_text(json.dumps(record))
+        self.expire_order()
         with mock.patch.object(guard, 'SETTLE_SECONDS', 1800):
             code, out, _ = self.begin('--recover', '--attempt', '1', '--reason', 'search found none',
                                       '--confirm-no-thread')
         self.assertEqual(0, code)
         self.assertEqual(2, out['attempt'])
+
+
+class ReplayWindowTests(GuardCase):
+    def age(self, seconds):
+        record = self.stored()
+        stamp = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        record['attemptStartedAt'] = record['createdAt'] = stamp
+        self.record_path.write_text(json.dumps(record))
+
+    def test_replay_is_offered_only_in_the_first_half_of_the_window(self):
+        self.assertEqual(0, self.begin()[0])
+        self.age(guard.REPLAY_SECONDS - 60)
+        self.assertEqual('replay_launch', self.begin()[2]['action'])
+        self.age(guard.REPLAY_SECONDS + 60)
+        code, _, err = self.begin()
+        self.assertEqual((3, 'reconcile'), (code, err['action']))  # expired order is never replayed
+
+    def test_recovery_waits_a_full_window_after_the_last_possible_replay(self):
+        self.assertEqual(0, self.begin()[0])
+        self.age(guard.SETTLE_SECONDS - 60)  # last replay was offered at most 15 minutes in
+        code, _, _ = self.begin('--recover', '--attempt', '1', '--reason', 'none', '--confirm-no-thread')
+        self.assertEqual(3, code)
+        self.assertGreaterEqual(guard.SETTLE_SECONDS - guard.REPLAY_SECONDS, 900)
+
+    def test_settle_window_cannot_be_shortened_by_environment(self):
+        self.assertNotIn('environ', TOOL.read_text().split('SETTLE_SECONDS = ', 1)[1].split('\n', 1)[0])
+        self.assertEqual(1800, guard.SETTLE_SECONDS)
 
 
 class RecoveryArchiveTests(GuardCase):

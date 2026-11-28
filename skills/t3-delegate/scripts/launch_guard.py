@@ -65,7 +65,20 @@ def now():
 # An empty title search cannot prove that a timed-out launch is not still being accepted by T3,
 # and a clientRequestId replay only works inside the original MCP session. So a threadless attempt
 # may be abandoned only after it is older than T3's launch window; until then it stays pending.
-SETTLE_SECONDS = int(os.environ.get('NIX_T3_LAUNCH_SETTLE_SECONDS', '1800'))
+SETTLE_SECONDS = 1800  # fixed minimum; tests patch the constant, operators cannot shorten it
+# Replays are permitted only in the first half of the window, so the last permitted dispatch is
+# always at least SETTLE_SECONDS - REPLAY_SECONDS before a threadless recovery can be authorized.
+REPLAY_SECONDS = SETTLE_SECONDS // 2
+
+
+def last_dispatch(record):
+    """Start of the current attempt (refusals never write, so this is stable)."""
+    return record.get('attemptStartedAt') or record.get('createdAt')
+
+
+def order_live(record):
+    stamp = last_dispatch(record)
+    return stamp is not None and age_seconds(stamp) < REPLAY_SECONDS
 
 
 def age_seconds(stamp):
@@ -133,15 +146,22 @@ def store(path, record):
 def guidance(record):
     """What the lead does next with an existing record. Never relaunch from this."""
     thread, attempt = record.get('threadId'), record.get('attempt', 1)
-    if record['status'] == 'intent':
+    if record['status'] == 'intent' and order_live(record):
         return {'action': 'replay_launch', 'attempt': attempt, 'project': record.get('project'),
                 'branch': record.get('branch'), 'clientRequestId': record.get('clientRequestId'),
-                'next': f'No thread id is recorded for attempt {attempt}; the launch may still exist. Replay '
-                        't3_thread_launch with this project, branch and clientRequestId (T3 returns the existing '
-                        f'thread instead of creating another), then run `launched --attempt {attempt} --project '
-                        f'--branch --thread-id` with the result. Only if the replay cannot succeed and a '
-                        f't3_thread_search for "{record["card"]}:" finds nothing, recover with `begin --recover '
-                        f'--attempt {attempt} --confirm-no-thread --reason`.'}
+                'next': f'No thread id is recorded for attempt {attempt}; the launch may still exist. Only if you '
+                        'are still in the SAME T3 MCP session that made the original call: Replay t3_thread_launch '
+                        'with this project, branch and clientRequestId (T3 then returns the existing thread), and '
+                        f'run `launched --attempt {attempt} --project --branch --thread-id` with the result. If the '
+                        f'session changed or is unknown, do not replay: t3_thread_search for "{record["card"]}:", '
+                        'read any match and record it with `launched`. Recover with `--confirm-no-thread` only after '
+                        'the attempt is 30 minutes old; replays stop after 15 minutes.'}
+    if record['status'] == 'intent':
+        return {'action': 'reconcile', 'attempt': attempt, 'project': record.get('project'),
+                'branch': record.get('branch'),
+                'next': f'The launch order for attempt {attempt} has expired; never replay it. t3_thread_search '
+                        f'for "{record["card"]}:" and read any match, then record it with `launched`. If nothing '
+                        f'is found, recover with `begin --recover --attempt {attempt} --confirm-no-thread --reason`.'}
     return {'action': 'read_thread', 'threadId': thread, 'attempt': attempt,
             'next': f'Read thread {thread} (t3_thread_read) and continue with t3_thread_send. '
                     'Do not call t3_thread_launch for this card.'}
@@ -165,7 +185,7 @@ def launch_order(record):
             'next': 'Call t3_thread_launch with `project` as projectId, `branch` in workspaceStrategy and '
                     '`clientRequestId`, then run `launched --attempt '
                     f'{record["attempt"]} --project <project> --branch <branch> --thread-id <id>`. If the reply '
-                    'is lost, replay the same call with the same clientRequestId.'}
+                    'is lost, run `begin` again for instructions; never relaunch on your own.'}
 
 
 def cmd_begin(args, record, path):
@@ -196,9 +216,9 @@ def cmd_begin(args, record, path):
                       f'for attempt {record["attempt"]}; read it and recover without the flag',
                       status=record['status'], **guidance(record))
     if record['status'] == 'intent' and args.confirm_no_thread:
-        started = record.get('attemptStartedAt') or record.get('createdAt')
+        started = last_dispatch(record)
         if started and age_seconds(started) < SETTLE_SECONDS:
-            raise Refusal(REFUSED, f'attempt {record["attempt"]} started at {started} and may still be accepted by '
+            raise Refusal(REFUSED, f'attempt {record["attempt"]} was last dispatched at {started} and may still be accepted by '
                           f'T3; wait until it is {SETTLE_SECONDS // 60} minutes old, search again, then confirm',
                           status='intent', **guidance(record))
     if record['status'] == 'intent' and not args.confirm_no_thread:
