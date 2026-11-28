@@ -15,6 +15,14 @@ LNX is the portfolio CEO, not a router. Venture leads keep running without it. T
 | Founder digest | daily 08:00 | **no agent** (`digest.py`) | Discord scorecard |
 | NixKit + T3 improvement | weekly, Monday 05:00 | agent, bounded | at most one improvement PR, via T3 |
 
+## Company health
+
+The existing host approval timer refreshes `nix/health.json` under the deploy lock. The check reports degraded Compose services, a stale approval worker (15 minutes), stale recovery or pack sync, missing T3 harness auth files, and exhaustion of the configured reviewer pool. Reviewer cooldown entries contain provider names and reset times. Auth presence is a filesystem signal. Verify a suspected login failure with the [provider recovery runbook](../../docs/runbooks/PROVIDER-AUTH-RECOVERY.md).
+
+The default profile and active venture profiles contribute cron failures and usage data. The check reports blocked cards and running cards older than 24 hours on their boards. For usage, it compares the last seven days with the preceding seven days. It alerts when recorded cron tokens or recorded model cost at least double a positive baseline, with an increase of at least 100,000 tokens or $5 respectively. Cost uses actual spend when recorded and otherwise the estimate. Session usage rows that span windows are excluded.
+
+To enable the builder PAT reminder, record its expiry in the root-owned host file `/etc/nixos/builder-pat-expiry` as a single UTC date in `YYYY-MM-DD` format. Update the date when rotating the PAT. The check alerts within 14 days of expiry.
+
 ## Founder digest
 The cron delivers the script's output directly. After deploying the script, run `scripts/setup_loops.py --reconcile` as the Hermes user to convert an existing digest in place and keep its schedule and delivery settings. Use `scripts/digest.py --preview` for a readback without advancing the snapshot.
 
