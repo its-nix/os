@@ -816,6 +816,59 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'must not be a symlink'):
                 deployment.install_health_script(ROOT, state)
 
+    def test_gate_installation_cannot_be_redirected_by_a_path_swapped_under_root(self):
+        import unittest.mock as mock
+        collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
+
+        def venture_state(td):
+            state = self.prepare_state(td)
+            hermes = state / 'hermes'
+            (hermes / 'skills').mkdir()
+            (hermes / 'profiles/acme/skills').mkdir(parents=True)
+            (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
+            return state, hermes
+        # Swapped before the deployment reaches it: the kernel refuses the symlink, nothing is written there.
+        with tempfile.TemporaryDirectory() as td:
+            state, hermes = venture_state(td)
+            outside = Path(td) / 'outside'
+            outside.mkdir()
+            (hermes / 'profiles/acme/scripts').symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, 'must not be a symlink'):
+                deployment.install_health_script(ROOT, state)
+            self.assertEqual([], list(outside.iterdir()))
+        # Swapped after the directory was verified and opened (the check-then-write race): writes stay in the
+        # directory that was verified, whatever the path names afterwards.
+        with tempfile.TemporaryDirectory() as td:
+            state, hermes = venture_state(td)
+            outside = Path(td) / 'outside'
+            outside.mkdir()
+            real_open, swapped = deployment._open_directory_at, []
+
+            def swapping(parent_fd, name, owner=None):
+                fd = real_open(parent_fd, name, owner)
+                scripts = hermes / 'profiles/acme/scripts'
+                if name == 'nix-os' and scripts.is_dir() and not scripts.is_symlink() and not swapped:
+                    swapped.append(True)
+                    scripts.rename(hermes / 'profiles/acme/scripts.moved')
+                    scripts.symlink_to(outside)
+                return fd
+            with mock.patch.object(deployment, '_open_directory_at', swapping):
+                deployment.install_health_script(ROOT, state)
+            self.assertTrue(swapped)
+            self.assertEqual([], list(outside.iterdir()))
+            for loop in ('outcome', 'distill', 'improvement'):
+                self.assertEqual(collector, (hermes / f'profiles/acme/scripts.moved/nix-os/gate-{loop}.py').read_text())
+            self.assertEqual([], [p.name for p in (hermes / 'profiles/acme/scripts.moved/nix-os').glob('.*')])
+        # A symlinked Hermes state directory is refused outright.
+        with tempfile.TemporaryDirectory() as td:
+            state, hermes = venture_state(td)
+            real = Path(td) / 'real-hermes'
+            hermes.rename(real)
+            hermes.symlink_to(real)
+            with self.assertRaises((ValueError, OSError)):
+                deployment.install_health_script(ROOT, state)
+            self.assertFalse((real / 'scripts').exists())
+
     def test_crm_is_opt_in_and_its_secrets_are_generated_once(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)

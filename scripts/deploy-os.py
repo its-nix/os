@@ -911,28 +911,76 @@ def publish_health(state, receipt, recovery=Path('/var/lib/nixos-recovery')):
 GATE_LOOPS = ('outcome', 'distill', 'improvement')
 
 
+def _open_directory_at(parent_fd, name, owner=None):
+    """Open (creating if absent) a real directory below an already verified descriptor. The kernel refuses a
+    symlink at every step (O_NOFOLLOW) and the descriptor stays valid whatever Hermes renames afterwards."""
+    try:
+        try:
+            return os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            os.mkdir(name, 0o755, dir_fd=parent_fd)
+            fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+            if owner is not None:
+                os.fchown(fd, owner.st_uid, owner.st_gid)
+            return fd
+    except NotADirectoryError:
+        pass
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+    raise ValueError(f'Hermes {name} path must not be a symlink or a file')
+
+
+def _write_file_at(dir_fd, name, text, mode):
+    """Atomic root-owned write relative to a verified directory descriptor (O_EXCL staging file, rename)."""
+    temporary = f'.{name}.{secrets.token_hex(8)}'
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fchmod(handle.fileno(), mode)
+        os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        try:
+            os.unlink(temporary, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
 def install_health_script(source, state):
     """Deployment-owned scripts for Hermes cron (scripts/nix-os/): the health check (LNX) and the idle-gate
     entry points of the evidence collector. Cron scripts resolve only inside the owning profile's own
-    scripts/ directory, so the gates go to LNX and to every registered venture profile."""
+    scripts/ directory, so the gates go to LNX and to every registered venture profile. The directories
+    are Hermes-writable and this runs as root, so every step is anchored to a directory descriptor opened
+    without following symlinks: a path swapped after the check cannot redirect a root write."""
     hermes = state / 'hermes'
     owner = hermes.stat()
+    health = (source / 'skills/company-ops/scripts/health.py').read_text()
     collector = (source / 'skills/company-ops/scripts/collect_evidence.py').read_text()
-    for base in [hermes] + [t.parent for t in os_skill_targets(state) if t.parent != hermes]:
-        scripts = base / 'scripts'
-        if scripts.is_symlink():
-            raise ValueError('Hermes scripts path must not be a symlink')
-        if not scripts.exists():
-            scripts.mkdir(mode=0o755)
-            os.chown(scripts, owner.st_uid, owner.st_gid)
-        target = scripts / 'nix-os'
-        if target.is_symlink():
-            raise ValueError('Hermes scripts/nix-os must not be a symlink')
-        target.mkdir(mode=0o755, exist_ok=True)
-        if base == hermes:
-            _root_write(target, 'health.py', (source / 'skills/company-ops/scripts/health.py').read_text(), 0o755)
-        for loop in GATE_LOOPS:
-            _root_write(target, f'gate-{loop}.py', collector, 0o755)
+    profiles = [('profiles', t.parent.name) for t in os_skill_targets(state) if t.parent != hermes]
+    try:
+        hermes_fd = os.open(hermes, DIRECTORY_FLAGS)
+    except OSError:
+        raise ValueError('Hermes state must be a real directory') from None
+    try:
+        for prefix in [()] + profiles:
+            opened = []
+            try:
+                fd = hermes_fd
+                for part in prefix + ('scripts', 'nix-os'):
+                    fd = _open_directory_at(fd, part, owner if part == 'scripts' else None)
+                    opened.append(fd)
+                if not prefix:
+                    _write_file_at(fd, 'health.py', health, 0o755)
+                for loop in GATE_LOOPS:
+                    _write_file_at(fd, f'gate-{loop}.py', collector, 0o755)
+            finally:
+                for fd in opened:
+                    os.close(fd)
+    finally:
+        os.close(hermes_fd)
 
 
 def apply(revision, source, state, current, run=run, t3_credential=renew_t3_credential,

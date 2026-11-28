@@ -148,6 +148,46 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertFalse(any('--script' in c for c in self.calls()))
         self.assertFalse((self.home / 'profiles/beta/scripts').exists())
 
+    def test_a_failed_gate_installation_never_blocks_pause_retire_or_creation(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('stage', '--id', 'acme', '--to', 'operating'))
+        real_write = self.v.atomic_write
+        def denied(path, text, mode=0o600):
+            if 'nix-os' in path.parts:
+                raise PermissionError('read-only profile scripts')
+            return real_write(path, text, mode)
+        with mock.patch.object(self.v, 'atomic_write', denied):
+            self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+            self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))  # lifecycle applied regardless
+            for job in self.jobs():
+                self.assertIsNotNone(job['script'])  # already-gated jobs keep their gate
+            self.assertEqual(0, self.call('retire', '--id', 'acme', '--reason', 'done'))
+            self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
+            self.assertEqual('retired', self.manifest()['lifecycle'])
+            self.assertEqual(0, self.create('beta'))  # a new venture is created ungated, not refused
+        self.assertEqual([None, None], [j['script'] for j in self.jobs('beta')])
+        self.assertTrue(all(j['state'] == 'scheduled' for j in self.jobs('beta')))
+
+    def test_pause_and_retire_do_not_touch_gates_or_wait_on_a_failing_script_edit(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        for job in data['jobs']:
+            job['script'] = None  # an old job that would need `cron edit --script` on activation
+        store.write_text(json.dumps(data))
+        before = len(self.calls())
+        real_run = self.v.Hermes.run
+        def no_edit(h, *argv, **kw):
+            if argv[:2] == ('cron', 'edit'):
+                raise self.v.Refusal('injected')
+            return real_run(h, *argv, **kw)
+        with mock.patch.object(self.v.Hermes, 'run', no_edit):
+            self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
+        self.assertFalse(any(c[2:4] == ['cron', 'edit'] for c in self.calls()[before:]))
+
     def test_create_is_idempotent(self):
         self.assertEqual(0, self.create())
         first = self.manifest()

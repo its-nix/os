@@ -286,18 +286,22 @@ def ensure_board(hermes, registry, manifest):
 def install_gates(hermes, vid, want):
     """Place the idle-gate scripts in the lead profile's own scripts/nix-os/ (cron resolves scripts only there
     and refuses to create or edit a job whose script file does not exist). The deployment refreshes these
-    copies. Returns False, leaving the loops ungated, when the collector or a safe target is unavailable."""
+    copies. Returns False, leaving the loops ungated, when the collector or a safe target is unavailable or
+    any write fails: gating is best effort and must never block cron lifecycle changes."""
     if not GATE_SOURCE.is_file():
         return False
     target = hermes.profile_dir(vid) / 'scripts' / 'nix-os'
     if any(p.is_symlink() for p in (target.parent, target)):
         return False
     if not hermes.dry_run:
-        text = GATE_SOURCE.read_text()
-        for loop in want:
-            path = target / Path(loop['script']).name
-            if not path.is_file() or path.read_text() != text:
-                atomic_write(path, text, 0o755)
+        try:
+            text = GATE_SOURCE.read_text()
+            for loop in want:
+                path = target / Path(loop['script']).name
+                if not path.is_file() or path.read_text() != text:
+                    atomic_write(path, text, 0o755)
+        except (OSError, UnicodeError):
+            return False
     return True
 
 
@@ -305,9 +309,11 @@ def ensure_loops(hermes, registry, manifest, activate):
     """Create missing loops PAUSED (recorded immediately); resume them only when `activate`."""
     vid = manifest['id']
     want = loops(vid, manifest.get('timezone'))
-    gated = install_gates(hermes, vid, want)
     manifest['loops'] = [l['name'] for l in want]
     jobs = hermes.cron_jobs(vid)
+    # Gates matter only for a loop that will run or is being created: pausing or retiring never installs
+    # them, and a failed installation leaves the jobs ungated instead of blocking the lifecycle change.
+    gated = (activate or any(l['name'] not in jobs for l in want)) and install_gates(hermes, vid, want)
     for loop in want:
         if loop['name'] in jobs:
             continue
@@ -329,9 +335,9 @@ def ensure_loops(hermes, registry, manifest, activate):
             if hermes.dry_run:
                 continue
             raise Refusal(f'Cron job {loop["name"]} did not read back after creation')
-        if gated and job.get('script') != loop['script']:
-            hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
         is_paused = job.get('paused_at') is not None or job.get('state') == 'paused' or not job.get('enabled', True)
+        if gated and activate and job.get('script') != loop['script']:
+            hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
         if activate and is_paused:
             hermes.run('cron', 'resume', job['id'], profile=vid)
         elif not activate and not is_paused:

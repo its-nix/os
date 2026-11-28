@@ -215,6 +215,81 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual({'collector_error': 'ValueError'}, json.loads(lines[0]))
             self.assertEqual({'wakeAgent': True}, json.loads(lines[-1]))
 
+    def test_incomplete_required_evidence_wakes_the_agent_instead_of_looking_idle(self):
+        self.card('t_a1', 'Write the interview guide')
+        self.assertFalse(self.run_gate('distill')[1])  # the baseline really is idle
+        for bad in ({'tasks': []}, None, 'oops', ['t_a1'], [{'id': 't_x'}]):  # malformed board list
+            with self.subTest(board=bad):
+                bundle, wake = evidence.collect(self.home, 'distill', NOW, lambda b, bad=bad: bad,
+                                                lambda b, t: {'events': []}, github=False)
+                self.assertEqual((True, ['board unreadable']), (wake, bundle['wake_reasons']))
+
+        def timed_out(board, tid):
+            raise subprocess.TimeoutExpired('hermes', 20)
+        for kind in ('distill', 'improvement'):  # corrections need every card's events
+            bundle, wake = evidence.collect(self.root if kind == 'improvement' else self.home, kind, NOW,
+                                            lambda b: self.tasks, timed_out, github=False)
+            self.assertEqual((True, ['card details incomplete']), (wake, bundle['wake_reasons']), kind)
+        for detail in ([], {'events': 'nope'}, None):  # malformed card detail
+            bundle, wake = evidence.collect(self.home, 'distill', NOW, lambda b: self.tasks, lambda b, t, d=detail: d,
+                                            github=False)
+            self.assertEqual((True, ['card details incomplete']), (wake, bundle['wake_reasons']), detail)
+        # The outcome gate decides on the board list, receipts and last fire, not on card events.
+        self.assertFalse(evidence.collect(self.home, 'outcome', NOW, lambda b: self.tasks, timed_out, github=False)[1])
+
+    def test_unreadable_manifest_or_receipt_wakes_instead_of_hiding_the_venture(self):
+        manifest = self.root / 'ventures/acme/manifest.json'
+        good = manifest.read_text()
+        for broken in ('{not json', '[]', json.dumps({'id': 'acme'}), json.dumps({'id': 1, 'board': 'acme'})):
+            manifest.write_text(broken)
+            for kind, home in (('outcome', self.home), ('distill', self.home), ('improvement', self.root)):
+                bundle, wake = self.run_gate(kind, home)
+                self.assertEqual((True, ['manifest unreadable']), (wake, bundle['wake_reasons']), (kind, broken))
+        manifest.unlink()  # a venture gate whose own manifest is gone cannot prove idleness either
+        self.assertEqual(['manifest unreadable'], self.run_gate('outcome')[0]['wake_reasons'])
+        manifest.write_text(good)
+        self.assertFalse(self.run_gate('outcome')[1])
+        (self.root / 'ventures/acme/actions/acme-x-1.json').write_text('{truncated')
+        self.assertEqual(['receipts unreadable'], self.run_gate('outcome')[0]['wake_reasons'])
+        (self.root / 'ventures/acme/actions/acme-x-1.json').write_text(json.dumps({'status': ['queued-local']}))
+        self.assertEqual(['receipts unreadable'], self.run_gate('outcome')[0]['wake_reasons'])
+        (self.root / 'ventures/acme/actions/acme-x-1.json').unlink()
+        (self.root / 'ventures/other').mkdir()  # another venture's broken manifest does not wake this venture
+        (self.root / 'ventures/other/manifest.json').write_text('{not json')
+        self.assertFalse(self.run_gate('outcome')[1])
+        self.assertEqual(['manifest unreadable'], self.run_gate('improvement', self.root)[0]['wake_reasons'])
+
+    def test_malformed_cron_store_wakes_the_improvement_gate_only(self):
+        store = self.home / 'cron/jobs.json'
+        for broken in ('{not json', json.dumps({'jobs': 'x'}), json.dumps({'jobs': [1]})):
+            store.write_text(broken)
+            self.assertEqual((True, ['cron store unreadable']),
+                             (lambda r: (r[1], r[0]['wake_reasons']))(self.run_gate('improvement', self.root)), broken)
+            self.assertTrue(self.run_gate('outcome')[1])  # no job names: last fire unknown, review is due
+            self.assertNotIn('cron store unreadable', self.run_gate('distill')[0]['wake_reasons'])
+
+    def test_old_corrections_do_not_wake_distillation_and_covered_ones_are_suppressed(self):
+        reason = 'Missing unit tests for parser'
+        old = (NOW - timedelta(days=30)).timestamp()
+        recent = (NOW - timedelta(days=2)).timestamp()
+        for cid in ('t_a1', 't_a2'):
+            self.card(cid, f'Parser change {cid}', status='review')
+            self.events[cid] = [{'kind': 'changes_requested', 'created_at': old, 'payload': {'reason': reason}}]
+        for kind, home in (('distill', self.home), ('improvement', self.root)):
+            self.assertFalse(self.run_gate(kind, home)[1], kind)  # both corrections are outside the window
+        self.events['t_a2'][0]['created_at'] = recent
+        self.assertFalse(self.run_gate('distill')[1])  # one in-window event is not a repeat
+        self.events['t_a1'][0]['created_at'] = recent
+        self.events['t_a1'].append({'kind': 'crashed', 'created_at': old, 'payload': None})
+        bundle, wake = self.run_gate('distill')
+        self.assertEqual((True, ['repeated correction'], {}), (wake, bundle['wake_reasons'], bundle['boards'][0]['failure_events']))
+        self.card('t_d1', 'Distill: missing unit tests for parser', status='ready')  # already covered
+        self.assertFalse(self.run_gate('distill')[1])
+        self.assertFalse(self.run_gate('improvement', self.root)[1])
+        self.tasks.pop()
+        self.card('t_d2', 'Distill: rename the module', status='ready')  # a different topic does not cover it
+        self.assertTrue(self.run_gate('distill')[1])
+
     def test_improvement_gate_uses_cron_failures_and_optional_github(self):
         self.assertFalse(self.run_gate('improvement', self.root)[1])
         jobs = json.loads((self.home / 'cron/jobs.json').read_text())

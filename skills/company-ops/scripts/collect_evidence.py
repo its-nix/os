@@ -2,8 +2,10 @@
 """Evidence collector and idle gate for the improvement and distillation loops. Stdlib only, no LLM.
 
 Runs as the pre-run `--script` of a Hermes agent cron job. Hermes skips the agent entirely (no LLM
-call) when the LAST non-empty stdout line is exactly {"wakeAgent": false}. Anything else wakes it,
-so every failure here is fail-open: a missing source or an internal error never silences a loop.
+call) when the LAST non-empty stdout line is exactly {"wakeAgent": false}. Anything else wakes it
+(including a successful empty output), so every failure here is fail-open: a source this gate's decision
+REQUIRES that is missing, malformed or only partly read wakes the agent explicitly, and an internal
+error prints a collector_error line and wakes. Incomplete evidence is never treated as idle.
 
 Scripts run from the owning profile's `scripts/` and take no arguments, so the loop is chosen by the
 installed file name (gate-outcome.py, gate-distill.py or gate-improvement.py) and the profile by its location. Manual use:
@@ -34,6 +36,7 @@ FAIL_STREAK = 2             # consecutive cron failures that count as a repeated
 MAX_SHOW = 30               # Kanban cards inspected for review corrections
 BUDGET_SECONDS = 45         # whole-run deadline, far below the Hermes script timeout
 MAX_ITEMS = 5
+MAX_BOARDS = 12
 OPEN = ('triage', 'todo', 'scheduled', 'ready', 'running', 'review')  # blocked waits for input: not agent work
 FAILURE_EVENTS = ('gave_up', 'crashed', 'spawn_failed', 'timed_out')
 LOCAL_APPROVAL = ('queued-local', 'submitting')
@@ -44,7 +47,8 @@ INSTRUCTIONS = {
     'outcome': 'Work only the open cards or approvals listed; do not invent work.',
     'distill': ('Deterministic-first: for each repeated correction (>=2 sanitized examples) propose a script, '
                 'CI check, lint or API constraint before any skill prose. Changes go through a T3 PR, never '
-                'auto-applied. Never edit the tests or evaluator that judge your own change in the same PR.'),
+                'auto-applied. Never edit the tests or evaluator that judge your own change in the same PR. '
+                'Title each distillation card "Distill: <signature>" so the gate sees it as covered.'),
     'improvement': ('Pick at most one pattern from repeated_patterns, repeated_corrections, failing_crons or '
                     'github. Deterministic-first as for distill; PR via T3 only; metric fixed before the change.'),
 }
@@ -55,6 +59,16 @@ def read_json(path):
         return json.loads(Path(path).read_text(encoding='utf-8'))
     except (OSError, ValueError, RecursionError):
         return None
+
+
+def load_json(path):
+    """(data, state): state is 'ok', 'missing' (no such file) or 'invalid' (unreadable or not JSON)."""
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8')), 'ok'
+    except FileNotFoundError:
+        return None, 'missing'
+    except (OSError, ValueError, RecursionError):
+        return None, 'invalid'
 
 
 def parse_ts(value):
@@ -96,11 +110,17 @@ def roots(home):
 
 
 def cron_sources(homes, now):
-    jobs, failing, names = [], [], {}
+    """Job summary, failing jobs, id->name map and whether any job store was unreadable or malformed."""
+    jobs, failing, names, invalid = [], [], {}, False
     for profile, phome in homes:
-        data = read_json(phome / 'cron' / 'jobs.json')
-        for job in (data.get('jobs', []) if isinstance(data, dict) else data or []):
-            if not isinstance(job, dict) or not job.get('name'):
+        data, state = load_json(phome / 'cron' / 'jobs.json')
+        if state == 'invalid':
+            invalid = True
+        listed = data.get('jobs') if isinstance(data, dict) else data
+        if state == 'ok' and not (isinstance(listed, list) and all(isinstance(j, dict) for j in listed)):
+            invalid, listed = True, []
+        for job in listed or []:
+            if not job.get('name'):
                 continue
             names[(profile, job.get('id'))] = job['name']
             jobs.append((profile, job))
@@ -109,7 +129,7 @@ def cron_sources(homes, now):
                 failing.append({'job': job['name'], 'profile': profile, 'streak': streak,
                                 'error': signature(job.get('last_error'))})
     summary = {'jobs': len(jobs), 'enabled': sum(1 for _, j in jobs if j.get('enabled', True))}
-    return summary, sorted(failing, key=lambda f: (-f['streak'], f['profile'], f['job']))[:MAX_ITEMS], names
+    return summary, sorted(failing, key=lambda f: (-f['streak'], f['profile'], f['job']))[:MAX_ITEMS], names, invalid
 
 
 def usage_sources(homes, names, now):
@@ -168,24 +188,36 @@ def skill_sources(homes):
 
 
 def venture_sources(root, only=None):
-    """Active ventures (id, board), their approval receipts by status and the count not yet delivered."""
-    ventures, undelivered, receipts = [], {}, {}
-    for manifest in sorted((root / 'ventures').glob('*/manifest.json')):
-        data = read_json(manifest)
-        vid, board = (data or {}).get('id'), (data or {}).get('board')
-        if not (isinstance(vid, str) and isinstance(board, str)) or data.get('lifecycle') in ('paused', 'retired'):
+    """Active ventures (id, board), their approval receipts by status, the count not yet delivered and the
+    problems (unreadable or malformed manifest or receipt) that make this evidence incomplete."""
+    ventures, undelivered, receipts, problems = [], {}, {}, set()
+    manifests = sorted((root / 'ventures').glob('*/manifest.json'))
+    if only and not any(m.parent.name == only for m in manifests):
+        problems.add('manifest unreadable')  # a venture gate must find its own venture
+    for manifest in manifests:
+        if only and manifest.parent.name != only:
+            continue
+        data, state = load_json(manifest)
+        vid, board = (data.get('id'), data.get('board')) if isinstance(data, dict) else (None, None)
+        if not (isinstance(vid, str) and isinstance(board, str)):
+            problems.add('manifest unreadable')
+            continue
+        if data.get('lifecycle') in ('paused', 'retired'):
             continue
         if only and vid != only:
             continue
         ventures.append((vid, board))
         for action in sorted((manifest.parent / 'actions').glob('*.json')):
-            status = (read_json(action) or {}).get('status')
-            if isinstance(status, str) and re.fullmatch(r'[a-z-]{1,24}', status):
-                counts = receipts.setdefault(vid, {})
-                counts[status] = counts.get(status, 0) + 1
-                if status in LOCAL_APPROVAL:
-                    undelivered[vid] = undelivered.get(vid, 0) + 1
-    return ventures, undelivered, receipts
+            receipt, state = load_json(action)
+            status = receipt.get('status') if isinstance(receipt, dict) else None
+            if not (isinstance(status, str) and re.fullmatch(r'[a-z-]{1,24}', status)):
+                problems.add('receipts unreadable')
+                continue
+            counts = receipts.setdefault(vid, {})
+            counts[status] = counts.get(status, 0) + 1
+            if status in LOCAL_APPROVAL:
+                undelivered[vid] = undelivered.get(vid, 0) + 1
+    return ventures, undelivered, receipts, problems
 
 
 def hermes_json(*argv):
@@ -199,8 +231,11 @@ def hermes_json(*argv):
 def board_evidence(board, now, deadline, list_tasks, show_task):
     """Counts, repeated successful card patterns and repeated review corrections for one board."""
     try:
-        tasks = [t for t in list_tasks(board) if isinstance(t, dict)]
-    except Exception:  # unreadable board: report it, never fail
+        tasks = list_tasks(board)
+        if not (isinstance(tasks, list) and all(isinstance(t, dict) and isinstance(t.get('id'), str)
+                                                 and isinstance(t.get('status'), str) for t in tasks)):
+            raise ValueError('malformed board list')
+    except Exception:  # unreadable or malformed board: report it, never fail
         return {'board': board, 'status': 'unavailable'}, [], []
     counts, done = {}, []
     for task in tasks:
@@ -217,19 +252,27 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
     patterns = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
                 for sig, ids in groups.items() if len(ids) >= MIN_REPEAT
                 and not any(set(sig.split()) <= set(d.split()) for d in distilled)]
+    covered_words = [set(d.split()) for d in distilled]
     corrections, failures, partial = {}, {}, False
-    newest = sorted((t for t in tasks if t.get('status') != 'archived'), key=lambda t: (-(t.get('created_at') or 0), str(t.get('id'))))
+    newest = sorted((t for t in tasks if t.get('status') != 'archived'),
+                    key=lambda t: (-(t['created_at'] if isinstance(t.get('created_at'), (int, float)) else 0), t['id']))
     for task in newest[:MAX_SHOW]:
         if time.monotonic() > deadline:
             partial = True
             break
         try:
-            events = (show_task(board, task['id']) or {}).get('events', [])
-        except Exception:
+            detail = show_task(board, task['id'])
+            events = detail.get('events', []) if isinstance(detail, dict) else None
+            if not isinstance(events, list):
+                raise ValueError('malformed card detail')
+        except Exception:  # a card whose events could not be read: the corrections are not fully known
             partial = True
             continue
-        for event in events if isinstance(events, list) else []:
+        for event in events:
             kind = event.get('kind') if isinstance(event, dict) else None
+            happened = parse_ts(event.get('created_at')) if isinstance(event, dict) else None
+            if happened is not None and now - happened > timedelta(days=WINDOW_DAYS):
+                continue  # only the window counts, so an old correction cannot wake the loop forever
             if kind in FAILURE_EVENTS:
                 failures[kind] = failures.get(kind, 0) + 1
             if kind == 'changes_requested':
@@ -242,7 +285,9 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
                 text = ' '.join(str(payload.get(k, '')) for k in ('reason', 'comment', 'summary', 'message')) \
                     if isinstance(payload, dict) else ''
                 sig = signature(text)
-                if sig:
+                words = set(sig.split())
+                # An existing distillation card (title naming most of the words) already covers it.
+                if sig and not any(len(words & d) * 5 >= len(words) * 3 for d in covered_words):
                     corrections.setdefault(sig, set()).add(str(task['id']))
     repeated = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
                 for sig, ids in corrections.items() if len(ids) >= MIN_REPEAT]
@@ -278,12 +323,12 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
     deadline = time.monotonic() + BUDGET_SECONDS
     list_tasks = list_tasks or (lambda board: hermes_json('--board', board, 'list'))
     show_task = show_task or (lambda board, task: hermes_json('--board', board, 'show', task))
-    ventures, undelivered, receipts = venture_sources(root, only=mine if kind != 'improvement' else None)
+    ventures, undelivered, receipts, problems = venture_sources(root, only=mine if kind != 'improvement' else None)
     boards = sorted({b for _, b in ventures} | ({'default'} if kind == 'improvement' else set()))
-    cron, failing, names = cron_sources(homes, now)
+    cron, failing, names, cron_invalid = cron_sources(homes, now)
     usage, last_fire = usage_sources(scope, names, now)
     boards_info, patterns, corrections = [], [], []
-    for board in boards[:12]:
+    for board in boards[:MAX_BOARDS]:
         info, found, repeated = board_evidence(board, now, deadline, list_tasks, show_task)
         boards_info.append(info)
         patterns += found
@@ -300,10 +345,12 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
             bundle['github'] = (github or fetch_github)(repo or DEFAULT_REPO, now)
         except Exception:
             bundle['github'] = {'status': 'unavailable'}
-    reasons = []
-    unreadable = [b['board'] for b in boards_info if b['status'] == 'unavailable']
-    if unreadable:
-        reasons.append('board unreadable')  # fail open
+    # Fail open: when a source this gate decides on is incomplete, idle cannot be proven, so wake.
+    reasons = sorted(problems)
+    if any(b['status'] == 'unavailable' for b in boards_info):
+        reasons.append('board unreadable')
+    if len(boards) > MAX_BOARDS:
+        reasons.append('board limit exceeded')
     if kind == 'outcome':
         if sum(b.get('open', 0) for b in boards_info):
             reasons.append('open cards')
@@ -313,6 +360,10 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
         if fired is None or now - fired > timedelta(days=HEARTBEAT_DAYS):
             reasons.append('charter review due')
     else:
+        if any(b['status'] == 'partial' for b in boards_info):
+            reasons.append('card details incomplete')  # corrections need every card's events
+        if kind == 'improvement' and cron_invalid:
+            reasons.append('cron store unreadable')  # failing-cron evidence needs every job store
         if bundle['repeated_patterns']:
             reasons.append('repeated pattern')
         if bundle['repeated_corrections']:
