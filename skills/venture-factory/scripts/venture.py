@@ -227,7 +227,9 @@ def discord_routes(hermes, manifest, channel, enabled):
     current = hermes.config_get(key, optional=True)
     if current is None:
         key = 'gateway.profile_routes'
-        current = hermes.config_get(key)
+        current = hermes.config_get(key, optional=True)
+        if current is None:
+            current = []  # no route table yet: the first bind creates it
     if not isinstance(current, list) or any(not isinstance(row, dict) for row in current):
         raise Refusal('The default gateway profile route table is invalid')
     lead = manifest['lead_profile']
@@ -248,15 +250,21 @@ def discord_routes(hermes, manifest, channel, enabled):
     else:
         desired = {**owned[0], 'enabled': False} if owned else None
 
+    leftovers = 0
     for row in current:
         if (row in owned or row.get('platform') != 'discord'
                 or row.get('bot_profile') not in (None, '', 'default')):
             continue
         if row.get('profile') == lead:
-            raise Refusal('An unmanaged Discord route already targets this venture lead')
+            if enabled:
+                raise Refusal('An unmanaged Discord route already targets this venture lead')
+            leftovers += 1  # disabling never fails on operator rows; they are reported below
         if enabled and channel in (str(row.get('chat_id')), str(row.get('thread_id'))):
             raise Refusal('This Discord channel already has a gateway profile route')
 
+    if leftovers:
+        print(f'Warning: {leftovers} unmanaged Discord route(s) still target {lead}; '
+              'disable them by hand if the lead must be unreachable.', file=sys.stderr)
     if owned:
         updated = [desired if row in owned else row for row in current]
     else:

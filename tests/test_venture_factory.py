@@ -201,6 +201,31 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual(1, self.call('resume', '--id', 'acme'))
         self.assertEqual(1, self.bind())
 
+    def test_first_bind_creates_a_missing_route_table(self):
+        self.assertEqual(0, self.create())
+        self.discord_config()
+        config = json.loads((self.home / 'config.json').read_text())
+        del config['gateway.profile_routes']
+        (self.home / 'config.json').write_text(json.dumps(config))
+        self.assertEqual(0, self.bind())
+        self.assertEqual(1, len(self.discord_routes()))
+        self.assertTrue(self.discord_routes()[0]['enabled'])
+
+    def test_pause_disables_owned_route_despite_an_unmanaged_route_to_the_lead(self):
+        self.discord_config()
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.bind())
+        owned = self.discord_routes()[0]
+        operator = {'name': 'operator-extra', 'platform': 'discord', 'profile': owned['profile'],
+                    'chat_id': '222222222222222222', 'enabled': True}
+        config = json.loads((self.home / 'config.json').read_text())
+        config['gateway.profile_routes'].append(operator)
+        (self.home / 'config.json').write_text(json.dumps(config))
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        self.assertEqual([{**owned, 'enabled': False}, operator], self.discord_routes())
+        self.assertEqual(0, self.call('retire', '--id', 'acme'))
+        self.assertEqual([{**owned, 'enabled': False}, operator], self.discord_routes())
+
     def test_bind_requires_one_numeric_founder(self):
         self.assertEqual(0, self.create())
         for allowed in (None, '*', f'{FOUNDER},{OTHER_USER}'):
