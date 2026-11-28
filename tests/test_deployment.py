@@ -892,6 +892,15 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('newer\n', (directory / 'health.py').read_text())
             self.assertEqual(1, len(list((profile / 'scripts').glob('nix-os.root-legacy-*'))))
 
+    def test_hermes_install_script_never_drops_the_file_inside_a_directory_at_the_destination(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td).resolve() / 'scripts/nix-os'
+            (directory / 'health.py').mkdir(parents=True)  # a directory where the script belongs
+            done = self.install(directory)
+            self.assertNotEqual(0, done.returncode)
+            self.assertTrue((directory / 'health.py').is_dir())
+            self.assertEqual([], list((directory / 'health.py').iterdir()))  # nothing staged inside it
+
     def test_hermes_install_script_refuses_symlinked_profile_scripts_or_nix_os_directories(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()

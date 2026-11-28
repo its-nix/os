@@ -256,8 +256,8 @@ def correction_text(payload):
     if not isinstance(payload, dict):
         return None
     given = [payload[k] for k in CORRECTION_FIELDS if k in payload]
-    if not given or not all(isinstance(v, str) for v in given):
-        return None
+    if not given or not all(isinstance(v, str) for v in given) or not any(v.strip() for v in given):
+        return None  # Hermes always emits a nonblank reason; blank text proves nothing
     return ' '.join(given)
 
 
@@ -307,7 +307,7 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
                 continue
             kind = event.get('kind')
             text = None
-            if not (isinstance(kind, str) and kind):  # an event of unknown kind cannot be classified
+            if not (isinstance(kind, str) and kind.strip()):  # an event of unknown kind cannot be classified
                 invalid += 1
                 continue
             if kind in CORRECTION_EVENTS:

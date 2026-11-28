@@ -926,7 +926,9 @@ INSTALL_SCRIPT = '\n'.join((
     'mkdir -p "$dir"; cd -P "$dir"',
     'if [ "$(pwd -P)" != "$dir" ]; then echo "refusing $dir: resolves elsewhere" >&2; exit 1; fi',
     # Stage with noclobber (O_EXCL) inside the verified directory and rename within it.
-    'set -C; tmp=".$name.$$"; trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$name"',
+    'set -C; tmp=".$name.$$"; trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; '
+    # os.replace renames onto the exact path; mv -f would drop the file inside a directory at the destination.
+    'python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" "$tmp" "$name"',
 ))
 
 

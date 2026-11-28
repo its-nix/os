@@ -254,6 +254,8 @@ class EvidenceTests(unittest.TestCase):
         bad_events = [
             {'created_at': recent},  # parseable timestamp, no kind
             {'kind': '', 'created_at': recent}, {'kind': None, 'created_at': recent}, {'kind': 7, 'created_at': recent},
+            {'kind': '   ', 'created_at': recent},  # whitespace-only kind
+            {'kind': 'changes_requested', 'created_at': recent, 'payload': {'reason': '  '}},  # blank text
             {'kind': 'changes_requested', 'created_at': recent},  # no payload
             {'kind': 'changes_requested', 'created_at': recent, 'payload': None},
             {'kind': 'changes_requested', 'created_at': recent, 'payload': ['Missing tests']},
