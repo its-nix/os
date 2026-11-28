@@ -226,6 +226,32 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual(0, self.call('retire', '--id', 'acme'))
         self.assertEqual([{**owned, 'enabled': False}, operator], self.discord_routes())
 
+    def test_explicit_null_route_table_is_refused_not_replaced(self):
+        self.assertEqual(0, self.create())
+        for key in ('profile_routes', 'gateway.profile_routes'):
+            with self.subTest(key=key):
+                self.discord_config()
+                config = json.loads((self.home / 'config.json').read_text())
+                if key == 'profile_routes':
+                    config['profile_routes'] = None
+                else:
+                    config['gateway.profile_routes'] = None
+                (self.home / 'config.json').write_text(json.dumps(config))
+                self.assertEqual(1, self.bind())
+                self.assertIsNone(json.loads((self.home / 'config.json').read_text())[key])
+
+    def test_resume_with_an_invalid_route_stays_paused_with_routines_stopped(self):
+        self.discord_config()
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.bind())
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        self.discord_config(**{'gateway.profile_routes': self.discord_routes(),
+                               'DISCORD_ALLOWED_USERS': f'{FOUNDER},{OTHER_USER}'})
+        self.assertEqual(1, self.call('resume', '--id', 'acme'))
+        self.assertEqual('paused', self.manifest()['lifecycle'])
+        self.assertTrue(all(job['state'] == 'paused' for job in self.jobs()))
+        self.assertFalse(self.discord_routes()[0]['enabled'])
+
     def test_bind_requires_one_numeric_founder(self):
         self.assertEqual(0, self.create())
         for allowed in (None, '*', f'{FOUNDER},{OTHER_USER}'):

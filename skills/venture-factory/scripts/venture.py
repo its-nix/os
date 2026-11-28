@@ -97,13 +97,14 @@ class Hermes:
             raise Refusal(f'hermes command timed out: {" ".join(cmd[1:4])} …') from None
         if result.returncode:
             if missing_config and result.stderr.rstrip().endswith(f'Config key not set: {missing_config}'):
-                return 'null'
+                return None  # absent, which is distinct from an explicitly configured JSON null
             raise Refusal(f'hermes command failed: {" ".join(cmd[1:4])} …')
         return result.stdout
 
-    def config_get(self, key, optional=False):
-        return json.loads(self.run('config', 'get', key, '--json', '--raw', profile='default',
-                                   mutate=False, missing_config=key if optional else None))
+    def config_get(self, key, optional=False, missing=None):
+        out = self.run('config', 'get', key, '--json', '--raw', profile='default',
+                       mutate=False, missing_config=key if optional else None)
+        return missing if out is None else json.loads(out)
 
     def profile_dir(self, name):
         return self.home / 'profiles' / name
@@ -221,15 +222,19 @@ def discord_founder(hermes):
     return next(iter(users))
 
 
+MISSING = object()
+
+
 def discord_routes(hermes, manifest, channel, enabled):
     """Plan an edit to this venture's row in the default gateway's shared route table."""
     key = 'profile_routes'
-    current = hermes.config_get(key, optional=True)
-    if current is None:
+    current = hermes.config_get(key, optional=True, missing=MISSING)
+    if current is MISSING:
         key = 'gateway.profile_routes'
-        current = hermes.config_get(key, optional=True)
-        if current is None:
+        current = hermes.config_get(key, optional=True, missing=MISSING)
+        if current is MISSING:
             current = []  # no route table yet: the first bind creates it
+    # An explicit null (or any non-list) is a malformed table and is refused below.
     if not isinstance(current, list) or any(not isinstance(row, dict) for row in current):
         raise Refusal('The default gateway profile route table is invalid')
     lead = manifest['lead_profile']
@@ -550,6 +555,10 @@ def transition(args, hermes, registry, target):
                 if state != 'paused':
                     raise Refusal('Only a paused venture can resume')
                 target = manifest.get('resume_to', 'incubating')
+                channel = manifest.get('integrations', {}).get('discord', {}).get('channel')
+                if channel:  # validate before committing, so a bad route leaves the venture paused
+                    with venture_lock(registry, '.discord'):
+                        discord_routes(hermes, manifest, channel, enabled=True)
             elif target == 'paused':
                 if state not in ACTIVE:
                     raise Refusal('Only an active venture can pause')
