@@ -555,10 +555,7 @@ def transition(args, hermes, registry, target):
                 if state != 'paused':
                     raise Refusal('Only a paused venture can resume')
                 target = manifest.get('resume_to', 'incubating')
-                channel = manifest.get('integrations', {}).get('discord', {}).get('channel')
-                if channel:  # validate before committing, so a bad route leaves the venture paused
-                    with venture_lock(registry, '.discord'):
-                        discord_routes(hermes, manifest, channel, enabled=True)
+                reconcile_discord(hermes, registry, manifest, active=True)
             elif target == 'paused':
                 if state not in ACTIVE:
                     raise Refusal('Only an active venture can pause')
@@ -569,13 +566,13 @@ def transition(args, hermes, registry, target):
             manifest['history'].append({'at': now(), 'to': target, 'reason': getattr(args, 'reason', None)})
             registry.save(manifest)  # the decision is durable first; a failed reconciliation is retried
         active = manifest['lifecycle'] in ACTIVE
+        if state in ACTIVE and args.command == 'resume':
+            reconcile_discord(hermes, registry, manifest, active=True)
         try:
             if not active:
                 reconcile_discord(hermes, registry, manifest, active=False)
         finally:
             ensure_loops(hermes, registry, manifest, activate=active)
-        if active and args.command == 'resume':
-            reconcile_discord(hermes, registry, manifest, active=True)
         registry.save(manifest)
         return manifest
 

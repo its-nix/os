@@ -252,6 +252,27 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertTrue(all(job['state'] == 'paused' for job in self.jobs()))
         self.assertFalse(self.discord_routes()[0]['enabled'])
 
+    def test_failed_route_write_on_resume_leaves_venture_paused_and_can_retry(self):
+        self.discord_config()
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.bind())
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        real_run = self.v.Hermes.run
+
+        def failing(hermes, *args, **kwargs):
+            if args[:2] == ('config', 'set'):
+                raise self.v.Refusal('injected route write failure')
+            return real_run(hermes, *args, **kwargs)
+
+        with patch.object(self.v.Hermes, 'run', failing):
+            self.assertEqual(1, self.call('resume', '--id', 'acme'))
+        self.assertEqual('paused', self.manifest()['lifecycle'])
+        self.assertTrue(all(job['state'] == 'paused' for job in self.jobs()))
+        self.assertFalse(self.discord_routes()[0]['enabled'])
+        self.assertEqual(0, self.call('resume', '--id', 'acme'))
+        self.assertTrue(self.discord_routes()[0]['enabled'])
+        self.assertTrue(all(job['state'] == 'scheduled' for job in self.jobs()))
+
     def test_bind_requires_one_numeric_founder(self):
         self.assertEqual(0, self.create())
         for allowed in (None, '*', f'{FOUNDER},{OTHER_USER}'):
