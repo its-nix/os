@@ -96,9 +96,9 @@ def signature(text, words=8):
 
 
 def default_home():
-    """The profile that owns this installed copy (<home>/scripts/nix-os/gate-*.py), else $HERMES_HOME."""
+    """The profile that owns this installed copy (<home>/scripts/nix-gates/gate-*.py), else $HERMES_HOME."""
     here = Path(__file__).resolve()
-    if here.parent.name == 'nix-os' and here.parent.parent.name == 'scripts':
+    if here.parent.name in ('nix-gates', 'nix-os') and here.parent.parent.name == 'scripts':
         return here.parents[2]
     return Path(os.environ.get('HERMES_HOME', '/opt/data'))
 

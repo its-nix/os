@@ -19,9 +19,9 @@ import sys
 import tempfile
 
 
-def run(argv):
+def run(argv, input=None):
     # Native output can contain private knowledge or configuration. Keep it off CI logs.
-    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(argv, check=True, capture_output=True, text=True, input=input).stdout.strip()
 
 
 def write_json(path, payload):
@@ -1029,6 +1029,39 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
         print('Health status publication failed; deployment outcome unchanged.', file=sys.stderr)
 
 
+GATE_LOOPS = ('outcome', 'distill', 'improvement')
+# Gate files belong to the Hermes user. Deployment-owned cron scripts live in a sibling directory.
+INSTALL_SCRIPT = '\n'.join((
+    'set -e; umask 022; dir="$1"; name="$2"; mode="$3"; scripts="${dir%/*}"; profile="${scripts%/*}"',
+    # Never follow a link out of the profile: refuse before any write.
+    'for p in "$profile" "$scripts" "$dir"; do',
+    '  if [ -L "$p" ]; then echo "refusing symlinked $p" >&2; exit 1; fi',
+    'done',
+    'mkdir -p "$dir"; cd -P "$dir"',
+    'if [ "$(pwd -P)" != "$dir" ]; then echo "refusing $dir: resolves elsewhere" >&2; exit 1; fi',
+    # Stage with noclobber (O_EXCL) inside the verified directory and rename within it.
+    'set -C; tmp=".$name.$$"; trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; '
+    # os.replace renames onto the exact path; mv -f would drop the file inside a directory at the destination.
+    'python3 -c "import os, sys; os.replace(sys.argv[1], sys.argv[2])" "$tmp" "$name"',
+))
+
+
+def _hermes_install(run, home, name, text, mode):
+    """Write one file below `home` (a path inside the Hermes container) as uid 10000, content over stdin."""
+    run(['docker', 'exec', '-i', '-u', '10000', 'nixos-hermes', 'sh', '-c', INSTALL_SCRIPT,
+         'install-script', f'{home}/scripts/nix-gates', name, mode], input=text)
+
+
+def install_gate_scripts(source, state, run=run):
+    """Refresh Hermes-owned idle gates in each registered profile."""
+    hermes = state / 'hermes'
+    collector = (source / 'skills/company-ops/scripts/collect_evidence.py').read_text()
+    homes = [HERMES_HOME] + [f'{HERMES_HOME}/profiles/{t.parent.name}' for t in os_skill_targets(state) if t.parent != hermes]
+    for home in homes:
+        for loop in GATE_LOOPS:
+            _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
+
+
 def install_company_scripts(source, state):
     """Deployment-owned copies for Hermes' no-agent crons (scripts/nix-os/)."""
     hermes = state / 'hermes'
@@ -1160,6 +1193,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         retire_drive(state, run)
         sync_os_skills(source, state)
         install_company_scripts(source, state)
+        install_gate_scripts(source, state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.

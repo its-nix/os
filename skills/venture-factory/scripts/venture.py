@@ -36,6 +36,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 TEMPLATES = HERE.parent / 'templates'
+GATE_SOURCE = HERE.parent.parent / 'company-ops' / 'scripts' / 'collect_evidence.py'
 SCHEMA_VERSION = 1
 ID_RE = re.compile(r'[a-z][a-z0-9]{1,23}')
 DISCORD_ID_RE = re.compile(r'[1-9][0-9]{14,19}')
@@ -175,8 +176,10 @@ def loops(manifest):
     guard = (f'Read /opt/data/ventures/{vid}/manifest.json first. Stop unless its lifecycle is '
              'incubating, operating, scaling or pivoting.')
     return [
-        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *',
-         'prompt': (f'Venture outcome loop for {vid}. {guard} Read CHARTER.md, measure its outcome metrics '
+        {'name': f'{vid}-outcome', 'schedule': '0 7 * * *', 'script': 'nix-gates/gate-outcome.py',
+         'prompt': (f'Venture outcome loop for {vid}. {guard} Work the open cards or undelivered approvals in the evidence bundle. '
+                    'On a charter review wake, record the next priorities or that nothing is worth doing. '
+                    'Read CHARTER.md, measure its outcome metrics '
                     'at their sources, and rank eligible Kanban cards with the Current constraint first. '
                     f'Release up to {budget["max_cards_per_window"]} via python3 {FACTORY} release '
                     f'--id {vid} TASK_ID [TASK_ID ...], in rank and dependency order. '
@@ -185,11 +188,14 @@ def loops(manifest):
                     f'per window, {budget["max_concurrent_workers"]} worker per lead and zero spend. '
                     'Leave unselected cards unassigned. Let native Kanban run the batch and advance dependencies. '
                     'Review the previous results and blockers on evidence. Queue founder-gated actions.')},
-        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1',
+        {'name': f'{vid}-distill', 'schedule': '0 6 * * 1', 'script': 'nix-gates/gate-distill.py',
          'prompt': (f'Weekly workflow-distillation review for {vid}. {guard} Find a procedure that succeeded '
                     'at least twice. If a deterministic script, skill or workflow would remove repeated reasoning, '
                     'open an unassigned Kanban card for the outcome loop to rank. Do not change the metric '
-                    'that judges it.')},
+                    'that judges it. Distill through a PR with tests. Deterministic-first: a correction that '
+                    'recurs (>=2 sanitized examples in the evidence bundle) gets a script, CI check, lint or '
+                    'API constraint before any skill prose. Never auto-apply; never edit the tests or metric '
+                    'that judge your own change in the same PR.')},
     ]
 
 
@@ -415,6 +421,27 @@ def ensure_board(hermes, registry, manifest):
         registry.save(manifest)
 
 
+def install_gates(hermes, vid, want):
+    """Install idle gates under the lead profile's scripts/nix-gates/ before naming them in a cron job. The deployment refreshes these
+    copies. Returns False, leaving the loops ungated, when the collector or a safe target is unavailable or
+    any write fails: gating is best effort and must never block cron lifecycle changes."""
+    if not GATE_SOURCE.is_file():
+        return False
+    target = hermes.profile_dir(vid) / 'scripts' / 'nix-gates'
+    if any(p.is_symlink() for p in (target.parent, target)):
+        return False
+    if not hermes.dry_run:
+        try:
+            text = GATE_SOURCE.read_text()
+            for loop in want:
+                path = target / Path(loop['script']).name
+                if not path.is_file() or path.read_text() != text:
+                    atomic_write(path, text, 0o755)
+        except (OSError, UnicodeError):
+            return False
+    return True
+
+
 def reconcile_budgets(manifest):
     budget = manifest.setdefault('budgets', {})
     for key, value in BUDGETS.items():
@@ -434,23 +461,32 @@ def ensure_loops(hermes, registry, manifest, activate):
     reconcile_budgets(manifest)
     want = loops(manifest)
     manifest['loops'] = [loop['name'] for loop in want]
+    gated = install_gates(hermes, vid, want)
     for loop in want:
         name, schedule, prompt = (loop[key] for key in ('name', 'schedule', 'prompt'))
         tz = manifest.get('timezone')
-        spec = (schedule, prompt, ['venture-lead'], tz, False)
         jobs = [job for job in hermes.cron_jobs(vid) if job.get('name') == name]
         if len(jobs) > 1:
             raise Refusal(f'Ambiguous venture cron job: {name}')
         job = jobs[0] if jobs else None
         flags = ['--skill', 'venture-lead', '--catch-up', 'off']
+        script = loop['script'] if gated else None
+        current_script = job.get('script') if job else None
+        if not gated and current_script not in (loop['script'], 'nix-os/' + Path(loop['script']).name):
+            script = current_script  # Only clear factory-managed gates on installation failure.
+        spec = (schedule, prompt, ['venture-lead'], tz, False, script)
         changed = job is None or cron_spec(job) != spec
         if job is None:
             hermes.run('cron', 'create', schedule, prompt, '--name', name, *flags,
                        '--paused', '--paused-reason', 'venture provisioning',
-                       *(['--timezone', tz] if tz else []), profile=vid)
+                       *(['--timezone', tz] if tz else []), *(['--script', script] if script else []), profile=vid)
         elif changed:
-            hermes.run('cron', 'edit', job['id'], '--schedule', schedule, '--prompt', prompt,
-                       *flags, '--timezone', tz or '', profile=vid)
+            edits = []
+            if cron_spec(job)[:-1] != spec[:-1]:
+                edits.extend(['--schedule', schedule, '--prompt', prompt, *flags, '--timezone', tz or ''])
+            if current_script != script:
+                edits.extend(['--script', script or ''])
+            hermes.run('cron', 'edit', job['id'], *edits, profile=vid)
         if hermes.dry_run:
             continue
         actual = next((j for j in hermes.cron_jobs(vid) if j.get('name') == name), None)
@@ -470,7 +506,7 @@ def ensure_loops(hermes, registry, manifest, activate):
 
 def cron_spec(job):
     return ((job.get('schedule') or {}).get('expr'), job.get('prompt'), job.get('skills'),
-            job.get('timezone'), job.get('catch_up'))
+            job.get('timezone'), job.get('catch_up'), job.get('script'))
 
 
 def board_paths(hermes, manifest):

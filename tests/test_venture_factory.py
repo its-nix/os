@@ -85,23 +85,38 @@ if a[:2] == ['kanban', '--board']:
 if a[:1] == ['cron']:
     store = pdir / 'cron' / 'jobs.json'; store.parent.mkdir(parents=True, exist_ok=True)
     data = load(store, {'jobs': []})
+    if '--script' in a and a[a.index('--script') + 1] and not (pdir / 'scripts' / a[a.index('--script') + 1]).is_file():  # real cron refuses these
+        print('Script file not found', file=sys.stderr); sys.exit(1)
     if a[1] == 'create':
         paused = '--paused' in a
-        data['jobs'].append({'id': uuid.uuid4().hex[:12], 'name': a[a.index('--name') + 1], 'enabled': True,
+        data['jobs'].append({'id': uuid.uuid4().hex[:12], 'name': a[a.index('--name') + 1], 'enabled': not paused,
                              'state': 'paused' if paused else 'scheduled', 'paused_at': 'x' if paused else None,
                              'skills': [a[i + 1] for i, v in enumerate(a) if v == '--skill'],
-                             'schedule': {'expr': a[2]}, 'prompt': a[3], 'catch_up': False,
+                             'schedule': {'expr': a[2]}, 'prompt': a[3],
+                             'catch_up': a[a.index('--catch-up') + 1] == 'on' if '--catch-up' in a else None,
+                             'script': a[a.index('--script') + 1] if '--script' in a else None,
                              'timezone': a[a.index('--timezone')+1] if '--timezone' in a else None})
     elif a[1] == 'edit':
         j = next(j for j in data['jobs'] if j['id'] == a[2])
-        j.update(schedule={'expr': a[a.index('--schedule')+1]}, prompt=a[a.index('--prompt')+1],
-                 skills=[a[a.index('--skill')+1]], catch_up=False, timezone=a[a.index('--timezone')+1] or None)
+        if '--schedule' in a:
+            j['schedule'] = {'expr': a[a.index('--schedule') + 1]}
+        if '--skill' in a:
+            j['skills'] = [a[i + 1] for i, v in enumerate(a) if v == '--skill']
+        if '--catch-up' in a:
+            j['catch_up'] = a[a.index('--catch-up') + 1] == 'on'
+        for field in ('prompt', 'timezone', 'script'):
+            if '--' + field in a:
+                j[field] = a[a.index('--' + field) + 1] or None
     elif a[1] in ('pause', 'resume'):
         for j in data['jobs']:
             if j['id'] == a[2]:
                 j['enabled'] = a[1] == 'resume'
                 j['state'] = 'paused' if a[1] == 'pause' else 'scheduled'
                 j['paused_at'] = 'x' if a[1] == 'pause' else None
+    elif a[1] == 'cancel':
+        assert any(j['id'] == a[2] for j in data['jobs']) and '--reason' in a
+    else:
+        sys.exit(2)
     store.write_text(json.dumps(data)); sys.exit(0)
 print('unexpected', a, file=sys.stderr); sys.exit(2)
 '''
@@ -161,6 +176,131 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual({'acme-outcome', 'acme-distill'}, {j['name'] for j in self.jobs()})
         self.assertTrue(all(j['state'] == 'scheduled' and j['skills'] == ['venture-lead'] for j in self.jobs()))
         self.assertTrue(m['first_task'].startswith('t_'))
+
+    def test_loops_carry_an_idle_gate_and_the_distillation_rule_and_existing_jobs_get_the_gate(self):
+        self.assertEqual(0, self.create())
+        self.assertEqual({'acme-outcome': 'nix-gates/gate-outcome.py', 'acme-distill': 'nix-gates/gate-distill.py'},
+                         {j['name']: j['script'] for j in self.jobs()})
+        self.assertFalse(any(c[:2] == ['-p', 'acme'] and c[2:4] == ['cron', 'edit'] for c in self.calls()))
+        collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
+        for name in ('gate-outcome.py', 'gate-distill.py'):  # installed before the jobs that name them
+            gate = self.home / 'profiles/acme/scripts/nix-gates' / name
+            self.assertEqual((collector, 0o755), (gate.read_text(), gate.stat().st_mode & 0o777))
+        distill = next(c for c in self.calls() if 'acme-distill' in c)
+        prompt = distill[distill.index('create') + 2]
+        for needle in ('Deterministic-first', 'script, CI check, lint or API constraint', 'Never auto-apply',
+                       'never edit the tests or metric'):
+            self.assertIn(needle, prompt)
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        for job in data['jobs']:  # earlier releases used the shared directory or had no gate
+            job['script'] = 'nix-os/gate-outcome.py' if job['name'].endswith('outcome') else None
+        store.write_text(json.dumps(data))
+        self.assertEqual(0, self.create())  # rerun reconciles exactly the script field
+        edits = [c for c in self.calls() if c[2:4] == ['cron', 'edit']]
+        self.assertEqual(2, len(edits))
+        self.assertTrue(all(c[5] == '--script' and len(c) == 7 for c in edits))
+        self.assertEqual(['nix-gates/gate-outcome.py', 'nix-gates/gate-distill.py'], sorted(j['script'] for j in self.jobs())[::-1])
+        self.assertEqual(0, self.create())
+        self.assertEqual(2, len([c for c in self.calls() if c[2:4] == ['cron', 'edit']]))  # no further edits
+
+    def test_loops_are_created_ungated_when_the_collector_or_a_safe_target_is_missing(self):
+        self.v.GATE_SOURCE = self.home / 'missing-collector.py'
+        self.assertEqual(0, self.create('beta'))
+        self.assertEqual([None, None], [j['script'] for j in self.jobs('beta')])
+        self.assertFalse(any('--script' in c for c in self.calls()))
+        self.assertFalse((self.home / 'profiles/beta/scripts').exists())
+
+    def test_a_failed_gate_installation_never_blocks_pause_retire_or_creation(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('stage', '--id', 'acme', '--to', 'operating'))
+        real_write = self.v.atomic_write
+        def denied(path, text, mode=0o600):
+            if 'nix-gates' in path.parts:
+                raise PermissionError('read-only profile scripts')
+            return real_write(path, text, mode)
+        with mock.patch.object(self.v, 'atomic_write', denied):
+            self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+            self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))  # lifecycle applied regardless
+            for job in self.jobs():
+                self.assertIsNotNone(job['script'])  # already-gated jobs keep their gate
+            self.assertEqual(0, self.call('retire', '--id', 'acme', '--reason', 'done'))
+            self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
+            self.assertEqual('retired', self.manifest()['lifecycle'])
+            self.assertEqual(0, self.create('beta'))  # a new venture is created ungated, not refused
+        self.assertEqual([None, None], [j['script'] for j in self.jobs('beta')])
+        self.assertTrue(all(j['state'] == 'scheduled' for j in self.jobs('beta')))
+
+    def test_pause_and_retire_do_not_touch_gates_or_wait_on_a_failing_script_edit(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        for job in data['jobs']:
+            job['script'] = None  # an old job that would need `cron edit --script` on activation
+        store.write_text(json.dumps(data))
+        before = len(self.calls())
+        real_run = self.v.Hermes.run
+        def no_edit(h, *argv, **kw):
+            if argv[:2] == ('cron', 'edit'):
+                raise self.v.Refusal('injected')
+            return real_run(h, *argv, **kw)
+        with mock.patch.object(self.v.Hermes, 'run', no_edit):
+            self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
+        self.assertFalse(any(c[2:4] == ['cron', 'edit'] for c in self.calls()[before:]))
+
+    def test_pause_with_a_missing_job_never_installs_gates_or_creates_jobs(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('stage', '--id', 'acme', '--to', 'operating'))
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        data['jobs'] = [j for j in data['jobs'] if j['name'] != 'acme-distill']  # one job went missing
+        store.write_text(json.dumps(data))
+        gate = self.home / 'profiles/acme/scripts/nix-gates/gate-outcome.py'
+        gate.unlink()  # and its gate file: a pause must not recreate it either
+        before = len(self.calls())
+        real_write = self.v.atomic_write
+        def only_state(path, text, mode=0o600):  # the manifest is saved; nothing may reach the gate directory
+            self.assertNotIn('nix-gates', path.parts)
+            return real_write(path, text, mode)
+        with mock.patch.object(self.v, 'install_gates', side_effect=AssertionError('gates installed')), \
+                mock.patch.object(self.v, 'atomic_write', only_state):
+            self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+            self.assertEqual(0, self.call('retire', '--id', 'acme', '--reason', 'done'))
+        self.assertEqual(['acme-outcome'], [j['name'] for j in self.jobs()])
+        self.assertEqual('paused', self.jobs()[0]['state'])
+        self.assertFalse(gate.exists())
+        shutdown = [c for c in self.calls()[before:] if c[2:3] == ['cron']]
+        self.assertEqual(['pause', 'cancel', 'cancel'], [c[3] for c in shutdown])
+        self.assertEqual({self.jobs()[0]['id']}, {c[4] for c in shutdown})
+
+    def test_activation_after_a_failed_gate_installation_clears_the_stale_gate(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+        self.assertTrue(all(j['script'] for j in self.jobs()))  # the gated jobs sit paused with their gate
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        data['jobs'][0]['script'] = data['jobs'][0]['script'].replace('nix-gates/', 'nix-os/')
+        store.write_text(json.dumps(data))
+        real_write = self.v.atomic_write
+        def denied(path, text, mode=0o600):
+            if 'nix-gates' in path.parts:
+                raise PermissionError('read-only profile scripts')
+            return real_write(path, text, mode)
+        (self.home / 'profiles/acme/scripts/nix-gates/gate-outcome.py').write_text('stale')  # stale gate content
+        with mock.patch.object(self.v, 'atomic_write', denied):
+            self.assertEqual(0, self.call('resume', '--id', 'acme'))
+        self.assertTrue(all(j['state'] == 'scheduled' for j in self.jobs()))
+        self.assertEqual([None, None], [j['script'] for j in self.jobs()])  # no stale gate suppresses a run
+        edits = [c for c in self.calls() if c[2:4] == ['cron', 'edit']]
+        self.assertEqual(2, len(edits))
+        self.assertTrue(all(c[5:] == ['--script', ''] for c in edits))
+        self.assertEqual(0, self.call('resume', '--id', 'acme'))  # installation works again: gated once more
+        self.assertEqual(['nix-gates/gate-distill.py', 'nix-gates/gate-outcome.py'], sorted(j['script'] for j in self.jobs()))
 
     def test_create_is_idempotent(self):
         self.assertEqual(0, self.create())
