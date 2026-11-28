@@ -106,7 +106,7 @@ class DigestTests(unittest.TestCase):
     def test_oldest_revenue_decision_first_with_receipt_timings(self):
         for action, hours, revenue, extra in (
             ('routine', 48, False, {}), ('recent-sale', 2, True, {}),
-            ('avery-chen-proposal', 30, True, {'todoist_task': '12345'}), ('sent', 6, True, {
+            ('avery-chen-proposal', 30, True, {'todoist_task': 'avery-chen'}), ('sent', 6, True, {
                 'status': 'closed', 'outcome': 'executed', 'recorded_at': '2026-11-24T06:00:00Z',
                 'lead_received_at': '2026-11-24T01:00:00Z', 'draft_ready_at': '2026-11-24T01:30:00Z',
                 'founder_sent_at': '2026-11-24T03:00:00Z'}),
@@ -117,7 +117,7 @@ class DigestTests(unittest.TestCase):
         text = self.run_digest().stdout
         pending = [line for line in text.splitlines() if line.startswith('- demo ·')]
         self.assertEqual(pending, [
-            '- demo · 30 h · revenue blocker · founder to decide · Todoist task 12345',
+            '- demo · 30 h · revenue blocker · founder to decide',
             '- demo · 2 h · revenue blocker · founder to decide',
             '- demo · 48 h · founder to decide',
         ])
@@ -127,6 +127,28 @@ class DigestTests(unittest.TestCase):
         self.assertIn('| Lead received → draft ready (min) | 30 |', text)
         self.assertIn('| Draft ready → founder sent (min) | 90 |', text)
         self.assertNotIn('private fixture preview', text)
+
+    def test_only_matching_queue_record_supplies_task_reference(self):
+        spec = importlib.util.spec_from_file_location('digest', SCRIPTS / 'digest.py')
+        digest = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'health': health}):
+            spec.loader.exec_module(digest)
+        key = 'a' * 32
+        row = {'action_id': 'sale', 'status_key': key, 'todoist_task': 'legacy-name'}
+        record = {'status': 'open', 'action_id': 'sale', 'venture': 'demo'}
+        with patch.object(digest, 'QUEUE', self.home):
+            for fields, expected in (({}, None), ({'todoist_task': '12345'}, '12345'),
+                                     ({'venture': 'other', 'todoist_task': '12345'}, None)):
+                self.write(f'{key}.json', {**record, **fields})
+                self.assertEqual(digest.receipt_status(row, 'demo')[1], expected)
+
+    def test_missing_and_empty_receipt_directories_are_distinct(self):
+        missing = self.run_digest(NOW, '--preview')
+        (self.home / 'ventures/demo/actions').mkdir()
+        empty = self.run_digest(NOW, '--preview')
+        for metric in ('Pending decisions', 'Requested approvals', 'Executed approvals', 'Declined approvals'):
+            self.assertIn(f'| {metric} | unavailable |', missing.stdout)
+            self.assertIn(f'| {metric} | 0 |', empty.stdout)
 
     def test_existing_cron_migrates_without_recreating_or_rescheduling(self):
         self.write('cron/jobs.json', {'jobs': [{'id': 'existing', 'name': 'nix-founder-digest', 'no_agent': False},

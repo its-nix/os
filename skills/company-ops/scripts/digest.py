@@ -100,15 +100,20 @@ def receipt_status(row, venture):
         queue = read_state(QUEUE / f'{key}.json') or {}
         rejected = queue.get('status') == 'closed' and queue.get('reason') == 'invalid-request'
         if rejected or (queue.get('venture'), queue.get('action_id')) == (venture, row['action_id']):
-            return queue.get('status'), queue.get('todoist_task') or row.get('todoist_task')
-    return row.get('queue_status'), row.get('todoist_task')
+            return queue.get('status'), queue.get('todoist_task')
+    return row.get('queue_status'), None
 
 
 def approvals(directory, since, now):
     counts = dict.fromkeys(('pending', 'requested', 'executed', 'declined'), 0)
     pending, draft_times, send_times = [], [], []
     complete = True
-    for path in sorted((directory / 'actions').glob('*.json')):
+    try:
+        paths = sorted(path for path in (directory / 'actions').iterdir() if path.suffix == '.json')
+    except OSError:
+        complete = False
+        paths = []
+    for path in paths:
         row = read_state(path) or {}
         action = row.get('action_id')
         if not slug(action) or row.get('status') not in APPROVAL_STATES:
