@@ -2,12 +2,15 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,10 +35,10 @@ class DigestTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data))
 
-    def run_digest(self, now=NOW, *args, **env):
+    def run_digest(self, now=NOW, *args, script=SCRIPTS / 'digest.py', **env):
         defaults = dict(os.environ, HERMES_HOME=str(self.home), HERMES_BIN='/missing-hermes',
                         TWENTY_API_KEY='unused-fixture-key')
-        return subprocess.run([sys.executable, str(SCRIPTS / 'digest.py'), '--at', now.isoformat(), *args],
+        return subprocess.run([sys.executable, str(script), '--at', now.isoformat(), *args],
                               env={**defaults, **env}, capture_output=True, text=True)
 
     def test_scorecard_tracks_previous_value_and_distinguishes_zero_from_unknown(self):
@@ -53,6 +56,53 @@ class DigestTests(unittest.TestCase):
         self.assertIn('| Revenue | 12 | 0 | +12 |', second.stdout)
         self.assertEqual(second.stdout, self.run_digest(NOW + timedelta(days=1), '--preview').stdout)
 
+    def test_installed_digest_uses_venture_credentials_and_renders_crm(self):
+        self.manifest.update(lead_profile='demo', integrations={'crm': {'enabled': True}})
+        self.write('ventures/demo/manifest.json', self.manifest)
+        installed = self.home / 'scripts/nix-os'
+        installed.mkdir(parents=True)
+        for name in ('digest.py', 'health.py'):
+            shutil.copyfile(SCRIPTS / name, installed / name)
+        shutil.copyfile(ROOT / 'skills/crm-lead-ops/scripts/crm.py', installed / 'crm.py')
+        profile = self.home / 'profiles/demo'
+        profile.mkdir(parents=True)
+        settings = profile / '.env'
+        settings.write_text('TWENTY_API_KEY=\n')
+        script = installed / 'digest.py'
+        result = self.run_digest(NOW, '--preview', script=script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('CRM unavailable', result.stdout)
+
+        requests = []
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.headers.get('Authorization'))
+                obj = self.path.split('?', 1)[0].rsplit('/', 1)[-1]
+                rows = ([{'id': 'one', 'stage': 'SCREENING', 'createdAt': (NOW - timedelta(hours=1)).isoformat()}]
+                        if obj == 'opportunities' else [])
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({'data': {obj: rows}}).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(('127.0.0.1', 0), Endpoint) as server:
+            thread = Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                settings.write_text(f'TWENTY_URL=http://127.0.0.1:{server.server_port}\nTWENTY_API_KEY="profile-key"\n')
+                result = self.run_digest(NOW, '--preview', script=script)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(requests), {'Bearer profile-key'})
+        for expected in ('| New leads | 1 |', '| Qualified leads | 1 |', 'CRM stages · NEW 0, SCREENING 1'):
+            self.assertIn(expected, result.stdout)
+        self.assertNotIn('profile-key', result.stdout + result.stderr)
+
     def test_oldest_revenue_decision_first_with_receipt_timings(self):
         for action, hours, revenue, extra in (
             ('routine', 48, False, {}), ('recent-sale', 2, True, {}),
@@ -65,8 +115,13 @@ class DigestTests(unittest.TestCase):
                 'action_id': action, 'status': 'awaiting-founder', 'requested_at': (NOW - timedelta(hours=hours)).isoformat(),
                 'revenue_blocking': revenue, 'preview': 'private fixture preview', **extra})
         text = self.run_digest().stdout
-        self.assertLess(text.index('old-sale'), text.index('recent-sale'))
-        self.assertLess(text.index('recent-sale'), text.index('routine'))
+        pending = [line for line in text.splitlines() if line.startswith('- demo ·')]
+        self.assertEqual([line.split(' · ')[1] for line in pending], ['30 h', '2 h', '48 h'])
+        self.assertEqual(len({line.rsplit(' · ref ', 1)[-1] for line in pending}), 3)
+        for line in pending:
+            self.assertRegex(line, r' · ref [0-9a-f]{12}$')
+        for private_id in ('old-sale', 'recent-sale', 'routine'):
+            self.assertNotIn(private_id, text)
         self.assertIn('30 h', text)
         self.assertIn('| Executed approvals | 1 |', text)
         self.assertIn('| Lead received → draft ready (min) | 30 |', text)

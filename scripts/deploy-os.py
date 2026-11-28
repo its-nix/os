@@ -1041,8 +1041,8 @@ def install_company_scripts(source, state):
     if target.is_symlink():
         raise ValueError('Hermes scripts/nix-os must not be a symlink')
     target.mkdir(mode=0o755, exist_ok=True)
-    for name in ('health.py', 'digest.py'):
-        _root_write(target, name, (source / 'skills/company-ops/scripts' / name).read_text(), 0o755)
+    for skill, name in (('company-ops', 'health.py'), ('company-ops', 'digest.py'), ('crm-lead-ops', 'crm.py')):
+        _root_write(target, name, (source / 'skills' / skill / 'scripts' / name).read_text(), 0o755)
 
 
 def apply(revision, source, state, current, run=run, t3_credential=renew_t3_credential,

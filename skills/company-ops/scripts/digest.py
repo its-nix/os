@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -67,10 +68,12 @@ def board_counts(board, now):
             'done': sum(row['status'] == 'done' for row in tasks)}
 
 
-def crm_summary(home, venture, since, now):
-    script = Path(__file__).resolve().parents[2] / 'crm-lead-ops/scripts/crm.py'
-    if not script.is_file():
-        script = home / 'skills/nix-os/crm-lead-ops/scripts/crm.py'
+def crm_summary(venture, since, now):
+    directory = Path(__file__).resolve().parent
+    if directory.parts[-2:] == ('company-ops', 'scripts'):
+        script = directory.parents[1] / 'crm-lead-ops/scripts/crm.py'
+    else:
+        script = directory / 'crm.py'  # installed alongside the scheduled digest
     return object_(command_json([sys.executable, str(script), 'summary', '--venture', venture,
                                  '--since', since.isoformat(), '--until', now.isoformat()], timeout=60))
 
@@ -207,7 +210,7 @@ def build(home, now, previous):
         crm = {}
         integrations = object_(manifest.get('integrations'))
         if object_(integrations.get('crm')).get('enabled') is True:
-            crm = crm_summary(home, venture, since, now)
+            crm = crm_summary(venture, since, now)
             if values['qualified_leads'] is None:
                 values['qualified_leads'] = crm.get('qualified_leads')
         elif manifest:
@@ -245,7 +248,8 @@ def build(home, now, previous):
             flag = ' · revenue blocker' if revenue else ''
             todoist = f' · Todoist task {task}' if task else ''
             age_label = f'{round(age, 2):g} h' if age is not None else 'age unavailable'
-            lines.append(f'- {venture}/{action} · {age_label}{flag} · {step}{todoist}')
+            reference = hashlib.sha256(f'{venture}/{action}'.encode()).hexdigest()[:12]
+            lines.append(f'- {venture} · {age_label}{flag} · {step}{todoist} · ref {reference}')
     incidents, flags, revision = health_summary(home, now)
     lines.extend(['', '## Company health', *table({'incidents': 'Health incidents'},
                   {'incidents': incidents}, object_(previous.get('health')))])
