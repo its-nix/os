@@ -30,6 +30,10 @@ class GuardCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.record_path = self.home / 'ventures/acme/t3/t_card1.json'
+        # Most cases exercise recovery logic directly; the settle window has its own test below.
+        settle = mock.patch.object(guard, 'SETTLE_SECONDS', 0)
+        settle.start()
+        self.addCleanup(settle.stop)
 
     def run_guard(self, *argv, timeout=None):
         """In-process call; returns (exit code, stdout JSON or text, stderr JSON or text)."""
@@ -311,6 +315,29 @@ class LostReplyTests(GuardCase):
         code, _, _ = self.begin('--recover', '--attempt', '1', '--reason', 'x', '--confirm-no-thread')
         self.assertEqual(3, code)
         self.assertEqual(1, self.stored()['attempt'])
+
+
+class SettleWindowTests(GuardCase):
+    def test_threadless_recovery_waits_for_the_launch_window(self):
+        self.assertEqual(0, self.begin()[0])
+        with mock.patch.object(guard, 'SETTLE_SECONDS', 1800):
+            code, _, err = self.begin('--recover', '--attempt', '1', '--reason', 'search found none',
+                                      '--confirm-no-thread')
+        self.assertEqual(3, code)
+        self.assertIn('may still be accepted', err['error'])
+        record = json.loads(self.record_path.read_text())
+        self.assertEqual((1, 'intent', []), (record['attempt'], record['status'], record['history']))
+
+    def test_threadless_recovery_proceeds_after_the_window(self):
+        self.assertEqual(0, self.begin()[0])
+        record = json.loads(self.record_path.read_text())
+        record['attemptStartedAt'] = '2000-01-01T00:00:00Z'
+        self.record_path.write_text(json.dumps(record))
+        with mock.patch.object(guard, 'SETTLE_SECONDS', 1800):
+            code, out, _ = self.begin('--recover', '--attempt', '1', '--reason', 'search found none',
+                                      '--confirm-no-thread')
+        self.assertEqual(0, code)
+        self.assertEqual(2, out['attempt'])
 
 
 class RecoveryArchiveTests(GuardCase):

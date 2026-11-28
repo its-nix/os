@@ -62,6 +62,17 @@ def now():
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
+# An empty title search cannot prove that a timed-out launch is not still being accepted by T3,
+# and a clientRequestId replay only works inside the original MCP session. So a threadless attempt
+# may be abandoned only after it is older than T3's launch window; until then it stays pending.
+SETTLE_SECONDS = int(os.environ.get('NIX_T3_LAUNCH_SETTLE_SECONDS', '1800'))
+
+
+def age_seconds(stamp):
+    return (datetime.now(timezone.utc) - datetime.strptime(stamp, '%Y-%m-%dT%H:%M:%SZ')
+            .replace(tzinfo=timezone.utc)).total_seconds()
+
+
 def registry_root():
     """The shared Hermes root. A profile home (<root>/profiles/<id>) maps to <root>, so one card has one record."""
     home = Path(os.path.realpath(os.environ.get('HERMES_HOME', '/opt/data')))
@@ -166,7 +177,8 @@ def cmd_begin(args, record, path):
         branch = args.branch or f'{args.venture}/{args.card}'
         record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
                   'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
-                  'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(), 'history': []}
+                  'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
+                  'attemptStartedAt': now(), 'history': []}
         store(path, record)
         return launch_order(record)
     if not args.recover:
@@ -183,6 +195,12 @@ def cmd_begin(args, record, path):
         raise Refusal(REFUSED, f'--confirm-no-thread is stale: thread {record.get("threadId")} is now recorded '
                       f'for attempt {record["attempt"]}; read it and recover without the flag',
                       status=record['status'], **guidance(record))
+    if record['status'] == 'intent' and args.confirm_no_thread:
+        started = record.get('attemptStartedAt') or record.get('createdAt')
+        if started and age_seconds(started) < SETTLE_SECONDS:
+            raise Refusal(REFUSED, f'attempt {record["attempt"]} started at {started} and may still be accepted by '
+                          f'T3; wait until it is {SETTLE_SECONDS // 60} minutes old, search again, then confirm',
+                          status='intent', **guidance(record))
     if record['status'] == 'intent' and not args.confirm_no_thread:
         raise Refusal(REFUSED, f'attempt {record["attempt"]} has no recorded thread and its launch outcome is '
                       'unconfirmed; replay the launch with its clientRequestId, or search by title and pass '
@@ -193,7 +211,7 @@ def cmd_begin(args, record, path):
     record['attempt'] += 1
     record.update(status='intent', threadId=None, prUrl=None, project=args.project or record['project'],
                   branch=args.branch or f'{args.venture}/{args.card}-r{record["attempt"]}',
-                  clientRequestId=request_id(args.venture, args.card, record['attempt']))
+                  clientRequestId=request_id(args.venture, args.card, record['attempt']), attemptStartedAt=now())
     for key in ('launchedAt', 'completedAt', 'receipt', 'link', 'provider'):
         record.pop(key, None)
     store(path, record)
