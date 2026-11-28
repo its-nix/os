@@ -463,7 +463,7 @@ def ensure_knowledge_vault(hermes, registry, manifest):
     summary = {'status': 'pending', 'path': f'Nix/Ventures/{vid}', 'receipt': VAULT_RECEIPT}
     script = Path(os.environ.get('VAULT_SCRIPT', str(VAULT_SCRIPT)))
     cmd = [sys.executable, str(script), 'ensure-venture', vid,
-           '--name', manifest['name'], '--mission', manifest['mission'], '--receipt', str(receipt_path),
+           f'--name={manifest["name"]}', f'--mission={manifest["mission"]}', '--receipt', str(receipt_path),
            '--prd', str(directory / 'PRD.md'), '--gtm', str(directory / 'GTM.md')]
     reason = 'vault helper script not installed'
     if script.is_file():

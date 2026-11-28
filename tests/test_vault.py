@@ -447,6 +447,21 @@ class VaultTests(unittest.TestCase):
         self.assertEqual('existing', json.loads(res2.stdout)['index_action'])
         self.assertEqual('# Hand-edited Beta Index\n', self.drive.find_by_path('Nix/Ventures/beta/README.md')['content'])
 
+    def test_recursive_index_attributes_notes_by_drive_ancestry(self):
+        for fid, name, parent in [('v', 'Ventures', 'drv_nix_owned'), ('a', 'acme', 'v'),
+                                  ('deep', 'Research/Q1', 'a'), ('b', 'beta', 'v'),
+                                  ('company', 'Ventures/other', 'drv_nix_owned')]:
+            self.drive.add_item(fid, name, 'application/vnd.google-apps.folder', parent)
+        for folder in ('deep', 'b', 'company'):
+            self.drive.add_item('doc-' + folder, 'Report', 'application/vnd.google-apps.document',
+                                folder, web_view_link=f'https://docs.google.com/document/d/{folder}/edit')
+        result = self.run_vault('index-native', 'Nix')
+        self.assertEqual(0, result.returncode, result.stderr)
+        notes = {item['parents'][0]: item['content'] for item in self.drive.load_state()['files'].values()
+                 if item['name'] == 'Report.index.md'}
+        for folder, venture in [('deep', 'acme'), ('b', 'beta'), ('company', 'company')]:
+            self.assertIn(f'venture: "{venture}"', notes[folder])
+
     def test_index_native_generates_missing_index_notes_idempotently(self):
         self.assertEqual(0, self.run_vault('ensure-venture', 'acme').returncode)
         acme_id = self.drive.find_by_path('Nix/Ventures/acme')['id']

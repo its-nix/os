@@ -437,6 +437,16 @@ class VentureFactoryTests(unittest.TestCase):
         drive_dir.mkdir(exist_ok=True)
         return mod.FakeDriveHarness(drive_dir)
 
+    def test_vault_provisioning_accepts_dash_prefixed_name_and_mission(self):
+        drive = self._fake_drive()
+        with patch_env({'PATH': f"{drive.bin_dir}:{os.environ['PATH']}", 'GWS_BIN': None,
+                        'FAKE_GWS_STATE': str(drive.state_path), 'FAKE_GWS_LOG': str(drive.log_path)}):
+            self.assertEqual(0, self.create('acme', '--name=-Pilot', '--mission=-Explore'))
+        self.assertEqual('provisioned', self.manifest()['provisioning']['knowledge_vault']['status'])
+        note = drive.find_by_path('Nix/Ventures/acme/README.md')['content']
+        self.assertIn('-Pilot', note)
+        self.assertIn('-Explore', note)
+
     def test_create_provisions_drive_folder_records_redacted_receipt_and_reuses_on_retry(self):
         drive = self._fake_drive()
         with patch_env({

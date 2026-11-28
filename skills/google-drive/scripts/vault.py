@@ -350,20 +350,20 @@ def resolve_folder_path(client, nix_id, parts):
     return cur_id, '/'.join(walked)
 
 
-def walk_drive_tree(client, start_id, start_label, fields, recursive=True):
-    queue, visited = [(start_id, start_label)], set()
+def walk_drive_tree(client, start_id, parts, fields, recursive=True):
+    queue, visited = [(start_id, tuple(parts))], set()
     while queue:
-        cur_id, cur_label = queue.pop(0)
+        cur_id, cur_parts = queue.pop(0)
         if cur_id in visited:
             continue
         visited.add(cur_id)
         children = sorted(list_children(client, cur_id, fields=fields),
                           key=lambda c: (c.get('name') or '', c.get('mimeType') or ''))
-        yield cur_id, cur_label, children
+        yield cur_id, cur_parts, children
         if recursive:
             for child in children:
                 if child.get('mimeType') == FOLDER_MIME and (child.get('name') or '') not in SKIP_FOLDERS:
-                    queue.append((child['id'], f"{cur_label}/{child['name']}"))
+                    queue.append((child['id'], (*cur_parts, child['name'])))
 
 
 def parse_frontmatter(text):
@@ -568,10 +568,11 @@ def ensure_venture_path(client, vid, name, mission, receipt_path, dry_run, docum
 def cmd_index_native(client, folder, recursive=True, dry_run=False):
     parts = normalize_subpath(folder)
     start_id, start_label = resolve_folder_path(client, resolve_nix_root(client), parts)
-    venture = parts[1] if len(parts) >= 2 and parts[0].lower() == 'ventures' else 'company'
     indexed = []
     fields = 'nextPageToken,files(id,name,mimeType,parents,webViewLink)'
-    for cur_id, cur_label, children in walk_drive_tree(client, start_id, start_label, fields, recursive=recursive):
+    for cur_id, cur_parts, children in walk_drive_tree(client, start_id, parts, fields, recursive=recursive):
+        venture = cur_parts[1] if len(cur_parts) >= 2 and cur_parts[0].lower() == 'ventures' else 'company'
+        cur_label = '/'.join(('Nix', *cur_parts))
         existing = {c.get('name') for c in children}
         by_source = {}
         native = [child for child in children if child.get('mimeType') in NATIVE_MIME_TYPES]
@@ -657,7 +658,8 @@ def cmd_lint(client, folder=None):
     start_id, start_label = resolve_folder_path(client, resolve_nix_root(client), parts)
     checked, failed, issues = 0, 0, []
     fields = 'nextPageToken,files(id,name,mimeType,parents)'
-    for _, cur_label, children in walk_drive_tree(client, start_id, start_label, fields, recursive=True):
+    for _, cur_parts, children in walk_drive_tree(client, start_id, parts, fields, recursive=True):
+        cur_label = '/'.join(('Nix', *cur_parts))
         for child in children:
             name, mime = child.get('name') or '', child.get('mimeType')
             if mime != FOLDER_MIME and (name.lower().endswith('.md') or mime == MARKDOWN_MIME):
