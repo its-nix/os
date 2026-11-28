@@ -1,10 +1,14 @@
+from contextlib import redirect_stderr
+import fcntl
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import stat
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -57,7 +61,7 @@ if a[:3] == ['kanban', 'boards', 'create']:
         db.executescript("""
             CREATE TABLE tasks(id TEXT PRIMARY KEY, title TEXT, body TEXT, assignee TEXT, status TEXT,
                                priority INTEGER DEFAULT 0, max_runtime_seconds INTEGER, max_retries INTEGER,
-                               key TEXT UNIQUE);
+                               claim_lock TEXT, key TEXT UNIQUE);
             CREATE TABLE task_events(task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER);
             CREATE TABLE task_links(parent_id TEXT, child_id TEXT);
         """)
@@ -69,7 +73,7 @@ if a[:2] == ['kanban', '--board']:
         if a[3] == 'list':
             print(json.dumps([dict(t) for t in db.execute('SELECT * FROM tasks WHERE status=?', (a[5],))]))
         elif a[3] == 'reclaim':
-            db.execute("UPDATE tasks SET status='ready' WHERE id=? AND status='running'", (a[4],))
+            db.execute("UPDATE tasks SET status='ready', claim_lock=NULL WHERE id=? AND (status='running' OR claim_lock IS NOT NULL)", (a[4],))
         elif a[3] == 'create':
             key = a[a.index('--idempotency-key') + 1]
             db.execute("INSERT OR IGNORE INTO tasks(id,title,body,status,key) VALUES (?,?,?,'ready',?)",
@@ -426,6 +430,79 @@ class VentureFactoryTests(unittest.TestCase):
         with sqlite3.connect(self.board_db()) as db:
             self.assertIsNone(db.execute("SELECT assignee FROM tasks WHERE id='extra'").fetchone()[0])
 
+    def test_legacy_release_migrates_mission_and_respects_carried_blocked_reservation(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']
+        with sqlite3.connect(self.board_db()) as db:
+            db.execute("UPDATE tasks SET assignee='acme', body='Original mission'")
+            db.execute("INSERT INTO tasks(id,status,assignee) VALUES ('child','todo','acme'),"
+                       "('held','blocked','acme'),('later','review','acme'),('old','done','original')")
+            db.execute("UPDATE tasks SET max_runtime_seconds=300, max_retries=2 WHERE id='held'")
+            reservation = json.dumps({'window': '2000-01-01', 'minutes': 10, 'assignee': 'acme'})
+            db.execute("INSERT INTO task_events VALUES ('held','venture_released',?,0)", (reservation,))
+            db.execute("INSERT INTO task_links VALUES (?, 'child')", (first,))
+        for _ in range(2):
+            self.assertEqual(0, self.call('release', '--id', 'acme', first, 'child', 'later'))
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual([(first, 'acme', 300, 2), ('child', 'acme', 300, 2),
+                              ('held', 'acme', 300, 2), ('later', None, None, None),
+                              ('old', 'original', None, None)], db.execute(
+                'SELECT id, assignee, max_runtime_seconds, max_retries FROM tasks ORDER BY rowid').fetchall())
+            self.assertEqual([(first, 'child')], db.execute('SELECT * FROM task_links').fetchall())
+            self.assertEqual(3, db.execute('SELECT count(*) FROM task_events').fetchone()[0])
+            self.assertEqual((reservation,), db.execute("SELECT payload FROM task_events WHERE task_id='held'").fetchone())
+
+    def test_active_upgrade_serializes_with_dispatch_and_reclaims_legacy_claim(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']
+        path = self.board_db()
+        lock_attempt = threading.Event()
+        real_lock = self.v.dispatch_lock
+
+        def observed_lock(directory):
+            lock_attempt.set()
+            return real_lock(directory)
+
+        result = []
+        with path.with_suffix('.db.dispatch.lock').open('ab') as lock, patch.object(
+                self.v, 'dispatch_lock', observed_lock):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            worker = threading.Thread(target=lambda: result.append(self.call('reconcile', '--id', 'acme')))
+            worker.start()
+            try:
+                self.assertTrue(lock_attempt.wait(5))
+                with sqlite3.connect(path) as db:
+                    db.execute("UPDATE tasks SET status='running', assignee='acme', claim_lock='tick'")
+                    db.execute("INSERT INTO tasks(id,status,assignee) VALUES ('b','blocked','acme')")
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                worker.join(10)
+        self.assertEqual([0], result)
+        with sqlite3.connect(path) as db:
+            self.assertEqual([(first, 'ready', None, None), ('b', 'blocked', None, None)],
+                             db.execute('SELECT id,status,assignee,claim_lock FROM tasks ORDER BY rowid').fetchall())
+            self.assertEqual([], db.execute('SELECT * FROM task_events').fetchall())
+
+    def test_resume_migrates_held_legacy_board_before_cron_resume(self):
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        held = self.home / self.manifest()['held_board'] / 'kanban.db'
+        with sqlite3.connect(held) as db:
+            db.execute("UPDATE tasks SET assignee='acme'")
+            db.execute("INSERT INTO tasks(id,status,assignee) VALUES ('later','blocked','acme')")
+        real_run = self.v.Hermes.run
+
+        def check_resume(hermes, *args, **kwargs):
+            if args[:2] == ('cron', 'resume'):
+                with sqlite3.connect(self.board_db()) as db:
+                    self.assertFalse(db.execute('SELECT 1 FROM tasks WHERE assignee IS NOT NULL').fetchone())
+            return real_run(hermes, *args, **kwargs)
+
+        with patch.object(self.v.Hermes, 'run', check_resume):
+            self.assertEqual(0, self.call('resume', '--id', 'acme'))
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual(2, db.execute('SELECT count(*) FROM tasks WHERE assignee IS NULL').fetchone()[0])
+
     def test_work_minutes_can_limit_releases_before_card_count(self):
         self.assertEqual(0, self.create())
         manifest = self.manifest()
@@ -473,7 +550,7 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertIn('Current constraint', existing[0]['prompt'])
         before = self.calls()
         self.assertEqual(0, self.call('reconcile', '--id', 'acme'))
-        self.assertEqual(before, self.calls())
+        self.assertEqual([['-p', 'default', 'config', 'get', 'kanban', '--json']], self.calls()[len(before):])
         self.assertEqual(receipts, self.manifest()['loop_reconciliation'])
 
     def test_locally_modified_soul_is_preserved(self):
@@ -532,6 +609,45 @@ class VentureFactoryTests(unittest.TestCase):
         self.assertEqual('retired', self.manifest()['lifecycle'])
         self.assertEqual(0, self.call('retire', '--id', 'acme'))  # retry reconciles
         self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
+
+    def test_retire_attempts_each_independent_action_and_retries_failed_claim(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']
+        with sqlite3.connect(self.board_db()) as db:
+            db.execute("UPDATE tasks SET status='running'")
+            db.execute("INSERT INTO tasks(id,status) VALUES ('other','running')")
+        profile = self.home / 'profiles/acme'
+        (profile / '.env').write_text('MCP_T3_API_KEY=fixture\n')
+        jobs = [job['id'] for job in self.jobs()]
+        real_run = self.v.Hermes.run
+        attempted = []
+
+        def fail_some(hermes, *args, **kwargs):
+            attempted.append(args[:3])
+            if args[:2] == ('reclaim', first) or args[:3] in {
+                    ('cron', 'pause', jobs[0]), ('cron', 'cancel', jobs[1])}:
+                raise self.v.Refusal('injected failure')
+            return real_run(hermes, *args, **kwargs)
+
+        stderr = io.StringIO()
+        with patch.object(self.v.Hermes, 'run', fail_some), patch.object(
+                self.v, 'reconcile_discord', side_effect=self.v.Refusal('route conflict')), patch.object(
+                self.v, 'park_gateway', side_effect=OSError('park failure')), redirect_stderr(stderr):
+            self.assertEqual(1, self.call('retire', '--id', 'acme'))
+        for failure in ('route conflict', first, 'park failure', 'pause ' + jobs[0], 'cancel ' + jobs[1]):
+            self.assertIn(failure, stderr.getvalue())
+        for job in jobs:
+            for action in ('pause', 'cancel'):
+                self.assertIn(('cron', action, job), attempted)
+        self.assertEqual('', (profile / '.env').read_text())
+        self.assertTrue(json.loads(self.board_db().with_name('board.json').read_text())['archived'])
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual(('ready',), db.execute("SELECT status FROM tasks WHERE id='other'").fetchone())
+        self.assertEqual('retired', self.manifest()['lifecycle'])
+        self.assertEqual(0, self.call('reconcile', '--id', 'acme'))
+        self.assertFalse(self.board_db().exists())
+        self.assertTrue((profile / 'gateway.parked').exists())
+        self.assertTrue(all(job['state'] == 'paused' for job in self.jobs()))
 
     def test_create_rerun_never_pauses_an_active_venture(self):
         self.create()

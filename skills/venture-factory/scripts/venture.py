@@ -19,7 +19,7 @@ never adopted, so historical/legacy profiles cannot be reactivated by a new vent
 """
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import fcntl
@@ -481,6 +481,36 @@ def board_paths(hermes, manifest):
     return root / slug, root / '_archived' / f'nix-hold-{slug}'
 
 
+class ShutdownErrors:
+    """Finish independent operations, then report every failed action to the caller."""
+
+    def __init__(self):
+        self.errors = []
+
+    def attempt(self, label, action, *args, **kwargs):
+        try:
+            action(*args, **kwargs)
+        except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
+            self.errors.append(f'{label}: {exc}')
+
+    def check(self):
+        if self.errors:
+            raise Refusal('; '.join(self.errors))
+
+
+@contextmanager
+def dispatch_lock(directory):
+    with (directory / 'kanban.db.dispatch.lock').open('ab') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def connect_board(directory):
+    db = sqlite3.connect((directory / 'kanban.db').as_uri() + '?mode=rw', uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def hold_board(hermes, registry, manifest):
     board, held = board_paths(hermes, manifest)
     if board.exists():
@@ -489,15 +519,16 @@ def hold_board(hermes, registry, manifest):
         metadata = json.loads((board / 'board.json').read_text())
         if metadata.get('archived') and metadata.get('nix_venture_hold') != manifest['id']:
             raise Refusal('Venture board is already archived outside the factory')
-        held.parent.mkdir(exist_ok=True)
         # Match Hermes' archive directory layout and serialize against its native dispatch tick.
-        with (board / 'kanban.db.dispatch.lock').open('ab') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            # Stop new dispatcher scans before reclaiming existing claims.
+        with dispatch_lock(board):
+            errors = ShutdownErrors()
             metadata['archived'] = True
             metadata['nix_venture_hold'] = manifest['id']
-            atomic_write(board / 'board.json', json.dumps(metadata) + '\n')
-            reclaim_running(hermes, manifest)
+            errors.attempt('archive metadata', atomic_write, board / 'board.json', json.dumps(metadata) + '\n')
+            with closing(connect_board(board)) as db:
+                errors.attempt('reclaims', reclaim_claims, db, hermes, manifest)
+            errors.check()  # keep the CLI-addressable board for retry until every claim is clear
+            held.parent.mkdir(exist_ok=True)
             board.rename(held)
     if not (held / 'kanban.db').is_file():
         raise Refusal('Venture board database is missing')
@@ -508,59 +539,94 @@ def hold_board(hermes, registry, manifest):
         registry.save(manifest)
 
 
-def reclaim_running(hermes, manifest):
-    def running():
-        return json.loads(hermes.run('list', '--status', 'running', '--json',
-                                     board=manifest['board'], mutate=False))
+UNRESERVED = """NOT EXISTS (SELECT 1 FROM task_events e
+                WHERE e.task_id=tasks.id AND e.kind='venture_released')"""
+CLAIMED = "(status='running' OR claim_lock IS NOT NULL) AND status NOT IN ('done','archived')"
 
-    for task in running():
+
+def reclaim_claims(db, hermes, manifest, *, legacy_only=False):
+    predicate = CLAIMED + (' AND ' + UNRESERVED if legacy_only else '')
+    errors = ShutdownErrors()
+    for row in db.execute('SELECT id FROM tasks WHERE ' + predicate).fetchall():
+        tid = row['id']
         try:
-            hermes.run('reclaim', task['id'], '--reason', 'venture lifecycle hold', board=manifest['board'])
-        except Refusal:
-            if task['id'] in {current['id'] for current in running()}:
-                raise
+            hermes.run('reclaim', tid, '--reason', 'venture admission control', board=manifest['board'])
+        except (Refusal, OSError) as exc:
+            # The worker can finish while the CLI is opening the board.
+            if db.execute('SELECT 1 FROM tasks WHERE id=? AND ' + predicate, (tid,)).fetchone():
+                errors.errors.append(f'reclaim {tid}: {exc}')
+    if db.execute('SELECT 1 FROM tasks WHERE ' + predicate).fetchone() and not errors.errors:
+        raise Refusal('Board still has claims to reclaim')
+    errors.check()
+
+
+def normalize_assignments(db, hermes, manifest):
+    # Commit the disarm before invoking reclaim on a separate CLI connection. A
+    # failed reclaim remains identifiable by its claim, even after losing its assignee.
+    with db:
+        db.execute("UPDATE tasks SET assignee=NULL WHERE assignee IS NOT NULL "
+                   "AND status NOT IN ('done','archived') AND " + UNRESERVED)
+    reclaim_claims(db, hermes, manifest, legacy_only=True)
 
 
 def restore_board(hermes, manifest):
     board, held = board_paths(hermes, manifest)
-    if held.exists():
-        if board.exists() or held.is_symlink():
-            raise Refusal('Venture board restore conflicts with existing board state')
-        metadata = json.loads((held / 'board.json').read_text())
-        if metadata.get('nix_venture_hold') != manifest['id']:
+    directory = held if held.exists() else board
+    if directory.is_symlink() or (directory == held and board.exists()):
+        raise Refusal('Venture board restore conflicts with existing board state')
+    with dispatch_lock(directory):
+        metadata = json.loads((directory / 'board.json').read_text())
+        owned_hold = metadata.get('nix_venture_hold') == manifest['id']
+        if (directory == held or metadata.get('archived')) and not owned_hold:
             raise Refusal('Venture board hold ownership is required')
-        held.rename(board)
-    path = board / 'board.json'
-    metadata = json.loads(path.read_text())
-    if metadata.get('nix_venture_hold') == manifest['id']:
-        metadata.pop('nix_venture_hold')
-        metadata['archived'] = False
-        atomic_write(path, json.dumps(metadata) + '\n')
+        if directory == held:
+            held.rename(board)  # keep archived and carry the locked inode to the live CLI path
+        with closing(connect_board(board)) as db:
+            normalize_assignments(db, hermes, manifest)
+        check_dispatch_config(hermes, manifest['budgets'])
+        if owned_hold:
+            metadata.pop('nix_venture_hold')
+            metadata['archived'] = False
+            atomic_write(board / 'board.json', json.dumps(metadata) + '\n')
     manifest.pop('held_board', None)
 
 
 def suspend_cron(hermes, registry, manifest):
     vid = manifest['id']
     jobs = hermes.cron_jobs(vid)
-    custom = set(manifest.get('suspended_cron', []))
-    managed = {loop['name'] for loop in loops(manifest)}
-    custom.update(job['id'] for job in jobs if job.get('name') not in managed and cron_enabled(job))
-    if custom:
-        manifest['suspended_cron'] = sorted(custom)
-        registry.save(manifest)
+    recorded = set(manifest.get('suspended_cron', []))
+    managed = {f'{vid}-outcome', f'{vid}-distill'}
+    errors = ShutdownErrors()
+    newly_enabled = {job['id'] for job in jobs if job.get('name') not in managed and cron_enabled(job)} - recorded
+    if newly_enabled:
+        manifest['suspended_cron'] = sorted(recorded | newly_enabled)
+        # A custom pause depends on its resume receipt. Cancellation is independent.
+        errors.attempt('record enabled custom jobs', registry.save, manifest)
+    receipt_failed = bool(errors.errors)
     for job in jobs:
-        if cron_enabled(job):
-            hermes.run('cron', 'pause', job['id'], profile=vid)
-        hermes.run('cron', 'cancel', job['id'], '--reason', 'venture lifecycle hold', profile=vid)
+        tid = job['id']
+        if cron_enabled(job) and not (receipt_failed and tid in newly_enabled):
+            errors.attempt(f'pause {tid}', hermes.run, 'cron', 'pause', tid, profile=vid)
+        errors.attempt(f'cancel {tid}', hermes.run, 'cron', 'cancel', tid, '--reason',
+                       'venture lifecycle hold', profile=vid)
+    errors.check()
 
 
 def retire_profile(hermes, manifest):
     profile = hermes.profile_dir(manifest['lead_profile'])
     parked = profile / 'gateway.parked'
+    errors = ShutdownErrors()
+    errors.attempt('park gateway', park_gateway, parked)
+    errors.attempt('strip credentials', strip_credentials, profile / '.env')
+    errors.check()
+
+
+def park_gateway(parked):
     if not parked.exists():
-        # Hermes' multiplexer and ingress routes honor the marker on rescan and restart.
         atomic_write(parked, '')
-    env = profile / '.env'
+
+
+def strip_credentials(env):
     if env.is_symlink():
         raise Refusal('Retired profile .env is a symlink')
     if env.exists():
@@ -573,22 +639,22 @@ def retire_profile(hermes, manifest):
 
 def reconcile_lifecycle(hermes, registry, manifest):
     state = manifest['lifecycle']
-    reconcile_budgets(manifest)
     if state in {'paused', 'retired'}:
-        try:
-            reconcile_discord(hermes, registry, manifest, active=False)
-        finally:
-            hold_board(hermes, registry, manifest)
-            if state == 'retired':
-                retire_profile(hermes, manifest)
-            suspend_cron(hermes, registry, manifest)
+        errors = ShutdownErrors()
+        errors.attempt('disable Discord', reconcile_discord, hermes, registry, manifest, active=False)
+        errors.attempt('hold board', hold_board, hermes, registry, manifest)
+        if state == 'retired':
+            errors.attempt('retire profile', retire_profile, hermes, manifest)
+        errors.attempt('suspend cron', suspend_cron, hermes, registry, manifest)
+        errors.check()
     elif state in ACTIVE:
+        reconcile_budgets(manifest)
+        restore_board(hermes, manifest)
         ensure_loops(hermes, registry, manifest, activate=True)
         for job in hermes.cron_jobs(manifest['id']):
             if job['id'] in manifest.get('suspended_cron', []) and not cron_enabled(job):
                 hermes.run('cron', 'resume', job['id'], profile=manifest['id'])
         manifest.pop('suspended_cron', None)
-        restore_board(hermes, manifest)
     else:
         raise Refusal('Venture provisioning is incomplete; retry create')
 
@@ -601,23 +667,29 @@ def release(hermes, registry, vid, ranked):
             raise Refusal('Venture is not admitting work')
         require_owned(hermes, manifest)
         budget = reconcile_budgets(manifest)
-        config = json.loads(hermes.run('config', 'get', 'kanban', '--json', profile='default', mutate=False))
-        if (config.get('max_in_progress_per_profile') != budget['max_concurrent_workers']
-                or config.get('max_in_progress') not in (1, 2) or config.get('default_assignee')):
-            raise Refusal('Set a shared Kanban cap of 1 or 2, one worker per profile and no default assignee, '
-                          'then reload the gateway before releasing work')
         zone = ZoneInfo(manifest.get('timezone') or 'UTC')
-        window = datetime.now(zone).date().isoformat()
         # Use read/write mode so a missing or held board can never become an empty live board.
         board, _ = board_paths(hermes, manifest)
-        db = sqlite3.connect((board / 'kanban.db').as_uri() + '?mode=rw', uri=True)
-        try:
-            db.row_factory = sqlite3.Row
+        if board.is_symlink():
+            raise Refusal('Venture board is a symlink')
+        with dispatch_lock(board), closing(connect_board(board)) as db:
+            metadata = json.loads((board / 'board.json').read_text())
+            if metadata.get('archived') or metadata.get('nix_venture_hold'):
+                raise Refusal('Venture board is held')
+            normalize_assignments(db, hermes, manifest)
+            check_dispatch_config(hermes, budget)
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                window = datetime.now(zone).date().isoformat()
                 return release_batch(db, manifest['lead_profile'], window, budget, ranked)
-        finally:
-            db.close()
+
+
+def check_dispatch_config(hermes, budget):
+    config = json.loads(hermes.run('config', 'get', 'kanban', '--json', profile='default', mutate=False))
+    if (config.get('max_in_progress_per_profile') != budget['max_concurrent_workers']
+            or config.get('max_in_progress') not in (1, 2) or config.get('default_assignee')):
+        raise Refusal('Set a shared Kanban cap of 1 or 2, one worker per profile and no default assignee, '
+                      'then reload the gateway before releasing work')
 
 
 def release_batch(db, lead, window, budget, ranked):
@@ -628,17 +700,17 @@ def release_batch(db, lead, window, budget, ranked):
     for event in db.execute("SELECT task_id, payload FROM task_events WHERE kind = 'venture_released'"):
         reservations[event['task_id']] = json.loads(event['payload'])
     charged = [record for tid, record in reservations.items()
-               if record['window'] == window or (tid in cards and cards[tid]['status'] in open_states)]
+               if record['window'] == window or (tid in cards and cards[tid]['status'] not in {'done', 'archived'})]
     minutes = budget['max_attempt_minutes'] * budget['failure_limit']
     remaining = min(budget['max_cards_per_window'] - len(charged),
                     (budget['max_work_minutes_per_window'] - sum(r['minutes'] for r in charged)) // minutes)
-    # Existing assignments can drain before this window reserves new work.
-    if any(card['assignee'] and card['status'] in open_states and tid not in reservations
+    # Refuse if an external CLI writer assigned new work since normalization.
+    if any(card['assignee'] and card['status'] not in {'done', 'archived'} and tid not in reservations
            for tid, card in cards.items()):
-        return {'window': window, 'released': [], 'reason': 'existing assigned work'}
+        raise Refusal('Board assignments changed during admission; retry release')
 
     candidates = {tid for tid, card in cards.items()
-                  if card['status'] in {'ready', 'todo'} and not card['assignee'] and tid not in reservations}
+                  if card['status'] in {'ready', 'todo', 'review'} and not card['assignee'] and tid not in reservations}
     constraints = sorted((tid for tid in candidates if CONSTRAINT.search(cards[tid]['body'] or '')),
                          key=lambda tid: (-cards[tid]['priority'], tid))
     parents = {}
