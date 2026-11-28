@@ -19,9 +19,9 @@ import sys
 import tempfile
 
 
-def run(argv):
+def run(argv, input=None):
     # Native output can contain private knowledge or configuration. Keep it off CI logs.
-    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(argv, check=True, capture_output=True, text=True, input=input).stdout.strip()
 
 
 def write_json(path, payload):
@@ -909,78 +909,32 @@ def publish_health(state, receipt, recovery=Path('/var/lib/nixos-recovery')):
 
 
 GATE_LOOPS = ('outcome', 'distill', 'improvement')
+# Runs as the Hermes user inside its container: Hermes owns, and can already rewrite, everything it executes
+# from its profile directories, so these files are Hermes-owned too. Root never writes into those directories
+# (they are Hermes-writable, so no path check made as root can prove a root write stays where it was checked).
+INSTALL_SCRIPT = ('set -e; umask 022; dir="$1"; name="$2"; mode="$3"; mkdir -p "$dir"; tmp="$dir/.$name.$$"; '
+                  'trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; chmod "$mode" "$tmp"; mv -f "$tmp" "$dir/$name"')
 
 
-def _open_directory_at(parent_fd, name, owner=None):
-    """Open (creating if absent) a real directory below an already verified descriptor. The kernel refuses a
-    symlink at every step (O_NOFOLLOW) and the descriptor stays valid whatever Hermes renames afterwards."""
-    try:
-        try:
-            return os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
-        except FileNotFoundError:
-            os.mkdir(name, 0o755, dir_fd=parent_fd)
-            fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
-            if owner is not None:
-                os.fchown(fd, owner.st_uid, owner.st_gid)
-            return fd
-    except NotADirectoryError:
-        pass
-    except OSError as exc:
-        if exc.errno != errno.ELOOP:
-            raise
-    raise ValueError(f'Hermes {name} path must not be a symlink or a file')
+def _hermes_install(run, home, name, text, mode):
+    """Write one file below `home` (a path inside the Hermes container) as uid 10000, content over stdin."""
+    run(['docker', 'exec', '-i', '-u', '10000', 'nixos-hermes', 'sh', '-c', INSTALL_SCRIPT,
+         'install-script', f'{home}/scripts/nix-os', name, mode], input=text)
 
 
-def _write_file_at(dir_fd, name, text, mode):
-    """Atomic root-owned write relative to a verified directory descriptor (O_EXCL staging file, rename)."""
-    temporary = f'.{name}.{secrets.token_hex(8)}'
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
-    try:
-        with os.fdopen(fd, 'w') as handle:
-            handle.write(text)
-            handle.flush()
-            os.fchmod(handle.fileno(), mode)
-        os.rename(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-    except BaseException:
-        try:
-            os.unlink(temporary, dir_fd=dir_fd)
-        except OSError:
-            pass
-        raise
-
-
-def install_health_script(source, state):
-    """Deployment-owned scripts for Hermes cron (scripts/nix-os/): the health check (LNX) and the idle-gate
-    entry points of the evidence collector. Cron scripts resolve only inside the owning profile's own
-    scripts/ directory, so the gates go to LNX and to every registered venture profile. The directories
-    are Hermes-writable and this runs as root, so every step is anchored to a directory descriptor opened
-    without following symlinks: a path swapped after the check cannot redirect a root write."""
+def install_health_script(source, state, run=run):
+    """Scripts for Hermes cron (scripts/nix-os/): the health check (LNX) and the idle-gate entry points of the
+    evidence collector. Cron scripts resolve only inside the owning profile's own scripts/ directory, so the
+    gates go to LNX and to every registered venture profile. Installed by the Hermes user, never by root."""
     hermes = state / 'hermes'
-    owner = hermes.stat()
     health = (source / 'skills/company-ops/scripts/health.py').read_text()
     collector = (source / 'skills/company-ops/scripts/collect_evidence.py').read_text()
-    profiles = [('profiles', t.parent.name) for t in os_skill_targets(state) if t.parent != hermes]
-    try:
-        hermes_fd = os.open(hermes, DIRECTORY_FLAGS)
-    except OSError:
-        raise ValueError('Hermes state must be a real directory') from None
-    try:
-        for prefix in [()] + profiles:
-            opened = []
-            try:
-                fd = hermes_fd
-                for part in prefix + ('scripts', 'nix-os'):
-                    fd = _open_directory_at(fd, part, owner if part == 'scripts' else None)
-                    opened.append(fd)
-                if not prefix:
-                    _write_file_at(fd, 'health.py', health, 0o755)
-                for loop in GATE_LOOPS:
-                    _write_file_at(fd, f'gate-{loop}.py', collector, 0o755)
-            finally:
-                for fd in opened:
-                    os.close(fd)
-    finally:
-        os.close(hermes_fd)
+    homes = [HERMES_HOME] + [f'{HERMES_HOME}/profiles/{t.parent.name}' for t in os_skill_targets(state) if t.parent != hermes]
+    for home in homes:
+        if home == HERMES_HOME:
+            _hermes_install(run, home, 'health.py', health, '755')
+        for loop in GATE_LOOPS:
+            _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
 
 
 def apply(revision, source, state, current, run=run, t3_credential=renew_t3_credential,
@@ -1095,7 +1049,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         login(source)
         retire_drive(state, run)
         sync_os_skills(source, state)
-        install_health_script(source, state)
+        install_health_script(source, state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.

@@ -3,7 +3,7 @@
 
 Creates missing jobs by name; `--dry-run` prints the plan. Existing jobs are left untouched except that a
 job declaring an idle-gate `script` gets exactly that one field reconciled (`cron edit --script`).
-The health job runs the deployment-owned copy of health.py from $HERMES_HOME/scripts; the improvement job's
+The health job runs the deployment-installed copy of health.py from $HERMES_HOME/scripts; the improvement job's
 pre-run gate (`nix-os/gate-improvement.py`, installed by the deployment) skips the agent when idle.
 Run it after a deployment: until the gate file exists the job is created or left ungated.
 """

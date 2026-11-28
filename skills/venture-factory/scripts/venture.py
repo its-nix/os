@@ -305,39 +305,47 @@ def install_gates(hermes, vid, want):
     return True
 
 
-def ensure_loops(hermes, registry, manifest, activate):
-    """Create missing loops PAUSED (recorded immediately); resume them only when `activate`."""
+def ensure_loops(hermes, registry, manifest, activate, provision=False):
+    """Create missing loops PAUSED (recorded immediately); resume them only when `activate`.
+
+    Gate installation and missing-job creation belong to `provision` (the paused pre-commit step) and
+    `activate` only. Pause and retire touch the enabled state of the jobs that already exist and nothing
+    else: they never install gates and never create jobs. On activation a failed installation clears the
+    managed `script` of existing jobs (`cron edit --script ""`) so no stale gate suppresses their runs.
+    """
     vid = manifest['id']
     want = loops(vid, manifest.get('timezone'))
     manifest['loops'] = [l['name'] for l in want]
+    build = activate or provision
     jobs = hermes.cron_jobs(vid)
-    # Gates matter only for a loop that will run or is being created: pausing or retiring never installs
-    # them, and a failed installation leaves the jobs ungated instead of blocking the lifecycle change.
-    gated = (activate or any(l['name'] not in jobs for l in want)) and install_gates(hermes, vid, want)
-    for loop in want:
-        if loop['name'] in jobs:
-            continue
-        argv = ['cron', 'create', loop['schedule'], loop['prompt'], '--name', loop['name'], '--catch-up', 'off',
-                '--paused', '--paused-reason', 'venture provisioning']
-        for skill in loop['skills']:
-            argv += ['--skill', skill]
-        if gated:
-            argv += ['--script', loop['script']]
-        if manifest.get('timezone'):
-            argv += ['--timezone', manifest['timezone']]
-        hermes.run(*argv, profile=vid)
-        if not hermes.dry_run:
-            registry.save(manifest)
-    jobs = hermes.cron_jobs(vid)
+    gated = build and install_gates(hermes, vid, want)
+    if build:
+        for loop in want:
+            if loop['name'] in jobs:
+                continue
+            argv = ['cron', 'create', loop['schedule'], loop['prompt'], '--name', loop['name'], '--catch-up', 'off',
+                    '--paused', '--paused-reason', 'venture provisioning']
+            for skill in loop['skills']:
+                argv += ['--skill', skill]
+            if gated:
+                argv += ['--script', loop['script']]
+            if manifest.get('timezone'):
+                argv += ['--timezone', manifest['timezone']]
+            hermes.run(*argv, profile=vid)
+            if not hermes.dry_run:
+                registry.save(manifest)
+        jobs = hermes.cron_jobs(vid)
     for loop in want:
         job = jobs.get(loop['name'])
         if job is None:
-            if hermes.dry_run:
+            if hermes.dry_run or not build:
                 continue
             raise Refusal(f'Cron job {loop["name"]} did not read back after creation')
         is_paused = job.get('paused_at') is not None or job.get('state') == 'paused' or not job.get('enabled', True)
-        if gated and activate and job.get('script') != loop['script']:
+        if activate and gated and job.get('script') != loop['script']:
             hermes.run('cron', 'edit', job['id'], '--script', loop['script'], profile=vid)  # idle gate only
+        elif activate and not gated and job.get('script') == loop['script']:
+            hermes.run('cron', 'edit', job['id'], '--script', '', profile=vid)  # no stale gate may suppress runs
         if activate and is_paused:
             hermes.run('cron', 'resume', job['id'], profile=vid)
         elif not activate and not is_paused:
@@ -402,7 +410,7 @@ def create(args, hermes, registry):
         registry.save(manifest)
         ensure_board(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
-            ensure_loops(hermes, registry, manifest, activate=False)  # pre-commit: created paused
+            ensure_loops(hermes, registry, manifest, activate=False, provision=True)  # pre-commit: created paused
         ensure_mission(hermes, registry, manifest)
         if manifest['lifecycle'] == 'approved':
             manifest['lifecycle'] = 'incubating'
@@ -454,7 +462,7 @@ def plan(args, hermes, registry, packs):
         hermes.run('profile', 'create', args.id)
     ensure_soul(hermes, manifest)
     ensure_board(hermes, registry, manifest)
-    ensure_loops(hermes, registry, manifest, activate=False)
+    ensure_loops(hermes, registry, manifest, activate=False, provision=True)
     ensure_mission(hermes, registry, manifest)
     return {'dry_run': True, 'planned': [' '.join(c[1:6]) for c in hermes.planned]}
 

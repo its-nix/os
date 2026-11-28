@@ -55,7 +55,7 @@ class DeploymentTests(unittest.TestCase):
     def healthy_runner(self, calls):
         images = json.loads((ROOT / 'deploy/versions.json').read_text())
 
-        def healthy(argv):
+        def healthy(argv, input=None):
             calls.append(argv)
             if argv[:3] == ['docker', 'image', 'ls']:
                 return 'sha256:present'
@@ -84,7 +84,7 @@ class DeploymentTests(unittest.TestCase):
             receipt.write_text('{"revision":"previous-good-revision"}\n')
             previous = receipt.read_bytes()
 
-            def unhealthy(argv):
+            def unhealthy(argv, input=None):
                 if 'up' in argv:
                     raise subprocess.CalledProcessError(1, ['docker', 'compose', 'up'])
                 return ''
@@ -118,7 +118,7 @@ class DeploymentTests(unittest.TestCase):
                 state = self.prepare_state(td)
                 calls, healthy = [], self.healthy_runner([])
 
-                def run(argv):
+                def run(argv, input=None):
                     calls.append(argv)
                     if argv[:2] == ['docker', 'run'] and '--network' in argv:
                         return verdict
@@ -152,7 +152,7 @@ class DeploymentTests(unittest.TestCase):
                 calls = []
                 healthy = self.healthy_runner([])
 
-                def run(argv):
+                def run(argv, input=None):
                     calls.append(argv)
                     if argv[:2] == ['docker', 'run'] and 'HERMES_HOME=/opt/data' in argv:
                         self.assertIn('--network', argv)
@@ -211,13 +211,13 @@ class DeploymentTests(unittest.TestCase):
 
     def test_missing_t3_image_is_built_from_the_release(self):
         calls = []
-        def runner(argv):
+        def runner(argv, input=None):
             calls.append(argv)
             return ''  # tag absent
         deployment.ensure_t3_image(ROOT, runner)
         self.assertEqual(['docker', 'build', '--tag', 'nixos-t3:' + deployment.t3_build_tag(ROOT),
                           str(ROOT / 'deploy/t3')], calls[-1])
-        def daemon_down(argv):
+        def daemon_down(argv, input=None):
             raise subprocess.CalledProcessError(1, argv)
         with self.assertRaises(subprocess.CalledProcessError):
             deployment.ensure_t3_image(ROOT, daemon_down)
@@ -262,7 +262,7 @@ class DeploymentTests(unittest.TestCase):
             calls = []
             healthy = self.healthy_runner(calls)
 
-            def run(argv):
+            def run(argv, input=None):
                 if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
                     self.assertIn(['credential shared'], calls)
                     return json.dumps({'url': 'http://127.0.0.1:3773/mcp', 'enabled': False,
@@ -293,7 +293,7 @@ class DeploymentTests(unittest.TestCase):
             calls = []
             healthy = self.healthy_runner(calls)
 
-            def run(argv):
+            def run(argv, input=None):
                 if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
                     return json.dumps({'url': 'http://127.0.0.1:3773/mcp', 'enabled': False,
                                        'headers': {'Authorization': 'masked'},
@@ -346,7 +346,7 @@ class DeploymentTests(unittest.TestCase):
             commands = []
             healthy = self.healthy_runner([])
 
-            def run(argv):
+            def run(argv, input=None):
                 if argv[0] == 'systemctl':
                     commands.append(argv)
                     installed = argv[-1] != 'daemon-reload'
@@ -394,7 +394,7 @@ class DeploymentTests(unittest.TestCase):
         """Run a fake Hermes CLI against the disposable mount, with real shell redirection."""
         store = {}
 
-        def run(argv):
+        def run(argv, input=None):
             calls.append(argv)
             self.assertEqual(['docker', 'run'], argv[:2])
             mount = argv[argv.index('--mount') + 1]
@@ -787,8 +787,11 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse((hermes / 'skills/.nix-os.prev').exists())
             self.assertFalse((hermes / 'profiles/clone/skills/nix-os').exists())
 
-    def test_idle_gate_scripts_install_into_each_owning_profile_only(self):
+    def test_idle_gate_scripts_are_installed_as_the_hermes_user_into_each_owning_profile_only(self):
+        import builtins
+        import unittest.mock as mock
         collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
+        health = (ROOT / 'skills/company-ops/scripts/health.py').read_text()
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
             hermes = state / 'hermes'
@@ -797,77 +800,70 @@ class DeploymentTests(unittest.TestCase):
             (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
             (hermes / 'profiles/clone/skills').mkdir(parents=True)
             (hermes / 'profiles/clone/nix-venture.json').write_text('{"venture": "acme"}')  # copied marker
-            apply('8' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            for home in (hermes, hermes / 'profiles/acme'):
+            installs = []
+
+            def runner(argv, input=None):
+                if argv[:4] == ['docker', 'exec', '-i', '-u']:
+                    installs.append((argv, input))
+                return ''
+            touched = []
+            real_open, real_os_open = builtins.open, os.open
+
+            def watch(path, *args, **kw):
+                touched.append(str(path))
+                return real_open(path, *args, **kw)
+
+            def watch_os(path, *args, **kw):
+                touched.append(str(path))
+                return real_os_open(path, *args, **kw)
+            with mock.patch.object(builtins, 'open', watch), mock.patch.object(os, 'open', watch_os), \
+                    mock.patch.object(deployment, '_root_write', side_effect=AssertionError('root write')):
+                deployment.install_health_script(ROOT, state, runner)
+            expected = {('/opt/data', 'health.py'): health}
+            for home in ('/opt/data', '/opt/data/profiles/acme'):
                 for loop in ('outcome', 'distill', 'improvement'):
-                    gate = home / f'scripts/nix-os/gate-{loop}.py'
-                    self.assertEqual(collector, gate.read_text())
-                    self.assertEqual(0o755, gate.stat().st_mode & 0o777)
-            self.assertTrue((hermes / 'scripts/nix-os/health.py').is_file())
-            self.assertFalse((hermes / 'profiles/acme/scripts/nix-os/health.py').exists())
-            self.assertFalse((hermes / 'profiles/clone/scripts').exists())
-        with tempfile.TemporaryDirectory() as td:
+                    expected[(home, f'gate-{loop}.py')] = collector
+            seen = {}
+            for argv, text in installs:
+                self.assertEqual(['docker', 'exec', '-i', '-u', '10000', 'nixos-hermes', 'sh', '-c'], argv[:8])
+                self.assertEqual(deployment.INSTALL_SCRIPT, argv[8])
+                self.assertEqual(['install-script'], argv[9:10])
+                directory, name, mode = argv[10:]
+                self.assertEqual('755', mode)
+                self.assertTrue(directory.endswith('/scripts/nix-os'))
+                seen[(directory.removesuffix('/scripts/nix-os'), name)] = text  # the content travels over stdin
+            self.assertEqual(expected, seen)
+            self.assertEqual(len(expected), len(installs))
+            self.assertFalse(any('clone' in str(a) for argv, _ in installs for a in argv))
+            # The host side of the deployment (root) neither opens nor creates anything under the profiles.
+            self.assertEqual([], [p for p in touched if '/hermes/scripts' in p or '/profiles/' in p and 'scripts' in p])
+            self.assertFalse((hermes / 'scripts').exists())
+            self.assertFalse((hermes / 'profiles/acme/scripts').exists())
+        with tempfile.TemporaryDirectory() as td:  # and the full deployment installs through the injected runner
             state = self.prepare_state(td)
             hermes = state / 'hermes'
             (hermes / 'skills').mkdir()
             (hermes / 'profiles/acme/skills').mkdir(parents=True)
             (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
-            (hermes / 'profiles/acme/scripts').symlink_to(Path(td))
-            with self.assertRaisesRegex(ValueError, 'must not be a symlink'):
-                deployment.install_health_script(ROOT, state)
+            calls = []
+            healthy = self.healthy_runner(calls)
+            apply('8' * 40, ROOT, state, Path(td) / 'current', run=lambda argv, input=None: healthy(argv))
+            names = sorted(c[10:13] for c in calls if c[:4] == ['docker', 'exec', '-i', '-u'] and 'install-script' in c)
+            self.assertEqual(7, len(names))
+            self.assertFalse((hermes / 'scripts').exists())  # nothing written by root
 
-    def test_gate_installation_cannot_be_redirected_by_a_path_swapped_under_root(self):
-        import unittest.mock as mock
-        collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
-
-        def venture_state(td):
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills').mkdir()
-            (hermes / 'profiles/acme/skills').mkdir(parents=True)
-            (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
-            return state, hermes
-        # Swapped before the deployment reaches it: the kernel refuses the symlink, nothing is written there.
+    def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
-            state, hermes = venture_state(td)
-            outside = Path(td) / 'outside'
-            outside.mkdir()
-            (hermes / 'profiles/acme/scripts').symlink_to(outside)
-            with self.assertRaisesRegex(ValueError, 'must not be a symlink'):
-                deployment.install_health_script(ROOT, state)
-            self.assertEqual([], list(outside.iterdir()))
-        # Swapped after the directory was verified and opened (the check-then-write race): writes stay in the
-        # directory that was verified, whatever the path names afterwards.
-        with tempfile.TemporaryDirectory() as td:
-            state, hermes = venture_state(td)
-            outside = Path(td) / 'outside'
-            outside.mkdir()
-            real_open, swapped = deployment._open_directory_at, []
-
-            def swapping(parent_fd, name, owner=None):
-                fd = real_open(parent_fd, name, owner)
-                scripts = hermes / 'profiles/acme/scripts'
-                if name == 'nix-os' and scripts.is_dir() and not scripts.is_symlink() and not swapped:
-                    swapped.append(True)
-                    scripts.rename(hermes / 'profiles/acme/scripts.moved')
-                    scripts.symlink_to(outside)
-                return fd
-            with mock.patch.object(deployment, '_open_directory_at', swapping):
-                deployment.install_health_script(ROOT, state)
-            self.assertTrue(swapped)
-            self.assertEqual([], list(outside.iterdir()))
-            for loop in ('outcome', 'distill', 'improvement'):
-                self.assertEqual(collector, (hermes / f'profiles/acme/scripts.moved/nix-os/gate-{loop}.py').read_text())
-            self.assertEqual([], [p.name for p in (hermes / 'profiles/acme/scripts.moved/nix-os').glob('.*')])
-        # A symlinked Hermes state directory is refused outright.
-        with tempfile.TemporaryDirectory() as td:
-            state, hermes = venture_state(td)
-            real = Path(td) / 'real-hermes'
-            hermes.rename(real)
-            hermes.symlink_to(real)
-            with self.assertRaises((ValueError, OSError)):
-                deployment.install_health_script(ROOT, state)
-            self.assertFalse((real / 'scripts').exists())
+            directory = Path(td) / 'profiles/acme/scripts/nix-os'  # parents absent: created by the script
+            for text, mode in (('first\n', '755'), ('second\n', '644')):
+                subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), 'gate.py', mode],
+                               input=text, text=True, check=True)
+                self.assertEqual(text, (directory / 'gate.py').read_text())
+                self.assertEqual(int(mode, 8), (directory / 'gate.py').stat().st_mode & 0o777)
+                self.assertEqual(['gate.py'], sorted(p.name for p in directory.iterdir()))  # no staging file left
+            failed = subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', '/proc/none/x', 'gate.py', '755'],
+                                    input='x', text=True, capture_output=True)
+            self.assertNotEqual(0, failed.returncode)
 
     def test_crm_is_opt_in_and_its_secrets_are_generated_once(self):
         with tempfile.TemporaryDirectory() as td:
@@ -883,7 +879,7 @@ class DeploymentTests(unittest.TestCase):
             deployment.TWENTY_DB_OWNER = deployment.TWENTY_APP_OWNER = (os.getuid(), os.getgid())
             calls = []
             runner = self.healthy_runner(calls)
-            def with_crm(argv):
+            def with_crm(argv, input=None):
                 if argv == ['ss', '-lntH']:
                     return runner(argv) + '\nLISTEN 0 128 127.0.0.1:3020 0.0.0.0:*'
                 if argv[-1] == 'nixos-twenty-server':
@@ -910,7 +906,7 @@ class DeploymentTests(unittest.TestCase):
             state = self.prepare_state(td)
             calls = []
             runner = self.healthy_runner(calls)
-            def with_leftover(argv):
+            def with_leftover(argv, input=None):
                 if argv[:2] == ['docker', 'ps']:
                     calls.append(argv)
                     return 'nixos-twenty-db\nnixos-twenty-worker'
@@ -936,7 +932,7 @@ class DeploymentTests(unittest.TestCase):
             (state / 'paperclip/archived.db').write_text('history')
             calls = []
             runner = self.healthy_runner(calls)
-            def paperclip_running(argv):
+            def paperclip_running(argv, input=None):
                 if argv[:2] == ['docker', 'ps'] and 'name=^nixos-paperclip$' in argv:
                     calls.append(argv)
                     return 'pc123'

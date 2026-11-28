@@ -38,7 +38,7 @@ if a[:2] == ['kanban', '--board'] and a[3] == 'create':
 if a[:1] == ['cron']:
     store = pdir / 'cron' / 'jobs.json'; store.parent.mkdir(parents=True, exist_ok=True)
     data = load(store, {'jobs': []})
-    if '--script' in a and not (pdir / 'scripts' / a[a.index('--script') + 1]).is_file():  # real cron refuses these
+    if '--script' in a and a[a.index('--script') + 1] and not (pdir / 'scripts' / a[a.index('--script') + 1]).is_file():  # real cron refuses these
         print('Script file not found', file=sys.stderr); sys.exit(1)
     if a[1] == 'create':
         paused = '--paused' in a
@@ -49,7 +49,7 @@ if a[:1] == ['cron']:
     elif a[1] == 'edit':
         for j in data['jobs']:
             if j['id'] == a[2]:
-                j['script'] = a[a.index('--script') + 1]
+                j['script'] = a[a.index('--script') + 1] or None  # an empty value clears the gate
     elif a[1] in ('pause', 'resume'):
         for j in data['jobs']:
             if j['id'] == a[2]:
@@ -187,6 +187,51 @@ class VentureFactoryTests(unittest.TestCase):
             self.assertEqual(0, self.call('pause', '--id', 'acme'))
         self.assertTrue(all(j['state'] == 'paused' for j in self.jobs()))
         self.assertFalse(any(c[2:4] == ['cron', 'edit'] for c in self.calls()[before:]))
+
+    def test_pause_with_a_missing_job_never_installs_gates_or_creates_jobs(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('stage', '--id', 'acme', '--to', 'operating'))
+        store = self.home / 'profiles/acme/cron/jobs.json'
+        data = json.loads(store.read_text())
+        data['jobs'] = [j for j in data['jobs'] if j['name'] != 'acme-distill']  # one job went missing
+        store.write_text(json.dumps(data))
+        gate = self.home / 'profiles/acme/scripts/nix-os/gate-outcome.py'
+        gate.unlink()  # and its gate file: a pause must not recreate it either
+        before = len(self.calls())
+        real_write = self.v.atomic_write
+        def only_state(path, text, mode=0o600):  # the manifest is saved; nothing may reach the gate directory
+            self.assertNotIn('nix-os', path.parts)
+            return real_write(path, text, mode)
+        with mock.patch.object(self.v, 'install_gates', side_effect=AssertionError('gates installed')), \
+                mock.patch.object(self.v, 'atomic_write', only_state):
+            self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+            self.assertEqual(0, self.call('retire', '--id', 'acme', '--reason', 'done'))
+        self.assertEqual(['acme-outcome'], [j['name'] for j in self.jobs()])
+        self.assertEqual('paused', self.jobs()[0]['state'])
+        self.assertFalse(gate.exists())
+        self.assertEqual([], [c for c in self.calls()[before:] if c[2:3] == ['cron'] and c[3] not in ('pause',)])
+
+    def test_activation_after_a_failed_gate_installation_clears_the_stale_gate(self):
+        import unittest.mock as mock
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('pause', '--id', 'acme', '--reason', 'hold'))
+        self.assertTrue(all(j['script'] for j in self.jobs()))  # the gated jobs sit paused with their gate
+        real_write = self.v.atomic_write
+        def denied(path, text, mode=0o600):
+            if 'nix-os' in path.parts:
+                raise PermissionError('read-only profile scripts')
+            return real_write(path, text, mode)
+        (self.home / 'profiles/acme/scripts/nix-os/gate-outcome.py').write_text('stale')  # stale gate content
+        with mock.patch.object(self.v, 'atomic_write', denied):
+            self.assertEqual(0, self.call('resume', '--id', 'acme'))
+        self.assertTrue(all(j['state'] == 'scheduled' for j in self.jobs()))
+        self.assertEqual([None, None], [j['script'] for j in self.jobs()])  # no stale gate suppresses a run
+        edits = [c for c in self.calls() if c[2:4] == ['cron', 'edit']]
+        self.assertEqual(2, len(edits))
+        self.assertTrue(all(c[5:] == ['--script', ''] for c in edits))
+        self.assertEqual(0, self.call('resume', '--id', 'acme'))  # installation works again: gated once more
+        self.assertEqual(['nix-os/gate-distill.py', 'nix-os/gate-outcome.py'], sorted(j['script'] for j in self.jobs()))
 
     def test_create_is_idempotent(self):
         self.assertEqual(0, self.create())

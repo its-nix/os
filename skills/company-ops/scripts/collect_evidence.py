@@ -225,7 +225,23 @@ def hermes_json(*argv):
                             capture_output=True, text=True, timeout=20)
     if result.returncode:
         raise RuntimeError('kanban')
-    return json.loads(result.stdout or '[]')
+    if not result.stdout.strip():
+        raise RuntimeError('kanban: blank output')  # blank is not an empty board: an empty list prints as []
+    return json.loads(result.stdout)
+
+
+DISTILL_PREFIX = 'Distill: '
+
+
+def normalize(text):
+    """Lowercase, punctuation stripped, whitespace collapsed: the full text, never a fuzzy fingerprint."""
+    return ' '.join(re.sub(r'[^a-z0-9]+', ' ', str(text or '').lower()).split())
+
+
+def distilled_signatures(tasks):
+    """Normalized signatures of existing distillation cards. Only the exact `Distill: ` title prefix counts."""
+    return {normalize(t['title'][len(DISTILL_PREFIX):]) for t in tasks
+            if isinstance(t.get('title'), str) and t['title'].startswith(DISTILL_PREFIX)} - {''}
 
 
 def board_evidence(board, now, deadline, list_tasks, show_task):
@@ -248,22 +264,21 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
         sig = signature(task.get('title'))
         if sig:
             groups.setdefault(sig, []).append(str(task.get('id')))
-    distilled = [signature(t.get('title')) for t in tasks if 'distill' in str(t.get('title', '')).lower()]
+    covered = distilled_signatures(tasks)
     patterns = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
-                for sig, ids in groups.items() if len(ids) >= MIN_REPEAT
-                and not any(set(sig.split()) <= set(d.split()) for d in distilled)]
-    covered_words = [set(d.split()) for d in distilled]
+                for sig, ids in groups.items() if len(ids) >= MIN_REPEAT and normalize(sig) not in covered]
     corrections, failures, partial = {}, {}, False
     newest = sorted((t for t in tasks if t.get('status') != 'archived'),
                     key=lambda t: (-(t['created_at'] if isinstance(t.get('created_at'), (int, float)) else 0), t['id']))
+    partial_scan = len(newest) > MAX_SHOW  # cards beyond the cap are never read: idle cannot be proven
     for task in newest[:MAX_SHOW]:
         if time.monotonic() > deadline:
             partial = True
             break
         try:
             detail = show_task(board, task['id'])
-            events = detail.get('events', []) if isinstance(detail, dict) else None
-            if not isinstance(events, list):
+            events = detail.get('events') if isinstance(detail, dict) else None
+            if not isinstance(events, list):  # a missing `events` field is not "no events"
                 raise ValueError('malformed card detail')
         except Exception:  # a card whose events could not be read: the corrections are not fully known
             partial = True
@@ -271,7 +286,10 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
         for event in events:
             kind = event.get('kind') if isinstance(event, dict) else None
             happened = parse_ts(event.get('created_at')) if isinstance(event, dict) else None
-            if happened is not None and now - happened > timedelta(days=WINDOW_DAYS):
+            if happened is None:  # malformed event or no usable timestamp: its window cannot be judged
+                partial = True
+                continue
+            if now - happened > timedelta(days=WINDOW_DAYS):
                 continue  # only the window counts, so an old correction cannot wake the loop forever
             if kind in FAILURE_EVENTS:
                 failures[kind] = failures.get(kind, 0) + 1
@@ -285,14 +303,15 @@ def board_evidence(board, now, deadline, list_tasks, show_task):
                 text = ' '.join(str(payload.get(k, '')) for k in ('reason', 'comment', 'summary', 'message')) \
                     if isinstance(payload, dict) else ''
                 sig = signature(text)
-                words = set(sig.split())
-                # An existing distillation card (title naming most of the words) already covers it.
-                if sig and not any(len(words & d) * 5 >= len(words) * 3 for d in covered_words):
+                # Covered only by a `Distill: ` card carrying exactly this signature, never by partial overlap.
+                if sig and sig not in covered:
                     corrections.setdefault(sig, set()).add(str(task['id']))
     repeated = [{'board': board, 'signature': sig, 'count': len(ids), 'cards': sorted(ids)[:3]}
                 for sig, ids in corrections.items() if len(ids) >= MIN_REPEAT]
     info = {'board': board, 'status': 'partial' if partial else 'ok', 'counts': dict(sorted(counts.items(), key=lambda kv: str(kv[0]))),
             'open': sum(counts.get(s, 0) for s in OPEN), 'failure_events': dict(sorted(failures.items()))}
+    if partial_scan:
+        info['partial_scan'] = True
     return info, patterns, repeated
 
 
@@ -362,6 +381,8 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
     else:
         if any(b['status'] == 'partial' for b in boards_info):
             reasons.append('card details incomplete')  # corrections need every card's events
+        if any(b.get('partial_scan') for b in boards_info):
+            reasons.append('partial_scan')  # more live cards than the scan cap: some were never read
         if kind == 'improvement' and cron_invalid:
             reasons.append('cron store unreadable')  # failing-cron evidence needs every job store
         if bundle['repeated_patterns']:
