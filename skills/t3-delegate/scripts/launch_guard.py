@@ -117,9 +117,9 @@ def locked(lock_path, timeout):
 
 
 def load(path):
-    if not path.exists():
-        return None
     try:
+        if not path.exists():
+            return None
         record = json.loads(path.read_text())
         if not isinstance(record, dict) or record.get('status') not in ('intent', 'launched', 'completed'):
             raise ValueError('unexpected shape')

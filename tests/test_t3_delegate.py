@@ -415,6 +415,15 @@ class UnreadableRecordTests(GuardCase):
         self.assertEqual(original, self.record_path.read_bytes())
 
 
+    def test_metadata_failure_on_the_record_is_exit_2(self):
+        self.begin()
+        original = self.record_path.read_bytes()
+        with mock.patch.object(guard.Path, 'exists', side_effect=OSError(5, 'EIO')):
+            code, _, _ = self.begin()
+        self.assertEqual(2, code)
+        self.assertEqual(original, self.record_path.read_bytes())
+
+
 class RestartTests(GuardCase):
     def test_new_process_reads_existing_record_instead_of_relaunching(self):
         def cli(*argv):
