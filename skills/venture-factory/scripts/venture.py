@@ -675,6 +675,16 @@ def strip_credentials(env):
             atomic_write(env, kept)
 
 
+def activate_venture(hermes, registry, manifest):
+    reconcile_budgets(manifest)
+    restore_board(hermes, manifest)
+    ensure_loops(hermes, registry, manifest, activate=True)
+    for job in hermes.cron_jobs(manifest['id']):
+        if job['id'] in manifest.get('suspended_cron', []) and not cron_enabled(job):
+            hermes.run('cron', 'resume', job['id'], profile=manifest['id'])
+    manifest.pop('suspended_cron', None)
+
+
 def reconcile_lifecycle(hermes, registry, manifest):
     state = manifest['lifecycle']
     if state in {'paused', 'retired'}:
@@ -686,13 +696,7 @@ def reconcile_lifecycle(hermes, registry, manifest):
         errors.attempt('suspend cron', suspend_cron, hermes, registry, manifest)
         errors.check()
     elif state in ACTIVE:
-        reconcile_budgets(manifest)
-        restore_board(hermes, manifest)
-        ensure_loops(hermes, registry, manifest, activate=True)
-        for job in hermes.cron_jobs(manifest['id']):
-            if job['id'] in manifest.get('suspended_cron', []) and not cron_enabled(job):
-                hermes.run('cron', 'resume', job['id'], profile=manifest['id'])
-        manifest.pop('suspended_cron', None)
+        activate_venture(hermes, registry, manifest)
     else:
         raise Refusal('Venture provisioning is incomplete; retry create')
 
@@ -962,7 +966,14 @@ def transition(args, hermes, registry, target):
                 if state != 'paused':
                     raise Refusal('Only a paused venture can resume')
                 target = manifest.get('resume_to', 'incubating')
-                reconcile_discord(hermes, registry, manifest, active=True)
+                # Helper receipts may save the manifest. Keep its durable lifecycle paused
+                # until every admission prerequisite has succeeded under the venture lock.
+                try:
+                    reconcile_discord(hermes, registry, manifest, active=True)
+                    activate_venture(hermes, registry, manifest)
+                except Exception:
+                    reconcile_lifecycle(hermes, registry, manifest)  # restore the paused controls
+                    raise
             elif target == 'paused':
                 if state not in ACTIVE:
                     raise Refusal('Only an active venture can pause')
@@ -971,7 +982,9 @@ def transition(args, hermes, registry, target):
                 raise Refusal('Resume the venture before changing its stage')
             manifest['lifecycle'] = target
             manifest['history'].append({'at': now(), 'to': target, 'reason': getattr(args, 'reason', None)})
-            registry.save(manifest)  # the decision is durable first; a failed reconciliation is retried
+            registry.save(manifest)
+            if args.command == 'resume':
+                return manifest  # activation already succeeded before this commit
         elif target == 'resume' and state in ACTIVE:
             reconcile_discord(hermes, registry, manifest, active=True)
         reconcile_lifecycle(hermes, registry, manifest)

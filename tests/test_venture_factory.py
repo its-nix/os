@@ -666,6 +666,34 @@ class VentureFactoryTests(unittest.TestCase):
         with sqlite3.connect(self.board_db()) as db:
             self.assertIsNone(db.execute('SELECT assignee FROM tasks WHERE id=?', (first,)).fetchone()[0])
 
+    def test_failed_resume_keeps_approval_admission_closed_until_success(self):
+        self.assertEqual(0, self.create())
+        self.assertEqual(0, self.call('pause', '--id', 'acme'))
+        history = self.manifest()['history']
+        config = self.home / 'kanban-config.json'
+        config.write_text(json.dumps({'max_in_progress': 2, 'max_in_progress_per_profile': 1,
+                                      'default_assignee': 'default'}))
+        self.assertEqual(1, self.call('resume', '--id', 'acme'))
+        spec = importlib.util.spec_from_file_location('approval', ROOT / 'skills/crm-lead-ops/scripts/approval.py')
+        approval = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(approval)
+        drafts = self.home / 'ventures/acme/drafts'
+        drafts.mkdir(exist_ok=True)
+        (drafts / 'proposal.md').write_text('Fixture preview')
+        request = ['request', '--venture', 'acme', '--action-id', 'test-action', '--target', 'fixture',
+                   '--effect', 'fixture', '--preview', 'proposal.md']
+        with patch.dict(os.environ, {'HERMES_HOME': str(self.home)}), patch.object(approval, 'OUTBOX', self.home / 'outbox'):
+            with self.assertRaisesRegex(SystemExit, 'not accepting'):
+                approval.main(request)
+            self.assertFalse(approval.receipt_path('acme', 'test-action').exists())
+            self.assertEqual(history, self.manifest()['history'])
+            self.assertEqual('paused', self.manifest()['lifecycle'])
+            self.assertFalse(self.board_db().exists())
+            config.unlink()
+            self.assertEqual(0, self.call('resume', '--id', 'acme'))
+            self.assertEqual(0, approval.main(request))
+            self.assertTrue(approval.receipt_path('acme', 'test-action').is_file())
+
     def test_resume_restores_enabled_custom_cron_jobs_only(self):
         self.assertEqual(0, self.create())
         store = self.home / 'profiles/acme/cron/jobs.json'
