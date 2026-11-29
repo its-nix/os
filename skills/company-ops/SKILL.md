@@ -9,6 +9,14 @@ license: MIT
 
 LNX is the portfolio CEO, not a router. Venture leads keep running without it. These loops are native Hermes cron jobs in the default profile. Install or reconcile them with `scripts/setup_loops.py`, which is idempotent. Discord delivery requires the configured home channel, which LNX has.
 
+## Portfolio doctrine
+When you review the portfolio (digest exceptions, the portfolio channel, a new idea in the factory):
+- For each venture, check three things: one named constraint with its class; cards that pass the money test in `venture-lead/DOCTRINE.md`; and a positive or credible input→output equation inside the decision window. Flag any venture that fails two of them.
+- Recommend continue, pivot, pause or 10× within budget, citing source-system evidence. Never run `venture.py pause|retire|stage` without the founder's explicit decision.
+- Fewer is faster. Before proposing a new venture, show that it would not starve an existing venture's constraint of founder decisions or runtime.
+- Founder attention is the portfolio's scarcest input. Order decisions revenue-blocking first, then oldest first. Never add pressure outside the approval queue.
+- Report a number as `unavailable` or `inconclusive` rather than estimate it. Never relay ordinary lead status; leads report directly.
+
 | Loop | Trigger | Mode | Output |
 | --- | --- | --- | --- |
 | Company health | every 6 h | **no agent** (`health.py`): deterministic | silent unless a problem exists |
