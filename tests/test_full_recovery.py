@@ -178,14 +178,11 @@ class FullRecoveryTests(unittest.TestCase):
         self.assertIn('hindsight/codex/auth.json', rels)
         self.assertFalse(any(r.startswith(('hindsight/codex/tmp/', 'hindsight/codex/.tmp/')) for r in rels))
 
-    def test_unit_stop_hook_restarts_every_service(self):
+    def test_unit_has_no_container_lifecycle_hook(self):
         unit = (ROOT / 'automation/recovery/nixos-recovery.service').read_text()
-        create = (ROOT / 'automation/recovery/full_create.py').read_text()
-        hook = next(l for l in unit.splitlines() if l.startswith('ExecStopPost='))
-        for name in ('nixos-hermes', 'nixos-t3'):
-            self.assertIn(name, hook)
-            self.assertIn(repr(name), create)
-        self.assertNotIn('nixos-paperclip', hook)  # retired: never restarted by recovery
+        self.assertNotIn('ExecStopPost=', unit)
+        for command in ('docker stop', 'docker start', 'docker restart', 'compose'):
+            self.assertNotIn(command, unit)
 
     def test_twenty_database_redis_storage_and_env_are_captured_cold_state(self):
         recovery = self.module()
@@ -323,6 +320,37 @@ sys.stdin.read()
                     recovery.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
             self.assertEqual(3, opened.call_count)
             self.assertEqual({'db', 'config.yaml'}, {p.name for p in path.parent.iterdir()})
+
+    def test_legacy_bundle_restores_without_capture_methods(self):
+        import tarfile
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            payload = Path(td) / 'bundle'
+            payload.mkdir()
+            hermes = Path(td) / 'hermes'
+            hermes.mkdir()
+            config = hermes / 'config.yaml'
+            config.write_text('model: legacy')
+            archive = payload / 'snapshot.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tf:
+                tf.add(hermes, arcname='hermes')
+            files = {}
+            for path in (hermes, config):
+                info = path.stat()
+                entry = dict(mode=info.st_mode & 0o777, uid=info.st_uid, gid=info.st_gid)
+                if path.is_file():
+                    entry.update(type='file', size=info.st_size, sha256=recovery.digest(path))
+                else:
+                    entry.update(type='directory')
+                files[path.relative_to(td).as_posix()] = entry
+            deployment = payload / 'deployment.json'
+            deployment.write_text('{"services":{}}')
+            manifest = dict(schema_version=1, files=files, archive_sha256=recovery.digest(archive),
+                            deployment_sha256=recovery.digest(deployment))
+            (payload / 'manifest.json').write_text(json.dumps(manifest))
+            restored = Path(td) / 'restored'
+            recovery.restore_bundle(payload, restored)
+            self.assertEqual('model: legacy', (restored / 'state/hermes/config.yaml').read_text())
 
     def test_complete_restore_preserves_learning_and_controller_state(self):
         path = ROOT / 'automation/recovery/full_restore.py'

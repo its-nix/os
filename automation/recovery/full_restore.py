@@ -28,6 +28,7 @@ HINDSIGHT_DATA = 'hindsight/.pg0/instances/hindsight/data'
 TWENTY_DATA = 'twenty/db'
 REDIS_DATA = 'twenty/redis'
 REDIS_DUMP = REDIS_DATA + '/dump.rdb'
+MAX_REDIS_DUMP_AGE = 3600
 SQLITE_HEADER = b'SQLite format 3\x00'
 SQLITE_SIDECARS = ('-wal', '-shm', '-journal')
 # SQLite's POSIX VFS locks these database bytes, including in WAL mode.
@@ -269,6 +270,9 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
                     info = os.fstat(source.fileno())
                     if not stat.S_ISREG(info.st_mode):
                         raise Refusal('Durable file changed type during capture')
+                    if hot and rel == REDIS_DUMP and time.time() - info.st_mtime > MAX_REDIS_DUMP_AGE:
+                        raise Refusal('Redis dump.rdb has no fresh RDB save at capture')
+                    member.mtime = info.st_mtime
                     member.mode, member.uid, member.gid = stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
                     if hot and method == 'file' and source.read(len(SQLITE_HEADER)) == SQLITE_HEADER:
                         sqlite_backup(path, source, db_copy, check_space)
@@ -421,6 +425,13 @@ def restore_bundle(payload, destination):
         raise Refusal('Restore destination must be empty')
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     count = restore(payload / 'snapshot.tar.gz', manifest, destination / 'state')
+    if 'approvals' in manifest['files']:
+        # Outside all agent bind mounts. A restored queue stays inert until the
+        # operator reconciles requests against the founder and remote history.
+        hold = destination / 'state/APPROVAL-RESTORE-HOLD'
+        if not os.path.lexists(hold):
+            with hold.open('x') as handle:
+                handle.write('Reconcile restored approvals before enabling the worker.\n')
     if (manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']
             and not os.path.lexists(destination / 'state' / REDIS_DATA / 'appendonlydir')):
         seed_redis_aof(destination / 'state' / REDIS_DUMP)  # hot captures carry only the RDB

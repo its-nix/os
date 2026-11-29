@@ -300,13 +300,19 @@ class HindsightMemoryTests(unittest.TestCase):
         self.assertIn("'nixos-hindsight']) \\\n                != HINDSIGHT_IMAGE + ' healthy'", source)
         self.assertNotIn('hindsight', json.dumps(json.loads((ROOT / 'deploy/versions.json').read_text())))
 
-    def test_recovery_stops_the_server_after_hermes_and_starts_it_first(self):
+    def test_recovery_probes_restored_postgres_in_isolation(self):
         spec = importlib.util.spec_from_file_location('full_create_memory', ROOT / 'automation/recovery/full_create.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertLess(module.CONTAINERS.index('nixos-hermes'), module.CONTAINERS.index('nixos-hindsight'))
-        unit = (ROOT / 'automation/recovery/nixos-recovery.service').read_text()
-        self.assertIn('for c in nixos-hindsight nixos-hermes', unit)
+        with patch.object(module, 'run', return_value='NIXOS_HINDSIGHT_DB_OK') as run:
+            module.hindsight_db_check('example-image', Path('/scratch/state'))
+        command = run.call_args.args[0]
+        self.assertEqual('none', command[command.index('--network') + 1])
+        self.assertIn('source=/scratch/state/hindsight,target=/var/lib/hindsight', ' '.join(command))
+        self.assertIn("to_regclass('banks')", run.call_args.kwargs['input'])
+        with patch.object(module, 'run', return_value='NIXOS_HINDSIGHT_DB_EMPTY'):
+            with self.assertRaises(module.Refusal):
+                module.hindsight_db_check('example-image', Path('/scratch/state'))
 
     def test_founder_login_is_hindsights_own_codex_device_login(self):
         script = (ROOT / 'deploy/hindsight/codex-login.sh').read_text()

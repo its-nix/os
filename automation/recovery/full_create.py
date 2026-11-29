@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import stat
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -27,9 +29,7 @@ spec = importlib.util.spec_from_file_location('full_restore', HERE / 'full_resto
 state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 Refusal = state.Refusal
-# Hindsight after Hermes: its only client drains first, its Postgres stops cleanly before capture.
 CONTAINERS = ['nixos-hermes', 'nixos-t3', 'nixos-reviewer', 'nixos-hindsight']  # Paperclip retired: archived state only
-# Optional CRM: stopped app-first, started database-first.
 CRM_CONTAINERS = ['nixos-twenty-worker', 'nixos-twenty-server', 'nixos-twenty-db', 'nixos-twenty-redis']
 # Probe image for a restored Twenty database, independent of whether the profile is active now
 # (a test keeps it equal to deploy/compose.yaml).
@@ -157,46 +157,21 @@ def create_private(image, hub):
     require_private(image, hub.request)
 
 
-HEALTH = '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}'
-# T3 completes shutdown reconciliation under tini and returns 130. The Twenty worker
-# closes its queues before Nest re-raises SIGTERM (143), passed through Docker's init.
-GRACEFUL_SIGNAL_EXIT = {'nixos-t3': '130', 'nixos-twenty-worker': '143'}
-
-
-def require_clean_stop(name):
-    try:
-        result = run(['docker', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', name])
-    except (Refusal, subprocess.TimeoutExpired):
-        result = ''
-    # Receipts may include Docker's fixed status and numeric code, never raw command output.
-    match = re.fullmatch(r'(created|running|paused|restarting|removing|exited|dead) ([0-9]{1,10})', result)
-    reason = 'stop status unavailable'
-    if match:
-        status, code = match.groups()
-        if status == 'exited' and (code == '0' or code == GRACEFUL_SIGNAL_EXIT.get(name)):
-            return
-        reason = f'{status}, exit {code}'
-    raise Refusal(f'Shutdown refused for {name} ({reason})')
-
-
-def ready(name):
-    """Healthy when a healthcheck exists; running for services without one (Twenty worker)."""
-    return run(['docker', 'inspect', '--format', HEALTH, name]) in ('healthy', 'running')
-
-
-# A host auto-fixer outside the OS (server-monitor.service) runs `docker system prune -f` every
-# 15s while / is above 90%, deleting stopped containers. A cold capture stops every OS service and
-# itself writes several GB, so it refuses to start without headroom (incident 2026-11-25).
+# Leave room below the host's 90% disk auto-prune threshold for ongoing production writes.
 DISK_LIMIT_PERCENT = 85
 
 
-def disk_used_percent(path='/'):
-    """Use% exactly as df (and the host monitor) reports it: used / (used + available to
-    non-root), rounded up. Root-reserved blocks are excluded, so this is never lower than df."""
+def disk_used_percent(path='/', extra=0):
+    """Use% as df reports it, with an optional estimate of upcoming writes."""
     st = os.statvfs(path)
     used = (st.f_blocks - st.f_bfree) * st.f_frsize
     visible = used + st.f_bavail * st.f_frsize
-    return -(-100 * used // visible) if visible else 100
+    return -(-100 * (used + extra) // visible) if visible else 100
+
+
+def require_disk_headroom(work, extra=0):
+    if max(disk_used_percent(), disk_used_percent(work, extra)) >= DISK_LIMIT_PERCENT:
+        raise Refusal(f'Hot capture needs disk use below {DISK_LIMIT_PERCENT}% including backup scratch space')
 
 
 def compose_files(root, source):
@@ -210,100 +185,159 @@ def compose_files(root, source):
     return ['-f', str(source / 'deploy/compose.yaml'), '-f', str(packs)]
 
 
-def recreate_missing(root=Path('/srv/nix-clean')):
-    """Recreate deleted OS containers from the deployed release; existing ones are left alone."""
-    source = Path('/opt/nix-clean-source').resolve()
-    run(['docker', 'compose', '-p', 'nixos', '--env-file', str(root / 'deployment.env'),
-         *compose_files(root, source), *(['--profile', 'crm'] if crm_enabled(root) else []),
-         'up', '--detach', '--no-recreate'])
+DEPLOY_LOCK = Path('/run/lock/nix-os-deploy.lock')
+PAPERCLIP_DATA = 'paperclip/instances/default/db'
 
 
-def start_all(names, root=Path('/srv/nix-clean')):
-    """Attempt every start (databases first), then report; one failure never strands the rest."""
-    failed = []
-    for name in names:
-        try:
-            run(['docker', 'start', name])
-        except Refusal:
-            failed.append(name)
-    if failed:
-        # A container may have been deleted while stopped; state is all bind-mounted, so
-        # recreating it from the deployed compose file restores the service as it was.
-        try:
-            recreate_missing(root)
-        except Refusal:
-            pass
-        retry, failed = failed, []
-        for name in retry:
-            try:
-                run(['docker', 'start', name])
-            except Refusal:
-                failed.append(name)
-    if failed:
-        raise Refusal('Some services did not start after capture: ' + ', '.join(failed))
-
-
-# Core services were observed healthy well inside 5 minutes. twenty-server's own healthcheck budget
-# is 330s (180s start_period + 10 x 15s; its first start, with migrations, took ~4 minutes), so
-# with the CRM the wait must outlast it: a timeout here fails a capture that already succeeded
-# and makes the unit retry (cold-stopping everything again).
-READY_WAIT_SECONDS = 300
-CRM_READY_WAIT_SECONDS = 600
-
-
-def wait_services(names=None):
-    names = names or containers()
-    limit = CRM_READY_WAIT_SECONDS if set(names) & set(CRM_CONTAINERS) else READY_WAIT_SECONDS
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        if all(ready(name) for name in names):
-            return
-        time.sleep(2)
-    raise Refusal('Native service health did not recover after capture')
-
-
-def crm_writers_running():
-    return [name for name in CRM_CONTAINERS
-            if run(['docker', 'ps', '--quiet', '--filter', f'name=^{name}$']).strip()]
+def running(name):
+    return bool(run(['docker', 'ps', '--quiet', '--filter', f'name=^{name}$']))
 
 
 @contextmanager
-def stopped_services(lock_path=Path('/run/lock/nix-os-deploy.lock'), root=Path('/srv/nix-clean')):
-    # The same lock serializes CI/CD. No archive is ever copied from live database writers.
-    with lock_path.open('a') as lock:
+def capture_lock(root, work, lock_path=None):
+    with (lock_path or DEPLOY_LOCK).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        names = containers(root)
-        compose_files(root, Path('/opt/nix-clean-source').resolve())  # required override present, before stopping
-        used = disk_used_percent()
-        if used >= DISK_LIMIT_PERCENT:
-            raise Refusal(f'Disk is {used:.0f}% full; a cold capture needs it below {DISK_LIMIT_PERCENT}% '
-                          '(the host auto-pruner deletes stopped containers above 90%)')
-        if not crm_enabled(root) and crm_writers_running():
+        require_disk_headroom(work)
+        if running('nixos-paperclip') or os.path.lexists(root / PAPERCLIP_DATA / 'postmaster.pid'):
+            raise Refusal('Archived Paperclip PostgreSQL must be stopped before capture')
+        if not crm_enabled(root) and any(running(name) for name in CRM_CONTAINERS):
             raise Refusal('CRM containers run while CRM is disabled; reconcile with a deployment first')
-        statuses = [run(['docker', 'inspect', '--format', '{{.State.Status}}', name]) for name in names]
-        if statuses != ['running'] * len(names):
+        statuses = [run(['docker', 'inspect', '--format', '{{.State.Status}}', name]) for name in containers(root)]
+        if any(status != 'running' for status in statuses):
             raise Refusal('All OS services must be running before capture')
+        if crm_enabled(root):
+            refresh_redis_dump()
+            # Fail early before staging PostgreSQL. LASTSAVE resets on restart, and a failing BGSAVE would
+            # otherwise keep shipping one old dump.rdb while every check passes.
+            dump = root / 'twenty/redis/dump.rdb'
+            if not dump.is_file() or time.time() - dump.stat().st_mtime > state.MAX_REDIS_DUMP_AGE:
+                raise Refusal('Redis dump.rdb is missing or has no fresh RDB save; check BGSAVE before relying on recovery')
+        yield
+
+
+def refresh_redis_dump(wait_seconds=60):
+    """Ask Redis for a fresh RDB without restarting it; return the last save time, or None if unknown."""
+    def lastsave():
         try:
-            for name in names:  # sequential: apps drain before the databases they use stop
-                try:
-                    run(['docker', 'stop', '--time', '90', name])
-                except (Refusal, subprocess.TimeoutExpired):
-                    require_clean_stop(name)
-                    raise Refusal(f'Shutdown refused for {name} (docker stop failed)') from None
-                require_clean_stop(name)
-            for name in names:
-                require_clean_stop(name)
-            yield
-        finally:
-            # Even a failed/partial stop must not leave the company OS down. Databases start first.
-            failure = sys.exc_info()[1]
-            try:
-                start_all(list(reversed(names)), root)
-                wait_services(names)
-            except Refusal as restart_failure:
-                if isinstance(failure, Refusal):
-                    raise Refusal(f'{failure}. {restart_failure}') from None
-                raise
+            return int(run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'LASTSAVE']).strip())
+        except (Refusal, ValueError, subprocess.SubprocessError, OSError):
+            return None
+    before = lastsave()
+    if before is None:
+        return None
+    try:
+        run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'BGSAVE'])
+    except (Refusal, subprocess.SubprocessError, OSError):
+        return before
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        current = lastsave()
+        if current is not None and current > before:
+            return current
+        time.sleep(1)
+    return before
+
+
+# Read pg0 credentials where they already live. Neither the password nor the login
+# URI passes through Docker exec arguments, the host process, or recovery logs.
+HINDSIGHT_PG = """
+import json, os, sys
+from pathlib import Path
+instance = Path('/var/lib/hindsight/.pg0/instances/hindsight')
+config = json.loads((instance / 'instance.json').read_text())
+data = instance / 'data'
+install = Path(config['installation_dir']) / config['version']
+bin_dir = install / 'bin'
+# pg0 puts its bundled ICU/libxml2 on the loader path before starting PostgreSQL; so must we.
+os.environ['LD_LIBRARY_PATH'] = ':'.join(filter(None, [str(install / 'lib'), os.environ.get('LD_LIBRARY_PATH')]))
+if sys.argv[1] == 'backup':
+    pid = (data / 'postmaster.pid').read_text().splitlines()
+    if not pid[4].startswith('/'):
+        raise RuntimeError('Missing PostgreSQL socket')
+    os.environ.update(PGPASSWORD=config['password'], PGUSER=config['username'],
+                      PGHOST=pid[4], PGPORT=pid[3])
+    binary = bin_dir / 'pg_basebackup'
+    args = sys.argv[2:]
+else:
+    binary = bin_dir / 'postgres'
+    args = ['--single', '-D', str(data), '-c', 'exit_on_error=on', config['database']]
+os.execv(binary, [str(binary), *args])
+"""
+
+
+def pg_backup(container, source, destination):
+    """Stage a single-tablespace physical backup without copying any live PGDATA file."""
+    if source.resolve() != source or not source.is_dir():
+        raise Refusal(f'Expected a plain PostgreSQL data directory for {container}')
+    owner = source.stat()
+    size = sum(p.st_size for p in state.file_stats(source) if stat.S_ISREG(p.st_mode))
+    # The temporary tar and unpacked copy coexist, and the fetch includes new WAL.
+    require_disk_headroom(destination.parent, 2 * size + 128 * 1024**2)
+    args = ['--no-password', '--pgdata=-', '--format=tar', '--wal-method=fetch', '--no-manifest',
+            '--checkpoint=fast']  # a spread checkpoint can hold the deploy lock for minutes
+    command = ['docker', 'exec', '--user', f'{owner.st_uid}:{owner.st_gid}', container]
+    if container == 'nixos-hindsight':
+        command += ['/app/api/.venv/bin/python', '-c', HINDSIGHT_PG, 'backup', *args]
+    else:
+        command += ['sh', '-ec',
+                    'socket=$(sed -n "5p" "${PGDATA:?}/postmaster.pid"); '
+                    'test -n "$socket"; exec /usr/bin/pg_basebackup --host="$socket" '
+                    '--username="${POSTGRES_USER:-postgres}" "$@"', 'pg-backup', *args]
+    try:
+        with tempfile.TemporaryFile(dir=destination.parent) as stream:
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.DEVNULL,
+                                    stdin=subprocess.DEVNULL, timeout=1800)
+            if result.returncode:
+                raise Refusal(f'PostgreSQL base backup failed for {container}; private diagnostics suppressed')
+            require_disk_headroom(destination.parent, stream.tell())
+            stream.seek(0)
+            unpack_pg_backup(stream, destination, owner)
+    except (subprocess.TimeoutExpired, tarfile.TarError):
+        raise Refusal(f'PostgreSQL base backup timed out or returned an invalid tar for {container}') from None
+    return destination
+
+
+def unpack_pg_backup(stream, destination, owner):
+    with tarfile.open(fileobj=stream, mode='r:') as tf:
+        seen = {}
+        for member in tf:
+            # PostgreSQL emits some synthetic directories with a single './' prefix.
+            member.name = member.name.removeprefix('./')
+            name = state.safe_name(member.name)
+            if (name in seen or not (member.isfile() or member.isdir())
+                    or (str(name) == 'tablespace_map' and (not member.isfile() or member.size))
+                    or (name.parts[0] == 'pg_tblspc' and len(name.parts) > 1)
+                    or (len(name.parts) > 1 and not seen.get(name.parent, False))):
+                raise Refusal('Unexpected PostgreSQL backup tar member')
+            seen[name] = member.isdir()
+        files = {member.name for member in tf.getmembers() if member.isfile() and member.size}
+        if (not {'PG_VERSION', 'backup_label'} <= files
+                or not any(re.fullmatch(r'pg_wal/[0-9A-F]{24}', name) for name in files)):
+            raise Refusal('PostgreSQL base backup lacks its version, backup label or WAL')
+        destination.mkdir(mode=0o700)
+        tf.extractall(destination, numeric_owner=False, filter='data')
+        # PostgreSQL tars may not encode the cluster owner. Use the native PGDATA owner.
+        for member in reversed(tf.getmembers()):
+            path = destination / member.name
+            os.chown(path, owner.st_uid, owner.st_gid)
+            path.chmod(member.mode & 0o777)
+        os.chown(destination, owner.st_uid, owner.st_gid)
+        destination.chmod(stat.S_IMODE(owner.st_mode) & 0o777)
+
+
+HINDSIGHT_DB_SQL = ("SELECT CASE WHEN to_regclass('banks') IS NOT NULL "
+                    "THEN 'NIXOS_HINDSIGHT_DB_OK' ELSE 'NIXOS_HINDSIGHT_DB_EMPTY' END;\n")
+
+
+def hindsight_db_check(image, restored):
+    output = run(['docker', 'run', '--rm', '--interactive', '--network', 'none', '--user', '1000:1000',
+                  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
+                  '--tmpfs', '/tmp:rw,nosuid,nodev,mode=1777',
+                  '--mount', f'type=bind,source={restored / "hindsight"},target=/var/lib/hindsight',
+                  '--entrypoint', '/app/api/.venv/bin/python', image, '-c', HINDSIGHT_PG, 'probe'],
+                 input=HINDSIGHT_DB_SQL)
+    if 'NIXOS_HINDSIGHT_DB_OK' not in output:
+        raise Refusal('Restored Hindsight database did not open with its banks schema')
 
 
 def deployment_model(root, versions, deployed_source):
@@ -314,7 +348,7 @@ def deployment_model(root, versions, deployed_source):
                             'config', '--format', 'json'], env=env))
     # Every running OS service is cross-checked against the compose model: image pin, and exactly
     # the declared binds under the captured root (no anonymous volumes, nothing outside it).
-    checked = ['hermes', 't3', 'reviewer'] + (CRM_SERVICES if crm_enabled(root) else [])
+    checked = ['hermes', 't3', 'reviewer', 'hindsight'] + (CRM_SERVICES if crm_enabled(root) else [])
     for name in checked:
         actual = json.loads(run(['docker', 'inspect', model['services'][name]['container_name']]))[0]
         expected = versions.get(name, {}).get('image') or model['services'][name]['image']  # t3/reviewer: local build
@@ -380,17 +414,29 @@ def paperclip_check(image, restored, validated=None):
 
 def verify_payload(payload, work, versions, validated=None):
     manifest = json.loads((payload / 'manifest.json').read_text())
-    restored = work / ('restored-' + uuid.uuid4().hex)
-    state.restore_bundle(payload, restored)
-    if (restored / 'state/paperclip/instances/default/db/PG_VERSION').is_file():
-        # archived Paperclip stays restorable
-        paperclip_check(versions['paperclip']['image'], restored / 'state', validated)
-    if (restored / 'state/twenty/db/PG_VERSION').is_file():
-        twenty_db_check(TWENTY_DB_IMAGE, restored / 'state')
+    # The readback repeats this restore, so release this copy before building/pulling.
+    require_disk_headroom(work, sum(row.get('size', 0) for row in manifest['files'].values()))
+    with tempfile.TemporaryDirectory(prefix='restored-', dir=work) as scratch:
+        restored = Path(scratch)
+        state.restore_bundle(payload, restored)
+        if (restored / 'state' / PAPERCLIP_DATA / 'PG_VERSION').is_file():
+            # archived Paperclip stays restorable
+            paperclip_check(versions['paperclip']['image'], restored / 'state', validated)
+        if (restored / 'state/twenty/db/PG_VERSION').is_file():
+            twenty_db_check(TWENTY_DB_IMAGE, restored / 'state')
+        services = json.loads((payload / 'deployment.json').read_text())['services']
+        if (restored / 'state' / state.HINDSIGHT_DATA / 'PG_VERSION').is_file():
+            hindsight_db_check(services['hindsight']['image'], restored / 'state')
+        if manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']:
+            run(['docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '999:999',
+                 '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                 '--mount', f'type=bind,source={restored / "state" / state.REDIS_DATA},target=/data,readonly',
+                 '--entrypoint', 'redis-check-rdb', services['twenty-redis']['image'], '/data/dump.rdb'])
     return manifest
 
 
 def make_image(tag, payload, versions):
+    require_disk_headroom(payload, 2 * sum(path.stat().st_size for path in payload.iterdir()))
     holder = 'nixos-recovery-holder-' + uuid.uuid4().hex
     try:
         run(['docker', 'create', '--name', holder, '--network', 'none', versions['hermes']['image']])
@@ -420,6 +466,7 @@ def remote_readback(image, work, versions, validated=None):
     verify_image(ref)
     holder = 'nixos-recovery-readback-' + uuid.uuid4().hex
     payload = work / 'remote-payload'
+    require_disk_headroom(work, (work / 'payload' / 'snapshot.tar.gz').stat().st_size)
     try:
         run(['docker', 'create', '--name', holder, '--network', 'none', ref])
         run(['docker', 'cp', holder + ':/opt/nix-recovery', str(payload)])
@@ -458,7 +505,7 @@ def build(args):
             work = Path(td)
             payload = work / 'payload'
             payload.mkdir(mode=0o700)
-            with stopped_services(root=root):
+            with capture_lock(root, work):
                 versions = json.loads((root / 'versions.json').read_text())
                 # Resolve after taking the shared lock: a deployment may have advanced
                 # the source pointer while this backup process was waiting.
@@ -468,8 +515,16 @@ def build(args):
                     raise Refusal('Deployed source and native state revision differ')
                 model = deployment_model(root, versions, deployed_source)
                 (payload / 'deployment.json').write_text(json.dumps(model))
-                files = state.snapshot(root, payload / 'snapshot.tar.gz')
-            manifest = {'schema_version': 1, 'created_at': timestamp, 'state_root': str(root),
+                with tempfile.TemporaryDirectory(prefix='pg-', dir=work) as pg_work:
+                    databases = {'nixos-hindsight': state.HINDSIGHT_DATA}
+                    if crm_enabled(root):
+                        databases['nixos-twenty-db'] = state.TWENTY_DATA
+                    copies = {name: pg_backup(container, root / name, Path(pg_work) / container)
+                              for container, name in databases.items()}
+                    files = state.snapshot(root, payload / 'snapshot.tar.gz', pg_copies=copies,
+                                           check_space=lambda extra: require_disk_headroom(work, extra))
+            require_disk_headroom(work)
+            manifest = {'schema_version': 2, 'created_at': timestamp, 'state_root': str(root),
                         'os_revision': revision,
                         'backup_tool_revision': run(['git', '-C', str(REPO), 'rev-parse', 'HEAD']), 'versions': versions,
                         'archive_sha256': state.digest(payload / 'snapshot.tar.gz'), 'files': files,
@@ -524,14 +579,14 @@ def main(argv=None):
     parser.add_argument('--create-repository', action='store_true')
     args = parser.parse_args(argv)
     if not args.apply:
-        print('Preview: cold native state capture, isolated restore/database checks, and private publication if requested.')
+        print('Preview: hot native state capture, isolated restore/database checks, and private publication if requested.')
         return 0
     try:
         if args.publish:
             image_parts(args.image or '')
         build(args)
         return 0
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, RuntimeError, tarfile.TarError, subprocess.SubprocessError):
         print('Full OS backup failed; inspect native login/state and last-attempt receipt. Private diagnostics suppressed.', file=sys.stderr)
         return 1
 

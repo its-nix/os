@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
@@ -7,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -160,6 +163,98 @@ class FounderApprovalTests(unittest.TestCase):
         self.tick(2)
         self.assertEqual('completed-by-founder', self.status()['status'])
         self.assertEqual(1, sum(path == 'sync' for path, _, _ in self.remote.calls))
+
+    def test_hot_restore_after_founder_execution_during_capture_does_not_replay(self):
+        recovery = load('hot_restore', 'automation/recovery/full_restore.py')
+        lead = load('approval_lead', 'skills/crm-lead-ops/scripts/approval.py')
+        hermes = self.root / 'hermes'
+        drafts = hermes / 'ventures/demo/drafts'
+        drafts.mkdir(parents=True)
+        (drafts / 'preview').write_text('Perform the synthetic action once.')
+        (hermes / 'config.yaml').write_text('test')
+        args = SimpleNamespace(venture='demo', action_id='demo-recovery', target='fixture',
+                               effect='synthetic effect', preview='preview', cost='none',
+                               executor='founder', expires='2026-11-27',
+                               outcome='executed', evidence='synthetic founder receipt')
+        # Capture the host queue and an older lead receipt while the founder completes
+        # the external task and Hermes atomically replaces its receipt.
+        with tempfile.TemporaryDirectory() as work, patch.object(lead, 'home', return_value=hermes), \
+                patch.object(lead, 'OUTBOX', self.spool / 'outbox'), patch.object(lead, 'INBOX', self.spool / 'status'):
+            receipt = lead.request(args)
+            self.tick()
+            receipt_path = lead.receipt_path(args.venture, args.action_id)
+            archive_file = recovery.archive_file
+            def complete_after_copy(tf, member, stream):
+                row = archive_file(tf, member, stream)
+                if member.name == receipt_path.relative_to(self.root).as_posix():
+                    self.remote.complete('Task1')
+                    self.assertEqual('executed', lead.record(args)['outcome'])
+                return row
+            archive = Path(work) / 'snapshot.tar.gz'
+            with patch.object(recovery, 'archive_file', side_effect=complete_after_copy):
+                files = recovery.snapshot(self.root, archive, pg_copies={})
+            restored = Path(work) / 'restored'
+            recovery.restore(archive, dict(schema_version=2, files=files,
+                             archive_sha256=recovery.digest(archive)), restored, preserve_owner=False)
+            self.assertIn('Task1', self.remote.completed)
+            self.assertIsNone(json.loads((restored / receipt_path.relative_to(self.root)).read_text())['outcome'])
+            spool = restored / 'approvals'
+            self.remote.calls.clear()
+            with patch.object(lead, 'home', return_value=restored / 'hermes'), \
+                    patch.object(lead, 'OUTBOX', spool / 'outbox'), patch.object(lead, 'INBOX', spool / 'status'):
+                self.assertEqual(receipt['status_key'], lead.request(args)['status_key'])
+                worker.tick(restored, self.remote, NOW + timedelta(minutes=2))
+                current = lead.status(args)
+                self.assertEqual('completed-by-founder', current['queue_status'])
+                self.assertEqual('Task1', current['todoist_task'])
+                self.assertIsNone(current['outcome'])
+                self.assertFalse(any(post for _, _, post in self.remote.calls))
+                self.assertEqual('executed', lead.record(args)['outcome'])
+                with self.assertRaisesRegex(SystemExit, 'already recorded'):
+                    lead.record(args)
+
+    def test_restored_outbox_without_execution_mapping_is_held_before_admission(self):
+        recovery = load('hot_restore', 'automation/recovery/full_restore.py')
+        # The founder completed this action on the original timeline.
+        body = self.request()
+        self.tick()
+        self.remote.complete('Task1')
+        self.remote.calls.clear()
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            live = work / 'earlier'
+            spool = live / 'approvals'
+            for directory in ('outbox', 'status', 'state'):
+                (spool / directory).mkdir(parents=True)
+            worker.tick(live, self.remote, NOW)  # earlier queue has no action mapping
+            request = spool / 'outbox' / (self.key + '.json')
+            request.touch()
+            (live / 'hermes').mkdir()
+            (live / 'hermes/config.yaml').write_text('test')
+            payload = work / 'payload'
+            payload.mkdir()
+            archive = payload / 'snapshot.tar.gz'
+            def publish_request_during_capture(extra):
+                if extra:  # enumeration is complete, file content has yet to be archived
+                    replacement = request.with_suffix('.tmp')
+                    replacement.write_text(json.dumps(body))
+                    replacement.replace(request)
+            files = recovery.snapshot(live, archive, pg_copies={}, check_space=publish_request_during_capture)
+            deployment = payload / 'deployment.json'
+            deployment.write_text('{"services":{}}')
+            manifest = dict(schema_version=2, files=files, archive_sha256=recovery.digest(archive),
+                            deployment_sha256=recovery.digest(deployment))
+            (payload / 'manifest.json').write_text(json.dumps(manifest))
+            restored = work / 'restored'
+            recovery.restore_bundle(payload, restored)
+            state = restored / 'state'
+            self.assertEqual(body, json.loads((state / request.relative_to(live)).read_text()))
+            with self.assertRaisesRegex(ValueError, 'reconciliation'):
+                worker.tick(state, self.remote, NOW)
+            with closing(sqlite3.connect(state / 'approvals/state/queue.sqlite3')) as db:
+                self.assertEqual(0, db.execute('SELECT count(*) FROM actions').fetchone()[0])
+            self.assertEqual([], self.remote.calls)
+            self.assertEqual({'Task1'}, set(self.remote.completed))
 
     def test_completion_only_publishes_status(self):
         self.request()

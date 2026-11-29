@@ -277,6 +277,8 @@ def reconcile(db, state, remote, active, completed, now):
 
 
 def tick(root, remote, now):
+    if os.path.lexists(root / 'APPROVAL-RESTORE-HOLD'):
+        raise ValueError('Restored approvals require founder reconciliation')
     spool = root / 'approvals'
     directory = spool / 'status'
     stamp = int(now.timestamp())
