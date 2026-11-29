@@ -425,6 +425,13 @@ def restore_bundle(payload, destination):
         raise Refusal('Restore destination must be empty')
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     count = restore(payload / 'snapshot.tar.gz', manifest, destination / 'state')
+    if 'approvals' in manifest['files']:
+        # Outside all agent bind mounts. A restored queue stays inert until the
+        # operator reconciles requests against the founder and remote history.
+        hold = destination / 'state/APPROVAL-RESTORE-HOLD'
+        if not os.path.lexists(hold):
+            with hold.open('x') as handle:
+                handle.write('Reconcile restored approvals before enabling the worker.\n')
     if (manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']
             and not os.path.lexists(destination / 'state' / REDIS_DATA / 'appendonlydir')):
         seed_redis_aof(destination / 'state' / REDIS_DUMP)  # hot captures carry only the RDB

@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
@@ -210,6 +212,49 @@ class FounderApprovalTests(unittest.TestCase):
                 self.assertEqual('executed', lead.record(args)['outcome'])
                 with self.assertRaisesRegex(SystemExit, 'already recorded'):
                     lead.record(args)
+
+    def test_restored_outbox_without_execution_mapping_is_held_before_admission(self):
+        recovery = load('hot_restore', 'automation/recovery/full_restore.py')
+        # The founder completed this action on the original timeline.
+        body = self.request()
+        self.tick()
+        self.remote.complete('Task1')
+        self.remote.calls.clear()
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            live = work / 'earlier'
+            spool = live / 'approvals'
+            for directory in ('outbox', 'status', 'state'):
+                (spool / directory).mkdir(parents=True)
+            worker.tick(live, self.remote, NOW)  # earlier queue has no action mapping
+            request = spool / 'outbox' / (self.key + '.json')
+            request.touch()
+            (live / 'hermes').mkdir()
+            (live / 'hermes/config.yaml').write_text('test')
+            payload = work / 'payload'
+            payload.mkdir()
+            archive = payload / 'snapshot.tar.gz'
+            def publish_request_during_capture(extra):
+                if extra:  # enumeration is complete, file content has yet to be archived
+                    replacement = request.with_suffix('.tmp')
+                    replacement.write_text(json.dumps(body))
+                    replacement.replace(request)
+            files = recovery.snapshot(live, archive, pg_copies={}, check_space=publish_request_during_capture)
+            deployment = payload / 'deployment.json'
+            deployment.write_text('{"services":{}}')
+            manifest = dict(schema_version=2, files=files, archive_sha256=recovery.digest(archive),
+                            deployment_sha256=recovery.digest(deployment))
+            (payload / 'manifest.json').write_text(json.dumps(manifest))
+            restored = work / 'restored'
+            recovery.restore_bundle(payload, restored)
+            state = restored / 'state'
+            self.assertEqual(body, json.loads((state / request.relative_to(live)).read_text()))
+            with self.assertRaisesRegex(ValueError, 'reconciliation'):
+                worker.tick(state, self.remote, NOW)
+            with closing(sqlite3.connect(state / 'approvals/state/queue.sqlite3')) as db:
+                self.assertEqual(0, db.execute('SELECT count(*) FROM actions').fetchone()[0])
+            self.assertEqual([], self.remote.calls)
+            self.assertEqual({'Task1'}, set(self.remote.completed))
 
     def test_completion_only_publishes_status(self):
         self.request()
