@@ -206,6 +206,25 @@ class CaptureTests(unittest.TestCase):
                     with module.capture_lock(root, root, root / 'lock'):
                         self.fail('capture should be refused')
 
+    def test_approval_worker_cannot_run_while_capture_holds_the_lock(self):
+        # The worker is the only writer of the approval status dir and queue database; holding its
+        # lock for the whole capture makes those stores one consistent recovery point.
+        module = self.module()
+        unit = (ROOT / 'scripts/approval/nixos-approval.service').read_text()
+        self.assertIn(f'flock -n -E 0 {module.DEPLOY_LOCK} /usr/bin/python3 -IB /opt/nix-clean-source/scripts/approval/worker.py', unit)
+        source = (ROOT / 'automation/recovery/full_create.py').read_text()
+        lock_body, snapshot_call = source.index('with capture_lock(root, work):'), source.index('state.snapshot(')
+        self.assertLess(lock_body, snapshot_call)
+        self.assertGreater(source.index('require_disk_headroom(work)\n            manifest'), snapshot_call)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.object(module, 'running', return_value=False), \
+                    patch.object(module, 'disk_used_percent', return_value=20), \
+                    patch.object(module, 'run', return_value='running'):
+                with module.capture_lock(root, root, root / 'lock'), (root / 'lock').open('a') as worker:
+                    with self.assertRaises(BlockingIOError):
+                        module.fcntl.flock(worker, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
+
     def test_twenty_probe_image_is_the_deployed_database_image(self):
         module = self.module()
         self.assertIn(module.TWENTY_DB_IMAGE, (ROOT / 'deploy/compose.yaml').read_text())
