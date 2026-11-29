@@ -100,12 +100,6 @@ class FullRecoveryTests(unittest.TestCase):
             self.assertTrue(set(persisted).issubset(inventory))
             self.assertNotIn('todoist/token', inventory)
 
-    def test_unit_has_no_container_lifecycle_hook(self):
-        unit = (ROOT / 'automation/recovery/nixos-recovery.service').read_text()
-        self.assertNotIn('ExecStopPost=', unit)
-        for command in ('docker stop', 'docker start', 'docker restart', 'compose'):
-            self.assertNotIn(command, unit)
-
     def test_snapshot_without_paperclip_is_valid_but_partial_archive_is_not(self):
         recovery = self.module()
         recovery.require_state({'hermes': {'type': 'directory'}, 'hermes/config.yaml': {'type': 'file'}})
@@ -184,6 +178,28 @@ class FullRecoveryTests(unittest.TestCase):
         self.assertIn('hindsight/codex/auth.json', rels)
         self.assertFalse(any(r.startswith(('hindsight/codex/tmp/', 'hindsight/codex/.tmp/')) for r in rels))
 
+    def test_unit_has_no_container_lifecycle_hook(self):
+        unit = (ROOT / 'automation/recovery/nixos-recovery.service').read_text()
+        self.assertNotIn('ExecStopPost=', unit)
+        for command in ('docker stop', 'docker start', 'docker restart', 'compose'):
+            self.assertNotIn(command, unit)
+
+    def test_twenty_database_redis_storage_and_env_are_captured_cold_state(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in ('twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
+                         'twenty/db/base/1/1259', 'twenty/db/postmaster.pid', 'twenty/redis/appendonlydir/a.aof',
+                         'twenty/storage/attachment/f.bin'):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text('x')
+            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
+            self.assertTrue({'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
+                             'twenty/db/base/1/1259', 'twenty/redis/appendonlydir/a.aof',
+                             'twenty/storage/attachment/f.bin'} <= rels)
+        # a live PostgreSQL pid file must never be revived on a restored host
+        self.assertIn('postmaster.pid', recovery.INERT)
+
     def test_only_redis_rdb_is_selected_alongside_database_storage_and_env(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
@@ -194,7 +210,7 @@ class FullRecoveryTests(unittest.TestCase):
                          'twenty/storage/attachment/f.bin'):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text('x')
-            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
+            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=True)}
             self.assertTrue({'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
                              'twenty/db/base/1/1259', 'twenty/redis/dump.rdb',
                              'twenty/storage/attachment/f.bin'} <= rels)
@@ -211,7 +227,27 @@ class FullRecoveryTests(unittest.TestCase):
             db.mkdir(parents=True)
             (db / 'PG_VERSION').write_text('18')
             with self.assertRaisesRegex(recovery.Refusal, 'requires a staged base backup'):
-                recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+                recovery.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
+
+    def test_cold_snapshot_keeps_stopped_postgres_redis_aof_and_sidecars(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'stopped'
+            db = root / recovery.HINDSIGHT_DATA
+            db.mkdir(parents=True)
+            (db / 'PG_VERSION').write_text('18')
+            aof = root / 'twenty/redis/appendonlydir'
+            aof.mkdir(parents=True)
+            (aof / 'appendonly.aof.manifest').write_text('file x seq 1 type b\n')
+            (root / 'hermes').mkdir()
+            (root / 'hermes/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 'hermes/state.db-wal').write_bytes(b'')
+            (root / 'hermes/config.yaml').write_text('model: x\n')
+            inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')  # the cold creator's call
+        for rel in (recovery.HINDSIGHT_DATA + '/PG_VERSION', 'twenty/redis/appendonlydir/appendonly.aof.manifest',
+                    'hermes/state.db-wal'):
+            self.assertIn(rel, inventory)
+        self.assertEqual('file', inventory['hermes/state.db']['capture_method'])
 
     def test_online_backup_reads_committed_wal_while_writer_has_uncommitted_changes(self):
         recovery = self.module()
@@ -237,7 +273,7 @@ sys.stdin.read()
                 try:
                     self.assertEqual('writing', writer.stdout.readline().strip())
                     archive = Path(td) / 'snapshot.tar.gz'
-                    inventory = recovery.snapshot(root, archive)
+                    inventory = recovery.snapshot(root, archive, pg_copies={})
                     manifest = {'schema_version': 2, 'archive_sha256': recovery.digest(archive), 'files': inventory}
                     self.assertEqual('sqlite-backup', inventory['hermes/extensionless']['capture_method'])
                     self.assertFalse(any(name.endswith(('-wal', '-shm')) for name in inventory))
@@ -263,7 +299,7 @@ sys.stdin.read()
             before = set(path.parent.iterdir())
             self.assertEqual({'db', 'config.yaml'}, {p.name for p in before})
             with patch.object(recovery.sqlite3, 'connect', wraps=sqlite3.connect) as opened:
-                inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+                inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
             uri = path.resolve().as_uri() + '?mode=ro&immutable=1'
             opened.assert_any_call(uri, uri=True, timeout=1)
             self.assertEqual(before, set(path.parent.iterdir()))
@@ -281,7 +317,7 @@ sys.stdin.read()
             with patch.object(recovery.time, 'sleep'), \
                     patch.object(recovery.sqlite3, 'connect', side_effect=sqlite3.OperationalError) as opened:
                 with self.assertRaisesRegex(recovery.Refusal, 'read-only online backup failed after retries'):
-                    recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+                    recovery.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
             self.assertEqual(3, opened.call_count)
             self.assertEqual({'db', 'config.yaml'}, {p.name for p in path.parent.iterdir()})
 
@@ -357,7 +393,25 @@ class SidecarTests(unittest.TestCase):
             (root / 'hermes/state.db-wal').write_bytes(b'live wal')
             (root / 'hermes/notes').write_text('plain text, not sqlite')
             (root / 'hermes/notes-journal').write_text('a journal the founder wrote')
-            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
+            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=True)}
         self.assertIn('hermes/state.db', rels)
         self.assertNotIn('hermes/state.db-wal', rels)
         self.assertIn('hermes/notes-journal', rels)
+
+    def test_sidecar_probe_keeps_files_of_empty_fifo_and_symlinked_bases(self):
+        recovery = FullRecoveryTests.module(self)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'notes').write_bytes(b'')  # empty, not SQLite
+            (root / 'notes-journal').write_text('founder text')
+            os.mkfifo(root / 'pipe')  # a FIFO base must never block the scan
+            (root / 'pipe-wal').write_text('x')
+            (root / 'real.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 'link').symlink_to(root / 'real.db')
+            (root / 'link-wal').write_text('x')
+            (root / 'empty.db').write_bytes(b'')
+            (root / 'empty.db-wal').write_bytes(b'\x37\x7f\x06\x82' + b'\0' * 28)  # real WAL header
+            for name, dropped in (('notes-journal', False), ('pipe-wal', False), ('link-wal', False),
+                                  ('empty.db-wal', True)):
+                with self.subTest(name=name):
+                    self.assertEqual(dropped, recovery.sqlite_sidecar(root / name))
