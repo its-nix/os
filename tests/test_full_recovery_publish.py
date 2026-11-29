@@ -193,6 +193,26 @@ class CaptureTests(unittest.TestCase):
                             self.fail('capture should be refused')
                     run.assert_not_called()
 
+    def test_capture_refuses_when_a_core_service_is_stopped(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            def inspect(argv, **kwargs):
+                return 'exited' if argv[-1] == 'nixos-t3' else 'running'
+            with patch.object(module, 'running', return_value=False), \
+                    patch.object(module, 'disk_used_percent', return_value=20), \
+                    patch.object(module, 'run', side_effect=inspect):
+                with self.assertRaisesRegex(module.Refusal, 'must be running'):
+                    with module.capture_lock(root, root, root / 'lock'):
+                        self.fail('capture should be refused')
+
+    def test_twenty_probe_image_is_the_deployed_database_image(self):
+        module = self.module()
+        self.assertIn(module.TWENTY_DB_IMAGE, (ROOT / 'deploy/compose.yaml').read_text())
+
+    def test_base_backup_uses_a_fast_checkpoint(self):
+        self.assertIn("'--checkpoint=fast'", (ROOT / 'automation/recovery/full_create.py').read_text())
+
     def test_disk_percent_matches_df_and_accounts_for_projected_write(self):
         module = self.module()
         stats = SimpleNamespace(f_blocks=1000, f_bfree=150, f_bavail=100, f_frsize=4096)
@@ -271,7 +291,10 @@ class CaptureTests(unittest.TestCase):
             twenty.assert_called_once()
             hindsight.assert_called_once()
             self.assertEqual('verified_local', json.loads((status / 'last-attempt.json').read_text())['status'])
-        backups = [argv for argv in calls if argv[:2] == ['docker', 'exec']]
+        execs = [argv for argv in calls if argv[:2] == ['docker', 'exec']]
+        redis = [argv for argv in execs if argv[2] == 'nixos-twenty-redis']
+        self.assertTrue(all(argv[3:] in (['redis-cli', 'LASTSAVE'], ['redis-cli', 'BGSAVE']) for argv in redis))
+        backups = [argv for argv in execs if argv not in redis]
         self.assertEqual({'nixos-hindsight', 'nixos-twenty-db'}, {argv[4] for argv in backups})
         for argv in backups:
             self.assertIn('--wal-method=fetch', argv)

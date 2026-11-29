@@ -345,3 +345,19 @@ sys.stdin.read()
             del inventory['hermes/memories/MEMORY.md']
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, manifest, Path(td) / 'bad-coverage', preserve_owner=False)
+
+
+class SidecarTests(unittest.TestCase):
+    def test_only_sqlite_sidecars_are_dropped(self):
+        recovery = FullRecoveryTests.module(self)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'hermes').mkdir()
+            (root / 'hermes/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 'hermes/state.db-wal').write_bytes(b'live wal')
+            (root / 'hermes/notes').write_text('plain text, not sqlite')
+            (root / 'hermes/notes-journal').write_text('a journal the founder wrote')
+            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
+        self.assertIn('hermes/state.db', rels)
+        self.assertNotIn('hermes/state.db-wal', rels)
+        self.assertIn('hermes/notes-journal', rels)

@@ -95,10 +95,23 @@ def durable_paths(root, skip=()):
         for name in filenames:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if (rel not in skip and rel != 'todoist/token' and not name.endswith(SQLITE_SIDECARS)
+            if (rel not in skip and rel != 'todoist/token' and not sqlite_sidecar(path)
                     and (not rel.startswith(REDIS_DATA + '/') or rel == REDIS_DUMP)):
                 found.append(path)
     return sorted(p for p in found if not p.relative_to(root).as_posix().startswith(REBUILDABLE))
+
+
+def sqlite_sidecar(path):
+    """A -wal/-shm/-journal file whose base file is a SQLite database (other files keep their names)."""
+    for suffix in SQLITE_SIDECARS:
+        if path.name.endswith(suffix):
+            base = path.with_name(path.name[:-len(suffix)])
+            try:
+                with base.open('rb') as handle:
+                    return handle.read(len(SQLITE_HEADER)) == SQLITE_HEADER or base.stat().st_size == 0
+            except OSError:
+                return False
+    return False
 
 
 def file_stats(root):

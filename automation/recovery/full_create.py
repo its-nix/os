@@ -18,6 +18,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -204,7 +205,31 @@ def capture_lock(root, work, lock_path=None):
         statuses = [run(['docker', 'inspect', '--format', '{{.State.Status}}', name]) for name in containers(root)]
         if any(status != 'running' for status in statuses):
             raise Refusal('All OS services must be running before capture')
+        if crm_enabled(root):
+            refresh_redis_dump()
         yield
+
+
+def refresh_redis_dump(wait_seconds=60):
+    """Best effort: ask Redis for a fresh RDB so the capture is not up to an hour old. No restart."""
+    def lastsave():
+        try:
+            return int(run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'LASTSAVE']).strip())
+        except (Refusal, ValueError, subprocess.SubprocessError, OSError):
+            return None
+    before = lastsave()
+    if before is None:
+        return
+    try:
+        run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'BGSAVE'])
+    except (Refusal, subprocess.SubprocessError, OSError):
+        return
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        current = lastsave()
+        if current is not None and current > before:
+            return
+        time.sleep(1)
 
 
 # Read pg0 credentials where they already live. Neither the password nor the login
@@ -239,7 +264,8 @@ def pg_backup(container, source, destination):
     size = sum(p.st_size for p in state.file_stats(source) if stat.S_ISREG(p.st_mode))
     # The temporary tar and unpacked copy coexist, and the fetch includes new WAL.
     require_disk_headroom(destination.parent, 2 * size + 128 * 1024**2)
-    args = ['--no-password', '--pgdata=-', '--format=tar', '--wal-method=fetch', '--no-manifest']
+    args = ['--no-password', '--pgdata=-', '--format=tar', '--wal-method=fetch', '--no-manifest',
+            '--checkpoint=fast']  # a spread checkpoint can hold the deploy lock for minutes
     command = ['docker', 'exec', '--user', f'{owner.st_uid}:{owner.st_gid}', container]
     if container == 'nixos-hindsight':
         command += ['/app/api/.venv/bin/python', '-c', HINDSIGHT_PG, 'backup', *args]
