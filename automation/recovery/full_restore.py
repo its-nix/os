@@ -78,15 +78,19 @@ REBUILDABLE = ('t3/work/', 't3/home/.t3/worktrees/', 't3/home/.t3/caches/', 't3/
                'hindsight/codex/tmp/', 'hindsight/codex/.tmp/')
 
 
-def durable_paths(root, skip=()):
-    """Keep durable state, excluding rebuildable content and the account-wide Todoist token."""
+def durable_paths(root, skip=(), hot=False):
+    """Keep durable state, excluding rebuildable content and the account-wide Todoist token.
+
+    Hot capture (services running) skips SQLite sidecars and keeps only Redis's RDB. A cold
+    capture after a clean stop keeps every file, exactly as before.
+    """
     found = []
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         base = Path(directory)
         keep = []
         for name in dirnames:
             rel = (base / name).relative_to(root).as_posix() + '/'
-            if rel == 'todoist/token/' or rel[:-1] in skip or rel[:-1].startswith(REDIS_DATA + '/'):
+            if rel == 'todoist/token/' or rel[:-1] in skip or (hot and rel[:-1].startswith(REDIS_DATA + '/')):
                 continue
             found.append(base / name)
             if not rel.startswith(REBUILDABLE) and not (base / name).is_symlink():
@@ -95,27 +99,47 @@ def durable_paths(root, skip=()):
         for name in filenames:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if (rel not in skip and rel != 'todoist/token' and not sqlite_sidecar(path)
-                    and (not rel.startswith(REDIS_DATA + '/') or rel == REDIS_DUMP)):
+            if (rel not in skip and rel != 'todoist/token'
+                    and not (hot and (sqlite_sidecar(path)
+                                      or (rel.startswith(REDIS_DATA + '/') and rel != REDIS_DUMP)))):
                 found.append(path)
     return sorted(p for p in found if not p.relative_to(root).as_posix().startswith(REBUILDABLE))
 
 
+WAL_MAGIC = (b'\x37\x7f\x06\x82', b'\x37\x7f\x06\x83')
+JOURNAL_MAGIC = b'\xd9\xd5\x05\xf9\x20\xa1\x63\xd7'
+
+
+def _head(path, size):
+    """First bytes of a regular, non-symlink file; None for anything else (never blocks on a FIFO)."""
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, 'rb') as handle:
+        return handle.read(size)
+
+
 def sqlite_sidecar(path):
-    """A -wal/-shm/-journal file whose base file is a SQLite database (other files keep their names)."""
+    """A -wal/-shm/-journal file that belongs to a SQLite database; other files keep their names."""
     for suffix in SQLITE_SIDECARS:
-        if path.name.endswith(suffix):
-            base = path.with_name(path.name[:-len(suffix)])
-            try:
-                with base.open('rb') as handle:
-                    return handle.read(len(SQLITE_HEADER)) == SQLITE_HEADER or base.stat().st_size == 0
-            except OSError:
+        if path.name.endswith(suffix) and len(path.name) > len(suffix):
+            base = _head(path.with_name(path.name[:-len(suffix)]), len(SQLITE_HEADER))
+            if base is None:
                 return False
+            if base == SQLITE_HEADER:
+                return True
+            if base == b'':  # an empty base is SQLite only if the sidecar itself proves it
+                own = _head(path, 8) or b''
+                return (suffix == '-wal' and own[:4] in WAL_MAGIC) or (suffix == '-journal' and own == JOURNAL_MAGIC)
+            return False
     return False
 
 
-def file_stats(root):
-    for path in durable_paths(root):
+def file_stats(root, hot=True):
+    for path in durable_paths(root, hot=hot):
         try:
             yield path.lstat()
         except FileNotFoundError:
@@ -189,12 +213,14 @@ class HashingReader:
 
 def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
     root = Path(root).resolve()
+    hot = pg_copies is not None  # the cold creator passes no copies and captures stopped services as before
     pg_copies = pg_copies or {}
-    for name in (HINDSIGHT_DATA, TWENTY_DATA):
-        if name not in pg_copies and os.path.lexists(root / name):
-            raise Refusal('Live PostgreSQL data requires a staged base backup')
+    if hot:
+        for name in (HINDSIGHT_DATA, TWENTY_DATA):
+            if name not in pg_copies and os.path.lexists(root / name):
+                raise Refusal('Live PostgreSQL data requires a staged base backup')
     entries = [(path, path.relative_to(root).as_posix(), 'file')
-               for path in durable_paths(root, skip=pg_copies)]
+               for path in durable_paths(root, skip=pg_copies, hot=hot)]
     for rel, copy in pg_copies.items():
         entries.append((copy, rel, 'pg-basebackup'))
         entries.extend((p, rel + '/' + p.relative_to(copy).as_posix(), 'pg-basebackup')
@@ -244,7 +270,7 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
                     if not stat.S_ISREG(info.st_mode):
                         raise Refusal('Durable file changed type during capture')
                     member.mode, member.uid, member.gid = stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
-                    if method == 'file' and source.read(len(SQLITE_HEADER)) == SQLITE_HEADER:
+                    if hot and method == 'file' and source.read(len(SQLITE_HEADER)) == SQLITE_HEADER:
                         sqlite_backup(path, source, db_copy, check_space)
                         with db_copy.open('rb') as staged:
                             member.size = os.fstat(staged.fileno()).st_size
@@ -261,7 +287,8 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
             inventory[rel] = dict(record, capture_method=method,
                                   mode=member.mode & 0o777, uid=member.uid, gid=member.gid)
     require_state(inventory)
-    require_redis_dump(inventory)
+    if hot:
+        require_redis_dump(inventory)
     return inventory
 
 
@@ -394,8 +421,9 @@ def restore_bundle(payload, destination):
         raise Refusal('Restore destination must be empty')
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     count = restore(payload / 'snapshot.tar.gz', manifest, destination / 'state')
-    if manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']:
-        seed_redis_aof(destination / 'state' / REDIS_DUMP)
+    if (manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']
+            and not os.path.lexists(destination / 'state' / REDIS_DATA / 'appendonlydir')):
+        seed_redis_aof(destination / 'state' / REDIS_DUMP)  # hot captures carry only the RDB
     model = json.loads((payload / 'deployment.json').read_text())
     for service in model['services'].values():
         # A locally built image (T3) cannot be rebuilt from the old host's release path. The
