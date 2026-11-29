@@ -585,6 +585,17 @@ class VentureFactoryTests(unittest.TestCase):
         with sqlite3.connect(self.board_db()) as db:
             self.assertIsNone(db.execute("SELECT assignee FROM tasks WHERE id='polish'").fetchone()[0])
 
+    def test_release_refuses_a_constraint_card_also_marked_potential(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']
+        with sqlite3.connect(self.board_db()) as db:
+            db.execute("UPDATE tasks SET body=body || '\n\n## Potential\nNo baseline.' WHERE id=?", (first,))
+            self.assertRegex(db.execute('SELECT body FROM tasks WHERE id=?', (first,)).fetchone()[0], 'Current constraint')
+            db.execute("INSERT INTO tasks(id,status) VALUES ('other','ready')")
+        self.assertEqual(1, self.call('release', '--id', 'acme', first, 'other'))
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual(0, db.execute("SELECT count(*) FROM tasks WHERE assignee='acme'").fetchone()[0])
+
     def test_legacy_release_migrates_mission_and_respects_carried_blocked_reservation(self):
         self.assertEqual(0, self.create())
         first = self.manifest()['first_task']

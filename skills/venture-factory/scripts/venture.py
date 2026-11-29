@@ -753,6 +753,11 @@ def release_batch(db, lead, window, budget, ranked):
            for tid, card in cards.items()):
         raise Refusal('Board assignments changed during admission; retry release')
 
+    # The constraint card is the doctrine's top priority by definition; a Potential marker on it is a
+    # ranking error, and skipping it would silently let unrelated work through.
+    if any(CONSTRAINT.search(card['body'] or '') and POTENTIAL.search(card['body'] or '')
+           for card in cards.values() if card['status'] not in {'done', 'archived'}):
+        raise Refusal('A Current constraint card is also marked Potential; resolve the conflict before releasing')
     candidates = {tid for tid, card in cards.items()
                   if card['status'] in {'ready', 'todo', 'review'} and not card['assignee'] and tid not in reservations
                   and not POTENTIAL.search(card['body'] or '')}

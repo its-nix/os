@@ -17,7 +17,7 @@ A linked prerequisite takes 3 and 4 from the constraint card it unblocks.
 
 **Discovery qualifies.** The approved first mission, and any card whose evidence will *create* a missing baseline or customer path for the constraint (an interview, an offer test, a feasibility check, instrumenting the metric), passes 3 and 4 if it names which baseline or path it establishes. A venture can't measure what it hasn't started, so never park the only card that would start measuring.
 
-**Failing cards.** If any answer is no, add a `## Potential` heading with the reason to the card body and leave it unassigned. `venture.py release` never admits a card with that heading, whatever its rank or spare capacity. To revive it, remove the heading only once the card passes. Release never touches a card that is already running. If two answers are no on a running card, block it with the reason when its attempt ends, and add `## Potential`.
+**Failing cards.** If any answer is no, add a `## Potential` heading with the reason to the card body and leave it unassigned. `venture.py release` never admits a card with that heading, whatever its rank or spare capacity. To revive it, remove the heading only once the card passes. Never mark the `## Current constraint` card `## Potential`: if the constraint fails the test, move the constraint marker to the right card first. Release refuses a board where one card carries both. Release never touches a card that is already running. If two answers are no on a running card, block it with the reason when its attempt ends, and add `## Potential`.
 
 ## Rules
 - **D1 One constraint** [B 00:25, 12:47]. Exactly one card carries `## Current constraint`. CHARTER records its class:
