@@ -28,6 +28,7 @@ HINDSIGHT_DATA = 'hindsight/.pg0/instances/hindsight/data'
 TWENTY_DATA = 'twenty/db'
 REDIS_DATA = 'twenty/redis'
 REDIS_DUMP = REDIS_DATA + '/dump.rdb'
+MAX_REDIS_DUMP_AGE = 3600
 SQLITE_HEADER = b'SQLite format 3\x00'
 SQLITE_SIDECARS = ('-wal', '-shm', '-journal')
 # SQLite's POSIX VFS locks these database bytes, including in WAL mode.
@@ -269,6 +270,9 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
                     info = os.fstat(source.fileno())
                     if not stat.S_ISREG(info.st_mode):
                         raise Refusal('Durable file changed type during capture')
+                    if hot and rel == REDIS_DUMP and time.time() - info.st_mtime > MAX_REDIS_DUMP_AGE:
+                        raise Refusal('Redis dump.rdb has no fresh RDB save at capture')
+                    member.mtime = info.st_mtime
                     member.mode, member.uid, member.gid = stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
                     if hot and method == 'file' and source.read(len(SQLITE_HEADER)) == SQLITE_HEADER:
                         sqlite_backup(path, source, db_copy, check_space)

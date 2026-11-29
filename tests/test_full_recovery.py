@@ -321,6 +321,37 @@ sys.stdin.read()
             self.assertEqual(3, opened.call_count)
             self.assertEqual({'db', 'config.yaml'}, {p.name for p in path.parent.iterdir()})
 
+    def test_legacy_bundle_restores_without_capture_methods(self):
+        import tarfile
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            payload = Path(td) / 'bundle'
+            payload.mkdir()
+            hermes = Path(td) / 'hermes'
+            hermes.mkdir()
+            config = hermes / 'config.yaml'
+            config.write_text('model: legacy')
+            archive = payload / 'snapshot.tar.gz'
+            with tarfile.open(archive, 'w:gz') as tf:
+                tf.add(hermes, arcname='hermes')
+            files = {}
+            for path in (hermes, config):
+                info = path.stat()
+                entry = dict(mode=info.st_mode & 0o777, uid=info.st_uid, gid=info.st_gid)
+                if path.is_file():
+                    entry.update(type='file', size=info.st_size, sha256=recovery.digest(path))
+                else:
+                    entry.update(type='directory')
+                files[path.relative_to(td).as_posix()] = entry
+            deployment = payload / 'deployment.json'
+            deployment.write_text('{"services":{}}')
+            manifest = dict(schema_version=1, files=files, archive_sha256=recovery.digest(archive),
+                            deployment_sha256=recovery.digest(deployment))
+            (payload / 'manifest.json').write_text(json.dumps(manifest))
+            restored = Path(td) / 'restored'
+            recovery.restore_bundle(payload, restored)
+            self.assertEqual('model: legacy', (restored / 'state/hermes/config.yaml').read_text())
+
     def test_complete_restore_preserves_learning_and_controller_state(self):
         path = ROOT / 'automation/recovery/full_restore.py'
         self.assertTrue(path.exists(), 'Full-system recovery implementation is missing')

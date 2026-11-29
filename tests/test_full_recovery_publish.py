@@ -1,3 +1,5 @@
+from contextlib import closing
+import sqlite3
 import importlib.util
 import io
 import json
@@ -227,7 +229,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_capture_refuses_without_a_fresh_redis_dump_file(self):
         module = self.module()
-        for age in (None, 2 * module.MAX_REDIS_DUMP_AGE):
+        for age in (None, 2 * module.state.MAX_REDIS_DUMP_AGE):
             with self.subTest(age=age), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
                 (root / 'twenty/redis').mkdir(parents=True)
@@ -243,6 +245,24 @@ class CaptureTests(unittest.TestCase):
                     with self.assertRaisesRegex(module.Refusal, 'fresh RDB'):
                         with module.capture_lock(root, root, root / 'lock'):
                             self.fail('capture should be refused')
+
+    def test_dump_can_age_out_after_passing_preflight(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'live'
+            dump = root / module.state.REDIS_DUMP
+            dump.parent.mkdir(parents=True)
+            dump.write_bytes(b'dump')
+            (root / 'twenty/ENABLED').touch()
+            with patch.object(module, 'running', return_value=False), \
+                    patch.object(module, 'disk_used_percent', return_value=20), \
+                    patch.object(module, 'run', return_value='running'), \
+                    patch.object(module, 'refresh_redis_dump'):
+                with module.capture_lock(root, root, Path(td) / 'lock'):
+                    later = dump.stat().st_mtime + module.state.MAX_REDIS_DUMP_AGE + 1
+                    with patch.object(module.state.time, 'time', return_value=later), \
+                            self.assertRaisesRegex(module.Refusal, 'fresh RDB save at capture'):
+                        module.state.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
 
     def test_failed_bgsave_reports_the_old_save_time(self):
         module = self.module()
@@ -310,6 +330,14 @@ class CaptureTests(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
+            writer = sqlite3.connect(root / 'hermes/state.db')
+            self.addCleanup(writer.close)
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute('PRAGMA wal_autocheckpoint=0')
+            writer.execute('CREATE TABLE events (id INTEGER)')
+            writer.execute('INSERT INTO events VALUES (42)')
+            writer.commit()
+            self.assertGreater((root / 'hermes/state.db-wal').stat().st_size, 0)
             (root / 'twenty/db').chmod(0o700)
             model = {'services': {'hindsight': {'image': 'example-image'},
                                   'twenty-redis': {'image': 'example-redis'}}}
@@ -328,6 +356,11 @@ class CaptureTests(unittest.TestCase):
                     module.state.restore_bundle(payload, restored)
                     rows = manifest['files']
                     self.assertEqual(2, manifest['schema_version'])
+                    self.assertEqual('sqlite-backup', rows['hermes/state.db']['capture_method'])
+                    self.assertNotIn('hermes/state.db-wal', rows)
+                    self.assertNotIn('hermes/state.db-shm', rows)
+                    with closing(sqlite3.connect(restored / 'state/hermes/state.db')) as db:
+                        self.assertEqual([(42,)], db.execute('SELECT id FROM events').fetchall())
                     self.assertEqual('pg-basebackup', rows['twenty/db/PG_VERSION']['capture_method'])
                     self.assertEqual('pg-basebackup', rows[module.state.HINDSIGHT_DATA]['capture_method'])
                     self.assertEqual('file', rows['twenty/storage/attachment']['capture_method'])
