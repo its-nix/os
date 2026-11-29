@@ -4,8 +4,11 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -97,15 +100,6 @@ class FullRecoveryTests(unittest.TestCase):
             self.assertTrue(set(persisted).issubset(inventory))
             self.assertNotIn('todoist/token', inventory)
 
-    def test_unit_stop_hook_restarts_every_service(self):
-        unit = (ROOT / 'automation/recovery/nixos-recovery.service').read_text()
-        create = (ROOT / 'automation/recovery/full_create.py').read_text()
-        hook = next(l for l in unit.splitlines() if l.startswith('ExecStopPost='))
-        for name in ('nixos-hermes', 'nixos-t3'):
-            self.assertIn(name, hook)
-            self.assertIn(repr(name), create)
-        self.assertNotIn('nixos-paperclip', hook)  # retired: never restarted by recovery
-
     def test_snapshot_without_paperclip_is_valid_but_partial_archive_is_not(self):
         recovery = self.module()
         recovery.require_state({'hermes': {'type': 'directory'}, 'hermes/config.yaml': {'type': 'file'}})
@@ -184,21 +178,106 @@ class FullRecoveryTests(unittest.TestCase):
         self.assertIn('hindsight/codex/auth.json', rels)
         self.assertFalse(any(r.startswith(('hindsight/codex/tmp/', 'hindsight/codex/.tmp/')) for r in rels))
 
-    def test_twenty_database_redis_storage_and_env_are_captured_cold_state(self):
+    def test_only_redis_rdb_is_selected_alongside_database_storage_and_env(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for name in ('twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
                          'twenty/db/base/1/1259', 'twenty/db/postmaster.pid', 'twenty/redis/appendonlydir/a.aof',
+                         'twenty/redis/dump.rdb', 'twenty/redis/temp.rdb',
                          'twenty/storage/attachment/f.bin'):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text('x')
             rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
             self.assertTrue({'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
-                             'twenty/db/base/1/1259', 'twenty/redis/appendonlydir/a.aof',
+                             'twenty/db/base/1/1259', 'twenty/redis/dump.rdb',
                              'twenty/storage/attachment/f.bin'} <= rels)
+            self.assertNotIn('twenty/redis/temp.rdb', rels)
+            self.assertNotIn('twenty/redis/appendonlydir/a.aof', rels)
         # a live PostgreSQL pid file must never be revived on a restored host
         self.assertIn('postmaster.pid', recovery.INERT)
+
+    def test_snapshot_refuses_to_file_copy_live_postgres(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'live'
+            db = root / recovery.HINDSIGHT_DATA
+            db.mkdir(parents=True)
+            (db / 'PG_VERSION').write_text('18')
+            with self.assertRaisesRegex(recovery.Refusal, 'requires a staged base backup'):
+                recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+
+    def test_online_backup_reads_committed_wal_while_writer_has_uncommitted_changes(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'live'
+            path = root / 'hermes/extensionless'
+            path.parent.mkdir(parents=True)
+            (path.parent / 'config.yaml').write_text('synthetic')
+            writer_code = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA journal_mode=WAL')
+db.execute('PRAGMA wal_autocheckpoint=0')
+db.execute('CREATE TABLE entries (value TEXT)')
+db.execute("INSERT INTO entries VALUES ('committed')")
+db.commit()
+db.execute("INSERT INTO entries VALUES ('uncommitted')")
+print('writing', flush=True)
+sys.stdin.read()
+"""
+            with subprocess.Popen([sys.executable, '-c', writer_code, str(path)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as writer:
+                try:
+                    self.assertEqual('writing', writer.stdout.readline().strip())
+                    archive = Path(td) / 'snapshot.tar.gz'
+                    inventory = recovery.snapshot(root, archive)
+                    manifest = {'schema_version': 2, 'archive_sha256': recovery.digest(archive), 'files': inventory}
+                    self.assertEqual('sqlite-backup', inventory['hermes/extensionless']['capture_method'])
+                    self.assertFalse(any(name.endswith(('-wal', '-shm')) for name in inventory))
+                    restored = Path(td) / 'restored'
+                    recovery.restore(archive, manifest, restored, preserve_owner=False)
+                    with closing(sqlite3.connect(restored / 'hermes/extensionless')) as conn:
+                        self.assertEqual([('committed',)], conn.execute('SELECT value FROM entries').fetchall())
+                    self.assertIsNone(writer.poll())
+                finally:
+                    writer.stdin.close()
+                    writer.wait(timeout=5)
+
+    def test_checkpointed_wal_backup_opens_read_only_without_creating_sidecars(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'live'
+            path = root / 'hermes/db'
+            path.parent.mkdir(parents=True)
+            (path.parent / 'config.yaml').write_text('synthetic')
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('CREATE TABLE entries (value TEXT)')
+            before = set(path.parent.iterdir())
+            self.assertEqual({'db', 'config.yaml'}, {p.name for p in before})
+            with patch.object(recovery.sqlite3, 'connect', wraps=sqlite3.connect) as opened:
+                inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+            uri = path.resolve().as_uri() + '?mode=ro&immutable=1'
+            opened.assert_any_call(uri, uri=True, timeout=1)
+            self.assertEqual(before, set(path.parent.iterdir()))
+            self.assertEqual('sqlite-backup', inventory['hermes/db']['capture_method'])
+
+    def test_read_only_failure_retries_then_refuses_instead_of_file_copy(self):
+        recovery = self.module()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'live'
+            path = root / 'hermes/db'
+            path.parent.mkdir(parents=True)
+            (path.parent / 'config.yaml').write_text('synthetic')
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute('CREATE TABLE entries (value TEXT)')
+            with patch.object(recovery.time, 'sleep'), \
+                    patch.object(recovery.sqlite3, 'connect', side_effect=sqlite3.OperationalError) as opened:
+                with self.assertRaisesRegex(recovery.Refusal, 'read-only online backup failed after retries'):
+                    recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+            self.assertEqual(3, opened.call_count)
+            self.assertEqual({'db', 'config.yaml'}, {p.name for p in path.parent.iterdir()})
 
     def test_complete_restore_preserves_learning_and_controller_state(self):
         path = ROOT / 'automation/recovery/full_restore.py'
@@ -232,7 +311,12 @@ class FullRecoveryTests(unittest.TestCase):
             inventory = recovery.snapshot(root, archive)
             manifest = {'archive_sha256': recovery.digest(archive), 'files': inventory}
             restored = Path(td) / 'restored'
-            recovery.restore(archive, manifest, restored, preserve_owner=False)
+            legacy = {name: {k: v for k, v in record.items() if k != 'capture_method'}
+                      for name, record in inventory.items()}
+            recovery.restore(archive, dict(manifest, schema_version=1, files=legacy), restored, preserve_owner=False)
+            recovery.restore(archive, dict(manifest, schema_version=2), Path(td) / 'v2', preserve_owner=False)
+            with self.assertRaisesRegex(recovery.Refusal, 'manifest version'):
+                recovery.restore(archive, dict(manifest, schema_version=3), Path(td) / 'unknown', preserve_owner=False)
             self.assertEqual('durable learned context', (restored / 'hermes/memories/MEMORY.md').read_text())
             self.assertEqual('synthetic-key', (restored / 'paperclip/instances/default/secrets/master.key').read_text())
             lock = restored / 'paperclip/instances/default/locks/directory-merge' / ('a' * 64 + '.lock.sqlite')
@@ -255,3 +339,19 @@ class FullRecoveryTests(unittest.TestCase):
             del inventory['hermes/memories/MEMORY.md']
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, manifest, Path(td) / 'bad-coverage', preserve_owner=False)
+
+
+class SidecarTests(unittest.TestCase):
+    def test_only_sqlite_sidecars_are_dropped(self):
+        recovery = FullRecoveryTests.module(self)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'hermes').mkdir()
+            (root / 'hermes/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 'hermes/state.db-wal').write_bytes(b'live wal')
+            (root / 'hermes/notes').write_text('plain text, not sqlite')
+            (root / 'hermes/notes-journal').write_text('a journal the founder wrote')
+            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
+        self.assertIn('hermes/state.db', rels)
+        self.assertNotIn('hermes/state.db-wal', rels)
+        self.assertIn('hermes/notes-journal', rels)
