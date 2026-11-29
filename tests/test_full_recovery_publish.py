@@ -225,6 +225,37 @@ class CaptureTests(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         module.fcntl.flock(worker, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
 
+    def test_capture_refuses_without_a_confirmed_fresh_redis_save(self):
+        module = self.module()
+        now = int(module.time.time())
+        for lastsave, reason in [(None, 'no LASTSAVE'), (now - 2 * module.MAX_REDIS_DUMP_AGE, 'stale')]:
+            with self.subTest(reason), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                (root / 'twenty').mkdir()
+                (root / 'twenty/ENABLED').write_text('')
+                with patch.object(module, 'running', return_value=False), \
+                        patch.object(module, 'disk_used_percent', return_value=20), \
+                        patch.object(module, 'run', return_value='running'), \
+                        patch.object(module, 'refresh_redis_dump', return_value=lastsave):
+                    with self.assertRaisesRegex(module.Refusal, 'fresh RDB'):
+                        with module.capture_lock(root, root, root / 'lock'):
+                            self.fail('capture should be refused')
+
+    def test_failed_bgsave_reports_the_old_save_time(self):
+        module = self.module()
+        def redis(argv, **kwargs):
+            if argv[-1] == 'BGSAVE':
+                raise module.Refusal('bgsave failed')
+            return '100'
+        with patch.object(module, 'run', side_effect=redis):
+            self.assertEqual(100, module.refresh_redis_dump())
+
+    def test_hindsight_helper_puts_bundled_pg0_libraries_on_the_loader_path(self):
+        module = self.module()
+        self.assertIn("os.environ['LD_LIBRARY_PATH']", module.HINDSIGHT_PG)
+        self.assertIn("install / 'lib'", module.HINDSIGHT_PG)
+        self.assertLess(module.HINDSIGHT_PG.index('LD_LIBRARY_PATH'), module.HINDSIGHT_PG.index('os.execv'))
+
     def test_twenty_probe_image_is_the_deployed_database_image(self):
         module = self.module()
         self.assertIn(module.TWENTY_DB_IMAGE, (ROOT / 'deploy/compose.yaml').read_text())
@@ -249,6 +280,8 @@ class CaptureTests(unittest.TestCase):
                 return 'test-revision'
             if argv[:2] == ['docker', 'inspect']:
                 return 'running'
+            if argv[3:] == ['redis-cli', 'LASTSAVE']:
+                return str(int(module.time.time()) + len(calls))  # advances after BGSAVE
             return ''
 
         def subprocess_run(argv, **kwargs):

@@ -206,12 +206,18 @@ def capture_lock(root, work, lock_path=None):
         if any(status != 'running' for status in statuses):
             raise Refusal('All OS services must be running before capture')
         if crm_enabled(root):
-            refresh_redis_dump()
+            saved = refresh_redis_dump()
+            # A failing BGSAVE would otherwise keep shipping one old dump.rdb while every check passes.
+            if saved is None or time.time() - saved > MAX_REDIS_DUMP_AGE:
+                raise Refusal('Redis has no confirmed fresh RDB save; check BGSAVE before relying on recovery')
         yield
 
 
+MAX_REDIS_DUMP_AGE = 3600
+
+
 def refresh_redis_dump(wait_seconds=60):
-    """Best effort: ask Redis for a fresh RDB so the capture is not up to an hour old. No restart."""
+    """Ask Redis for a fresh RDB without restarting it; return the last save time, or None if unknown."""
     def lastsave():
         try:
             return int(run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'LASTSAVE']).strip())
@@ -219,17 +225,18 @@ def refresh_redis_dump(wait_seconds=60):
             return None
     before = lastsave()
     if before is None:
-        return
+        return None
     try:
         run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'BGSAVE'])
     except (Refusal, subprocess.SubprocessError, OSError):
-        return
+        return before
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         current = lastsave()
         if current is not None and current > before:
-            return
+            return current
         time.sleep(1)
+    return before
 
 
 # Read pg0 credentials where they already live. Neither the password nor the login
@@ -240,7 +247,10 @@ from pathlib import Path
 instance = Path('/var/lib/hindsight/.pg0/instances/hindsight')
 config = json.loads((instance / 'instance.json').read_text())
 data = instance / 'data'
-bin_dir = Path(config['installation_dir']) / config['version'] / 'bin'
+install = Path(config['installation_dir']) / config['version']
+bin_dir = install / 'bin'
+# pg0 puts its bundled ICU/libxml2 on the loader path before starting PostgreSQL; so must we.
+os.environ['LD_LIBRARY_PATH'] = ':'.join(filter(None, [str(install / 'lib'), os.environ.get('LD_LIBRARY_PATH')]))
 if sys.argv[1] == 'backup':
     pid = (data / 'postmaster.pid').read_text().splitlines()
     if not pid[4].startswith('/'):
