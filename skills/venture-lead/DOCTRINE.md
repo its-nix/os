@@ -13,7 +13,11 @@ reach → leads → qualified → close rate → price → cash collected → de
 3. **Measure.** A source system holds a baseline that the card's evidence will change.
 4. **Path.** Its output reaches a customer through a founder-approved path within the decision window. Raising delivery capacity or retention for paying customers counts.
 
-A linked prerequisite takes 3 and 4 from the constraint card it unblocks. If any answer is no, label the card `potential` and leave it unassigned. If two answers are no on a card already in progress, stop it and record why.
+A linked prerequisite takes 3 and 4 from the constraint card it unblocks.
+
+**Discovery qualifies.** The approved first mission, and any card whose evidence will *create* a missing baseline or customer path for the constraint (an interview, an offer test, a feasibility check, instrumenting the metric), passes 3 and 4 if it names which baseline or path it establishes. A venture can't measure what it hasn't started, so never park the only card that would start measuring.
+
+**Failing cards.** If any answer is no, add a `## Potential` heading with the reason to the card body and leave it unassigned. `venture.py release` never admits a card with that heading, whatever its rank or spare capacity. To revive it, remove the heading only once the card passes. Release never touches a card that is already running. If two answers are no on a running card, block it with the reason when its attempt ends, and add `## Potential`.
 
 ## Rules
 - **D1 One constraint** [B 00:25, 12:47]. Exactly one card carries `## Current constraint`. CHARTER records its class:
@@ -22,7 +26,7 @@ A linked prerequisite takes 3 and 4 from the constraint card it unblocks. If any
   - `model`: gross profit or cash is too thin to fund either.
 
   Re-test the class whenever a metric moves. Never run a pass with two constraints, or with none unless the reason is recorded.
-- **D2 Constraint first** [B 01:06]. Rank cards on the constraint's link first. Never rank a `potential` card above the constraint card.
+- **D2 Constraint first** [B 01:06]. Rank cards on the constraint's link first. Pass only cards that pass the money test to release. Release enforces this for cards marked `## Potential`.
 - **D3 Inversion** [B 02:09]. When there are more eligible cards than budget, ask which 1–2 activities would zero revenue if you stopped them, and protect those. Never start a new initiative while one of them has a blocked card.
 - **D4 Eliminate before adding** [B 02:53, 04:10]. Delete the work first. Then make it deterministic, then delegate it. Only then request cost, as a founder-gated request. Never add cost first.
 - **D5 Fewer is faster** [A 03:30]. Spend most of the day's releases on the constraint link. Touch at most two links of the money chain per day.
