@@ -225,18 +225,21 @@ class CaptureTests(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         module.fcntl.flock(worker, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
 
-    def test_capture_refuses_without_a_confirmed_fresh_redis_save(self):
+    def test_capture_refuses_without_a_fresh_redis_dump_file(self):
         module = self.module()
-        now = int(module.time.time())
-        for lastsave, reason in [(None, 'no LASTSAVE'), (now - 2 * module.MAX_REDIS_DUMP_AGE, 'stale')]:
-            with self.subTest(reason), tempfile.TemporaryDirectory() as td:
+        for age in (None, 2 * module.MAX_REDIS_DUMP_AGE):
+            with self.subTest(age=age), tempfile.TemporaryDirectory() as td:
                 root = Path(td)
-                (root / 'twenty').mkdir()
+                (root / 'twenty/redis').mkdir(parents=True)
                 (root / 'twenty/ENABLED').write_text('')
+                if age:  # a recent LASTSAVE (e.g. after a restart) must not vouch for an old file
+                    dump = root / 'twenty/redis/dump.rdb'
+                    dump.write_text('old')
+                    os.utime(dump, (module.time.time() - age,) * 2)
                 with patch.object(module, 'running', return_value=False), \
                         patch.object(module, 'disk_used_percent', return_value=20), \
                         patch.object(module, 'run', return_value='running'), \
-                        patch.object(module, 'refresh_redis_dump', return_value=lastsave):
+                        patch.object(module, 'refresh_redis_dump', return_value=int(module.time.time())):
                     with self.assertRaisesRegex(module.Refusal, 'fresh RDB'):
                         with module.capture_lock(root, root, root / 'lock'):
                             self.fail('capture should be refused')

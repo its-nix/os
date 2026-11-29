@@ -206,10 +206,12 @@ def capture_lock(root, work, lock_path=None):
         if any(status != 'running' for status in statuses):
             raise Refusal('All OS services must be running before capture')
         if crm_enabled(root):
-            saved = refresh_redis_dump()
-            # A failing BGSAVE would otherwise keep shipping one old dump.rdb while every check passes.
-            if saved is None or time.time() - saved > MAX_REDIS_DUMP_AGE:
-                raise Refusal('Redis has no confirmed fresh RDB save; check BGSAVE before relying on recovery')
+            refresh_redis_dump()
+            # Judge the file actually archived: LASTSAVE resets on restart, and a failing BGSAVE would
+            # otherwise keep shipping one old dump.rdb while every check passes.
+            dump = root / 'twenty/redis/dump.rdb'
+            if not dump.is_file() or time.time() - dump.stat().st_mtime > MAX_REDIS_DUMP_AGE:
+                raise Refusal('Redis dump.rdb is missing or has no fresh RDB save; check BGSAVE before relying on recovery')
         yield
 
 
