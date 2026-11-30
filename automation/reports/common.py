@@ -5,7 +5,7 @@ so the output is stable enough for snapshot tests. Every piece of text that reac
 page goes through `esc()`; URLs only become links when they are plain https GitHub URLs.
 """
 
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from html import escape
 import os
 from pathlib import Path
