@@ -1,0 +1,50 @@
+{
+ "repos": {
+  "its-nix/os": {
+   "prs": [
+     {"number": 201, "title": "Green one", "isDraft": false, "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "author": {"login": "builder"}, "updatedAt": "2026-11-30T09:00:00Z", "reviewDecision": ""},
+     {"number": 202, "title": "<script>alert(1)</script> \"onmouseover=x", "isDraft": false, "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "author": {"login": "builder"}, "updatedAt": "2026-11-30T09:00:00Z"},
+     {"number": 203, "title": "Waits for reviewer", "isDraft": false, "headRefOid": "cccccccccccccccccccccccccccccccccccccccc", "author": {"login": "builder"}},
+     {"number": 204, "title": "Needs the founder", "isDraft": false, "headRefOid": "dddddddddddddddddddddddddddddddddddddddd", "author": {"login": "builder"}},
+     {"number": 205, "title": "CI red", "isDraft": false, "headRefOid": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "author": {"login": "builder"}},
+     {"number": 206, "title": "Draft work", "isDraft": true, "headRefOid": "ffffffffffffffffffffffffffffffffffffffff", "author": {"login": "builder"}}
+   ],
+   "check_runs": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+     "total_count": 3,
+     "check_runs": [
+       {"id": 1, "name": "verify", "status": "completed", "conclusion": "success", "output": {"title": null, "summary": "long private summary"}},
+       {"id": 2, "name": "independent-review", "status": "completed", "conclusion": "failure", "output": {"title": "No reviewer available", "summary": "long private summary"}},
+       {"id": 3, "name": "independent-review", "status": "completed", "conclusion": "success", "output": {"title": "APPROVE by codex", "summary": "long private summary"}}
+     ]
+    },
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+     "check_runs": [
+       {"id": 4, "name": "verify", "status": "completed", "conclusion": "success", "output": {"title": null, "summary": "long private summary"}},
+       {"id": 5, "name": "independent-review", "status": "completed", "conclusion": "failure", "output": {"title": "REQUEST_CHANGES by claude", "summary": "long private summary"}}
+     ]
+    },
+    "cccccccccccccccccccccccccccccccccccccccc": {
+     "check_runs": [
+       {"id": 6, "name": "verify", "status": "completed", "conclusion": "success", "output": {"title": null, "summary": "long private summary"}},
+       {"id": 7, "name": "independent-review", "status": "completed", "conclusion": "failure", "output": {"title": "Head moved", "summary": "long private summary"}}
+     ]
+    },
+    "dddddddddddddddddddddddddddddddddddddddd": {
+     "check_runs": [
+       {"id": 8, "name": "verify", "status": "completed", "conclusion": "success", "output": {"title": null, "summary": "long private summary"}},
+       {"id": 9, "name": "independent-review", "status": "completed", "conclusion": "failure", "output": {"title": "Founder approval required", "summary": "long private summary"}}
+     ]
+    },
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": {
+     "check_runs": [
+       {"id": 10, "name": "verify", "status": "completed", "conclusion": "failure", "output": {"title": null, "summary": "long private summary"}},
+       {"id": 11, "name": "independent-review", "status": "in_progress", "conclusion": null, "output": {"title": null, "summary": "long private summary"}}
+     ]
+    },
+    "ffffffffffffffffffffffffffffffffffffffff": {"check_runs": []}
+   }
+  },
+  "its-nix/other": {"error": "command failed"}
+ }
+}
