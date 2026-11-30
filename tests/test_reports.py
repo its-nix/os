@@ -91,6 +91,12 @@ class HeadTests(unittest.TestCase):
 
 
 class DigestReportTests(SafetyMixin, unittest.TestCase):
+    def test_sparkline_preserves_unit_change_above_float_precision(self):
+        adjacent = [9007199254740992.0, 9007199254740993]
+        self.assertIn('points="4,24 116,4"', common.sparkline(adjacent, 'Metric'))
+        self.assertIn('points="4,4 116,24"', common.sparkline(adjacent[::-1], 'Metric'))
+
+
     def test_snapshot(self):
         html = digest_report.render_digest(load('digest-report.json'))
         assert_snapshot(self, 'digest.body.html', html)
