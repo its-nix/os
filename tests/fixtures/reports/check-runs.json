@@ -1,0 +1,45 @@
+{
+  "total_count": 3,
+  "check_runs": [
+    {
+      "id": 3,
+      "name": "verify",
+      "status": "completed",
+      "conclusion": "success",
+      "output": {
+        "title": null,
+        "summary": null
+      }
+    },
+    {
+      "id": 1,
+      "name": "independent-review",
+      "status": "completed",
+      "conclusion": "failure",
+      "output": {
+        "title": "Changes requested",
+        "summary": "The reviewer found 2 problems."
+      }
+    },
+    {
+      "id": 2,
+      "name": "independent-review",
+      "status": "completed",
+      "conclusion": "success",
+      "output": {
+        "title": "Approved",
+        "summary": "No blocking findings."
+      }
+    },
+    {
+      "id": 4,
+      "name": "lint-extra",
+      "status": "in_progress",
+      "conclusion": null,
+      "output": {
+        "title": null,
+        "summary": null
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""Show Me digest report: snapshot, escaping, determinism and digest.py wiring tests (stdlib only)."""
+"""Show Me reports: snapshot, escaping, determinism and digest wiring tests (stdlib only)."""
 
 import copy
 from html.parser import HTMLParser
@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 
-from automation.reports import common, digest_report
+from automation.reports import change_map, common, digest_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/fixtures/reports'
@@ -144,12 +144,117 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
         self.assertEqual(digest_report.render_digest(report), digest_report.render_digest(copy.deepcopy(report)))
 
 
+class ChangeMapTests(SafetyMixin, unittest.TestCase):
+    def render(self, **kw):
+        return change_map.build_change_map(load('compare.json'), load('check-runs.json'), load('pull.json'), **kw)
+
+    def test_snapshot(self):
+        html = self.render()
+        assert_snapshot(self, 'change-map.body.html', html)
+        self.assert_self_contained(html)
+
+    def test_model(self):
+        model = change_map.summarize(load('compare.json'), load('check-runs.json'), load('pull.json'))
+        self.assertEqual((12, 4 * 0 + 210 + 320 + 41 + 8 + 190 + 80 + 55 + 2 + 3 + 4 + 1, 6 + 1 + 2 + 3 + 1 + 2 + 12 + 0 + 0 + 0),
+                         (model['files'], model['add'], model['del'] + 0 * 1 + 0))
+        names = [area['name'] for area in model['areas']]
+        self.assertIn('automation/reports', names)
+        self.assertIn('skills/company-ops', names)
+        self.assertIn('(repo root)', names)
+        self.assertIn('.github/workflows', names)
+        self.assertEqual('ok', model['tests'][0])
+        self.assertEqual('medium', model['risk']['tier'])  # label beats the body line
+        self.assertEqual([row['name'] for row in model['checks']], ['independent-review', 'verify', 'lint-extra'])
+        self.assertEqual('ok', model['checks'][0]['state'])  # re-run with the higher id wins
+        self.assertEqual('pending', model['checks'][2]['state'])
+        self.assertFalse(model['truncated'])
+
+    def test_kinds_and_areas(self):
+        for path, kind in {'tests/test_x.py': 'tests', 'a/b.test.mjs': 'tests', 'deploy/reviewer/reviewer.test.mjs': 'tests',
+                           'tests/fixtures/x.json': 'tests', 'docs/a.json': 'docs', 'README.md': 'docs',
+                           'scripts/a.sh': 'code', 'nix-os.yaml': 'config', '.github/workflows/ci.yml': 'config'}.items():
+            self.assertEqual(kind, change_map.kind_of(path), path)
+        self.assertEqual('automation/reports', change_map.area_of('automation/reports/x.py'))
+        self.assertEqual('scripts', change_map.area_of('scripts/x.py'))
+        self.assertEqual('docs', change_map.area_of('docs/plans/x.md'))
+        self.assertEqual('(repo root)', change_map.area_of('README.md'))
+
+    def test_risk_sources_and_states(self):
+        pr = {'labels': [{'name': 'bug'}], 'body': 'Risk tier: T3\n'}
+        self.assertEqual('T3', change_map.risk_tier(pr))
+        self.assertEqual('T1', change_map.risk_tier(pr, 'T1'))
+        self.assertIsNone(change_map.risk_tier({'body': 'no risk here, norisk: x'}))
+        self.assertEqual('high', change_map.risk_tier({'labels': ['risk/high']}))
+        self.assertEqual(['bad', 'warn', 'ok', 'unknown'],
+                         [change_map.risk_state(t) for t in ('T3', 'medium', 'low', 'purple')])
+        self.assertIn('Risk tier: not set', change_map.build_change_map({}, {}, {}))
+
+    def test_checks_gate_semantics(self):
+        compare = load('compare.json')
+        red = {'check_runs': [{'id': 1, 'name': 'verify', 'status': 'completed', 'conclusion': 'failure'}]}
+        html = change_map.build_change_map(compare, red, {})
+        self.assertIn('Required checks not green', html)
+        self.assertIn('Not reported', html)  # independent-review missing
+        green = {'check_runs': [{'id': i, 'name': n, 'status': 'completed', 'conclusion': 'success'}
+                                for i, n in enumerate(change_map.REQUIRED_CHECKS)]}
+        self.assertIn('Required checks green', change_map.build_change_map(compare, green, {}))
+        # a bare list (gh api --jq '.check_runs') is accepted too
+        self.assertIn('Required checks green', change_map.build_change_map(compare, green['check_runs'], {}))
+
+    def test_tests_vs_code_verdicts(self):
+        def verdict(*files):
+            rows = [{'filename': n, 'additions': a, 'deletions': 0, 'status': 'added'} for n, a in files]
+            return change_map.summarize({'files': rows}, {})['tests']
+        self.assertEqual('warn', verdict(('a.py', 5))[0])
+        self.assertEqual('ok', verdict(('a.py', 5), ('tests/test_a.py', 5))[0])
+        self.assertEqual('unknown', verdict(('README.md', 5))[0])
+
+    def test_truncation_and_caps(self):
+        rows = [{'filename': f'src/f{i}.py', 'additions': 1, 'deletions': 0, 'status': 'added'} for i in range(300)]
+        html = change_map.build_change_map({'files': rows}, {}, {})
+        self.assertIn('at most 300 files', html)
+        self.assertIn('+ 260 more files in this area', html)
+
+    def test_malformed_inputs_never_raise(self):
+        html = change_map.build_change_map({'files': [None, {'filename': 5}, {'filename': 'a', 'additions': 'x'}]},
+                                           {'check_runs': [None, {'name': 3}, {'name': 'v', 'id': 'z'}]}, {'labels': 5})
+        self.assertIn('</html>', html)
+
+    def test_escapes_malicious_pr_title_and_everything_else(self):
+        compare = copy.deepcopy(load('compare.json'))
+        compare['files'][0].update(filename=f'{EVIL}/x.py')
+        compare['files'][1].update(previous_filename=EVIL)
+        compare['html_url'] = 'javascript:alert(1)'
+        checks = copy.deepcopy(load('check-runs.json'))
+        checks['check_runs'][0]['name'] = EVIL
+        checks['check_runs'][1]['output'] = {'title': EVIL, 'summary': EVIL}
+        pr = copy.deepcopy(load('pull.json'))
+        pr.update(title=EVIL, html_url='javascript:alert(1)')
+        pr.update(user={'login': EVIL}, base={'ref': EVIL}, head={'ref': EVIL, 'sha': EVIL})
+        pr['labels'] = [{'name': EVIL}, {'name': 'risk:' + EVIL}]
+        html = change_map.build_change_map(compare, checks, pr, risk=EVIL)
+        self.assert_escaped(html)
+        self.assert_self_contained(html)
+        self.assertNotIn('javascript:', html)  # non-GitHub URLs never become links
+        body_title = change_map.build_change_map({}, {}, {'title': EVIL, 'body': 'Risk tier: <b>x</b>'})
+        self.assert_escaped(body_title)
+        self.assertNotIn('<b>x</b>', body_title)
+
+    def test_invisible_and_bidi_characters_are_stripped(self):
+        html = change_map.build_change_map({}, {}, {'title': 'safe‮gnp.exe\x00​'})
+        self.assertIn('safegnp.exe', html)
+        self.assertNotRegex(html, '[‮\x00​]')
+
+    def test_deterministic(self):
+        self.assertEqual(self.render(), self.render())
+
+
 class CommandLineTests(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, '-m', 'automation.reports', *args], cwd=ROOT,
                               capture_output=True, text=True)
 
-    def test_digest_command_writes_atomically(self):
+    def test_digest_and_pr_commands_write_atomically(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / 'nested/digest.html'
             result = self.run_cli('digest', '--report', str(FIXTURES / 'digest-report.json'), '--out', str(out))
@@ -157,6 +262,10 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual((FIXTURES / 'digest.body.html').read_text(), body_of(out.read_text()))
             self.assertEqual([out.name], [path.name for path in out.parent.iterdir()])
             self.assertEqual(0o644, out.stat().st_mode & 0o777)
+            result = self.run_cli('pr', '--compare', str(FIXTURES / 'compare.json'), '--checks',
+                                  str(FIXTURES / 'check-runs.json'), '--pr', str(FIXTURES / 'pull.json'), '--out', '-')
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual((FIXTURES / 'change-map.body.html').read_text(), body_of(result.stdout))
 
     def test_bad_inputs_fail_without_echoing_contents(self):
         with tempfile.TemporaryDirectory() as directory:
