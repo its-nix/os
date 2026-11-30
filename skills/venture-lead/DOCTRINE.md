@@ -49,7 +49,7 @@ A linked prerequisite takes 3 and 4 from the constraint card it unblocks.
 - **D14 Volume on the constraint** [B 16:00, 17:02]. When the constraint has been stable for two passes, ask what 10× this input would take. Turn the answers into backlog cards, plus a founder budget request if needed. Never exceed the manifest.
 - **D15 Repeat what works** [A 12:17]. When a founder-executed asset beats its baseline, draft variants for approval. One success is never approval for more.
 - **D16 Cadence sets pace** [A 10:23]. Surface founder decisions oldest first, with revenue-blocking ones on top. No nagging, and no follow-ups outside the queue.
-- **D17 Stop doing** [A 08:24, 05:27]. When a card matches the stop list, close or park it with a one-line reason. Never release it.
+- **D17 Stop doing** [A 08:24, 05:27]. When a card matches the stop list, handle it as a failing card (above) with a one-line reason: mark it `## Potential` if it was never released, or archive it if it was. Never release it.
 
 ## Stop list
 - no money link;
