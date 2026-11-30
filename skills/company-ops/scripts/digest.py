@@ -20,6 +20,7 @@ from health import (APPROVAL_STATES, BACKUP_MAX_AGE, DEPLOY_MAX_AGE, LIFECYCLES,
 DAY = timedelta(days=1)
 STATE = 'founder-digest.json'
 QUEUE = Path('/run/nix-approvals-status')
+REPORT_SCHEMA = 'nix.show-me.digest/v1'  # contract of automation/reports/digest_report.py
 ECONOMICS = {'revenue': 'Revenue', 'paying_customers': 'Paying customers', 'qualified_leads': 'Qualified leads'}
 OPERATIONS = {
     'new_leads': 'New leads', 'blocked': 'Blocked cards', 'pending': 'Pending decisions',
@@ -206,12 +207,36 @@ def table(labels, current, previous):
     return [*lines, '```']
 
 
-def build(home, now, previous):
+def venture_report(venture, lifecycle, labels, custom, values, previous, crm):
+    """Structured twin of the venture table for the optional HTML report (see automation/reports)."""
+    status = crm.get('status')
+    stages = object_(crm.get('stages'))
+    timings = [{'stage': stage, **{key: object_(object_(crm.get('stage_timings')).get(stage)).get(key)
+                for key in ('median_minutes', 'samples')}}
+               for stage in ('SCREENING', 'MEETING', 'PROPOSAL', 'CUSTOMER')
+               if object_(crm.get('stage_timings')).get(stage)]
+    return {'id': venture, 'lifecycle': lifecycle if lifecycle in LIFECYCLES else None,
+            'metrics': [{'key': key, 'label': label, 'value': values.get(key) if number(values.get(key)) else None,
+                         'previous': previous.get(key) if number(previous.get(key)) else None,
+                         'group': 'outcomes' if key in ECONOMICS or key in custom else 'operations'}
+                        for key, label in labels.items()],
+            'crm': {'status': status if status in ('ok', 'disabled') else 'unavailable',
+                    'stages': {stage: stages.get(stage) for stage in
+                               ('NEW', 'SCREENING', 'MEETING', 'PROPOSAL', 'CUSTOMER', 'LOST', 'OTHER')
+                               if number(stages.get(stage))} if status == 'ok' else {},
+                    'timings': timings if status == 'ok' else []}}
+
+
+def build(home, now, previous, report=None):
+    """Return (text, snapshot); a dict passed as `report` is also filled for the HTML renderer."""
     since = now - DAY
     lines = [f'# Founder scorecard · {now:%Y-%m-%d %H:%M} UTC',
              f'24 h activity window since {since:%Y-%m-%d %H:%M} UTC.']
     if stamp := parse(previous.get('at')):
         lines.append(f'Previous snapshot from {stamp:%Y-%m-%d %H:%M} UTC.')
+    if report is not None:
+        report.update(schema=REPORT_SCHEMA, generated_at=now.isoformat(), window_start=since.isoformat(),
+                      previous_at=stamp.isoformat() if stamp else None, ventures=[])
     snapshots, decisions = {}, []
     for path in sorted((home / 'ventures').glob('*/manifest.json')):
         venture = path.parent.name
@@ -242,6 +267,9 @@ def build(home, now, previous):
         labels = {**ECONOMICS, **custom, **OPERATIONS}
         snapshots[venture] = values
         lines.extend(table(labels, values, object_(object_(previous.get('ventures')).get(venture))))
+        if report is not None:
+            report['ventures'].append(venture_report(venture, lifecycle, labels, custom, values,
+                                                     object_(object_(previous.get('ventures')).get(venture)), crm))
         if crm.get('status') == 'ok':
             stages = object_(crm.get('stages'))
             lines.append('CRM stages · ' + ', '.join(f'{stage} {display_value(stages.get(stage))}'
@@ -261,8 +289,8 @@ def build(home, now, previous):
         lines.append('No venture manifests found.')
     if decisions:
         lines.extend(['', '## Pending decisions'])
-        for revenue, age, venture, step, task in sorted(
-                decisions, key=lambda row: (not row[0], -(row[1] if row[1] is not None else -1), row[2])):
+        decisions = sorted(decisions, key=lambda row: (not row[0], -(row[1] if row[1] is not None else -1), row[2]))
+        for revenue, age, venture, step, task in decisions:
             flag = ' · revenue blocker' if revenue else ''
             todoist = f' · Todoist task {task}' if task else ''
             age_label = f'{round(age, 2):g} h' if age is not None else 'age unavailable'
@@ -272,29 +300,84 @@ def build(home, now, previous):
                   {'incidents': incidents}, object_(previous.get('health')))])
     lines.extend(f'- {flag}' for flag in flags)
     lines.append(f'Last verified deployed revision · {revision[:12] if revision else "unavailable"}')
-    if drift := code_drift(home):
+    drift = code_drift(home)
+    if drift:
         lines.append(drift)
+    if report is not None:
+        report.update(decisions=[{'venture': name, 'age_hours': round(age, 2) if age is not None else None,
+                                  'revenue_blocking': revenue, 'step': step, 'task': task}
+                                 for revenue, age, name, step, task in decisions],
+                      health={'incidents': incidents, 'flags': flags, 'revision': revision[:12] if revision else None,
+                              'previous': object_(previous.get('health')).get('incidents'),
+                              'notes': [drift] if drift else []})
     return '\n'.join(lines), {'at': now.isoformat(), 'ventures': snapshots, 'health': {'incidents': incidents}}
+
+
+def renderer_path():
+    directory = Path(__file__).resolve().parent
+    if directory.parts[-2:] != ('company-ops', 'scripts'):
+        raise ValueError('HTML reports need the repository checkout (run digest.py from the release, not scripts/nix-os)')
+    root = str(directory.parents[2])
+    if root not in sys.path:
+        sys.path.append(root)
+
+
+def html_target(path, state):
+    if path == '-':
+        raise ValueError('--html needs a file path, not stdout')
+    target = Path(path)
+    if target.resolve() in (state.resolve(), state.with_suffix('.lock').resolve()):
+        raise ValueError('--html must not point at the digest snapshot or its lock')
+    if Path(__file__).resolve().parent.parts[-2:] != ('company-ops', 'scripts'):
+        return None  # the installed cron copy still prints its digest before reporting missing HTML support
+    renderer_path()
+    from automation.reports.common import existing_report
+    return existing_report(target)
+
+
+def write_html(report, path, expected):
+    renderer_path()
+    from automation.reports.common import write_atomic
+    from automation.reports.digest_report import render_digest
+    write_atomic(path, render_digest(report), expected=expected)
+
+
+def emit_html(report, path, expected):
+    """Write the HTML after the Discord text is out; a renderer failure never changes that text."""
+    if report is None:
+        return None
+    try:
+        write_html(report, path, expected)
+    except (OSError, ValueError, ImportError) as error:
+        print(f'HTML report not written: {error}', file=sys.stderr)
+        return 1
+    return None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--preview', action='store_true', help='Print the digest without advancing the snapshot')
     parser.add_argument('--at', help='Override the current UTC time for replay or fixtures (ISO 8601)')
+    parser.add_argument('--html', metavar='PATH', help='Also write a self-contained HTML page (use with --preview)')
     args = parser.parse_args(argv)
+    report = {} if args.html else None
     now = parse(args.at) if args.at else datetime.now(timezone.utc)
     if now is None:
         parser.error('expected an ISO 8601 timestamp')
     now = now.astimezone(timezone.utc)
     home = Path(os.environ.get('HERMES_HOME', '/opt/data'))
     state = home / STATE
+    try:
+        expected = html_target(args.html, state) if args.html else None
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(f'--html: {error}')
     if args.preview:
-        print(build(home, now, read_state(state) or {})[0])
-        return
+        print(build(home, now, read_state(state) or {}, report)[0])
+        return emit_html(report, args.html, expected)
     with state.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         previous = read_state(state) or {}
-        output, snapshot = build(home, now, previous)
+        output, snapshot = build(home, now, previous, report)
         if parse(previous.get('at')) is None or now > parse(previous['at']):
             with tempfile.NamedTemporaryFile(mode='w', dir=home, prefix='.founder-digest-', delete=False) as temp:
                 temporary = Path(temp.name)
@@ -305,7 +388,10 @@ def main(argv=None):
                 finally:
                     temporary.unlink(missing_ok=True)
     print(output)
+    return emit_html(report, args.html, expected)
 
 
 if __name__ == '__main__':
-    main()
+    status = main()
+    if status:
+        sys.exit(status)
