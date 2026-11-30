@@ -83,6 +83,60 @@ python3 deploy/verify/preview.py reap
 
 The reaper removes only expired containers bearing the preview owner, Compose service and matching project identity labels. It keeps images, networks and volumes. Preview creation and reaping are manual by default. An operator can schedule `reap` after enabling previews if unattended expiry is needed.
 
+## 2. Anti-slop quality gate with a ratchet
+
+Dex Horthy's *12 Rules for a Software Factory That Doesn't Ship Slop*,
+“Fight slop with lint rules” ([11:39–12:09](https://www.youtube.com/watch?v=-NFMsM2y0Vk&t=699s)),
+calls for lint rules that give agents mechanical feedback on
+recurring bad patterns. Ruff checks Python for complexity above 12, unused code,
+bug-prone constructs, redundant branches, broad catches, exception-driven control
+flow and outdated idioms such as `%` formatting. For `.mjs` modules, the gate runs
+`node --check` and seven ESLint rules covering complexity, unused variables,
+unreachable code, empty blocks and related patterns. ESLint runs at a pinned
+version through `npx`, with no repository package or lockfile.
+
+`quality/baseline.json` records violation counts per file and rule. A new file
+starts at zero, including when a file is renamed. A decrease passes and prints
+the tighter baseline. Commit the decrease with the code so future changes use the
+lower allowance. PR CI also compares the committed baseline with the PR base to
+prevent upward edits to the allowances. The first adoption starts from the
+generated baseline. Inline suppression directives do not change the counts.
+
+The `ci.yml` workflow calls `quality.yml` and includes its result in the required
+`verify` check. The gate takes effect on merge and runs on GitHub-hosted runners.
+
+### Run locally
+
+With Python 3.11, Node 24 and npm available, install Ruff in an activated virtual
+environment and run the same check as CI.
+
+```bash
+python3 -m pip install ruff==0.15.12
+python3 -I scripts/quality_ratchet.py
+python3 -I scripts/quality_ratchet.py --update
+```
+
+Use `--update` to create the initial baseline or record a decrease. It rejects
+increases against an existing baseline. To locate the violations for a reported
+file and rule, run `ruff check --ignore-noqa PATH`, `node --check PATH`, or
+`npx --yes eslint@9.39.2 --config quality/eslint.config.mjs PATH` from the root.
+
+### Enable in a venture repository
+
+Copy `ruff.toml`, `quality/eslint.config.mjs` and `scripts/quality_ratchet.py` from
+the revision you plan to call. Generate and commit your repository's own baseline
+with `--update`. Add the job below to a caller workflow and include `quality` in
+the `needs` of your required status job. Replace the placeholder with the full
+commit SHA containing this workflow in `its-nix/os`.
+
+```yaml
+jobs:
+  quality:
+    permissions:
+      contents: read
+    uses: its-nix/os/.github/workflows/quality.yml@<full-os-commit-sha>
+```
+
 ## 1. Event to work router
 
 **Rule: forward pressure** (talk [04:03–04:24]). Incidents and requests should arrive as proposed fixes, not stack traces.
