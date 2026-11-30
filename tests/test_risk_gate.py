@@ -1,6 +1,6 @@
 """Risk-tiered change gate: classifier, PR body checker, CLI and post-merge sampling."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
 import os
@@ -299,10 +299,11 @@ class WorkflowStepTests(unittest.TestCase):
         run, summary, output = self.run_step(self.trusted_base(), head, '')
         self.assertEqual(classify.GATE_FAILED, run.returncode, run.stdout + run.stderr)
         self.assertIn('`deploy-recovery` (high)', summary)
+        self.assertEqual('tier=high\n', output)
 
 
 class SamplingTests(unittest.TestCase):
-    NOW = datetime(2026, 11, 30, 8, tzinfo=timezone.utc)
+    NOW = datetime(2026, 11, 30, 8, tzinfo=UTC)
 
     @classmethod
     def setUpClass(cls):
@@ -339,7 +340,7 @@ class SamplingTests(unittest.TestCase):
 
 
 class DigestWiringTests(unittest.TestCase):
-    NOW = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+    NOW = datetime(2026, 11, 24, 8, tzinfo=UTC)
 
     def run_digest(self, gh_rows):
         with tempfile.TemporaryDirectory() as directory:

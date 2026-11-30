@@ -97,7 +97,7 @@ To repeat the measurement, run `classify.py` over `git diff --no-renames <sha>~1
 
 **Rollback.** Revert the squash commit.
 
-- `verify` goes back to requiring only `evaluate`, the `risk` and `high-stakes` jobs disappear, and edits stop re-running CI.
+- `verify` goes back to requiring `evaluate` and `quality`, the `risk` and `high-stakes` jobs disappear, and edits stop re-running CI.
 - The reviewer drops the tier after its container is recreated.
 - The digest loses the sampling line.
 - No state is written anywhere, so there is nothing to migrate or restore.

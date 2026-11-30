@@ -1511,7 +1511,7 @@ test('risk rules reject entries the Python classifier also rejects', () => {
   const base = { id: 'x', tier: 'high', reason: 'r', paths: ['a/**'] };
   for (const bad of [{ ...base, patch: '(?i)secret' }, { ...base, patch: '(?<=a)b' }, { ...base, tier: 'low' },
     { ...base, reason: ' ' }, { ...base, typo: 1 }, { id: 'x', tier: 'high', reason: 'r' }, { ...base, paths: [''] },
-    { ...base, patch: '(' }, { ...base, id: 'Bad Id' }, { ...base, migration_plan: 'yes' }]) {
+    { ...base, patch: '(' }, { ...base, id: 'Bad Id' }, { ...base, id: 1 }, { ...base, migration_plan: 'yes' }]) {
     assert.throws(() => compileRiskRules(JSON.stringify({ version: 1, rules: [bad] })), undefined, JSON.stringify(bad));
   }
   assert.throws(() => compileRiskRules(JSON.stringify({ version: 1, rules: [base, base] })));

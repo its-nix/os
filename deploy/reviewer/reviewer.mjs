@@ -351,6 +351,21 @@ export function riskGlob(pattern) {
   return new RegExp(`^${out}$`);
 }
 
+function validateRiskRule(rule, ids) {
+  if (!rule || typeof rule !== 'object' || Object.keys(rule).some((key) => !RISK_RULE_KEYS.has(key))) {
+    throw new Error('Invalid risk rule object');
+  }
+  if (typeof rule.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(rule.id) || ids.has(rule.id)) {
+    throw new Error('Invalid or duplicate risk rule id');
+  }
+  if (!['medium', 'high'].includes(rule.tier) || typeof rule.reason !== 'string' || !rule.reason.trim()) {
+    throw new Error('Invalid risk rule tier or reason');
+  }
+  if (['migration_plan', 'ignore_case'].some((key) => key in rule && typeof rule[key] !== 'boolean')) {
+    throw new Error('Invalid risk rule flag');
+  }
+}
+
 export function compileRiskRules(text) {
   const data = JSON.parse(text);
   if (data?.version !== 1 || !Array.isArray(data.rules) || !data.rules.length) throw new Error('Unsupported risk rules');
@@ -360,14 +375,11 @@ export function compileRiskRules(text) {
     return value.map(riskGlob);
   };
   return data.rules.map((rule) => {
-    if (!rule || typeof rule !== 'object' || Object.keys(rule).some((key) => !RISK_RULE_KEYS.has(key)) ||
-        !/^[a-z0-9][a-z0-9-]{0,63}$/.test(rule.id) || ids.has(rule.id) || !['medium', 'high'].includes(rule.tier) ||
-        typeof rule.reason !== 'string' || !rule.reason.trim() ||
-        ![undefined, true, false].includes(rule.migration_plan) || ![undefined, true, false].includes(rule.ignore_case) ||
-        (rule.patch !== undefined && (typeof rule.patch !== 'string' || !rule.patch || rule.patch.replaceAll('(?:', '').includes('(?')))) {
-      throw new Error('Invalid risk rule');
-    }
+    validateRiskRule(rule, ids);
     ids.add(rule.id);
+    if (rule.patch !== undefined && (typeof rule.patch !== 'string' || !rule.patch || rule.patch.replaceAll('(?:', '').includes('(?'))) {
+      throw new Error('Invalid risk rule patch');
+    }
     const paths = strings(rule.paths);
     if (!paths.length && rule.patch === undefined) throw new Error('Invalid risk rule');
     return { id: rule.id, tier: rule.tier, reason: rule.reason.trim(), migrationPlan: rule.migration_plan === true,
