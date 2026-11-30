@@ -6,6 +6,7 @@ page goes through `esc()`; URLs only become links when they are plain https GitH
 """
 
 from datetime import datetime, UTC
+from fractions import Fraction
 from html import escape
 import os
 from pathlib import Path
@@ -185,11 +186,12 @@ def sparkline(values, label):
     if len(points) < 2:
         return ''
     width, height, pad = 120, 28, 4
-    low, high = min(points), max(points)
+    # Preserve differences between adjacent integers when another sample is a float.
+    low, high = Fraction(min(points)), Fraction(max(points))
     step = (width - 2 * pad) / (len(points) - 1)
     coords = []
     for index, value in enumerate(points):
-        y = height / 2 if high == low else height - pad - (value - low) / (high - low) * (height - 2 * pad)
+        y = height / 2 if high == low else height - pad - float((Fraction(value) - low) / (high - low)) * (height - 2 * pad)
         coords.append((pad + index * step, y))
     text = f'{label}: {len(points)} points, from {fmt(points[0])} to {fmt(points[-1])}'
     path = ' '.join(f'{_n(x)},{_n(y)}' for x, y in coords)
