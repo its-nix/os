@@ -217,6 +217,20 @@ jobs:
     uses: its-nix/os/.github/workflows/quality.yml@<full-os-commit-sha>
 ```
 
+## 5. Session & outcome ledger
+
+From [Dex Horthy's talk](https://ai.engineer/talks/-NFMsM2y0Vk-12-rules-software-factory-that-doesnt-ship), [12:24–13:10]: "learn from past sessions" and "unify your forge". The factory cannot improve what it does not measure. Before this change, T3 sessions, Hermes Kanban cards, GitHub PRs and reviews, deploys and reverts sat in separate stores with nothing linking them.
+
+[`automation/ledger/`](../automation/ledger/README.md) is a stdlib SQLite ledger with versioned migrations. It holds tables for cards, sessions, PRs and their heads, `independent-review` rounds, CI check runs, deploys and outcomes (reverts, incidents, follow-up fixes), with each outcome traced back to the PR that caused it. Three ingest adapters feed it, each a pure parser tested on fixtures. This PR ships the GitHub one, and the other two follow:
+
+- **GitHub:** PRs, check runs, verdict titles such as `APPROVE by codex`, `Revert` PRs and commits, and `vps` deployments.
+- **T3** (follow-up PR): session metadata only, through a documented contract or a read-only, allowlisted read of T3's state DB.
+- **Hermes Kanban** (follow-up PR): card status and timing only, through the native CLI.
+
+`python3 -m automation.ledger report --since 7d --json` reports review rounds per PR, time to merge, revert rate, escaped defects, per-builder and per-reviewer stats, and tokens and cost per merged PR where available. Its JSON shape is a stable contract (`schema_version` 1) for the HTML reports and the control plane.
+
+Shipped **disabled**: the `nixos-ledger` timer is source-only, deployment never installs it, and the database lives in `/var/lib/nix-ledger` outside the repository and recovery state. Enable and disable steps are in the [ledger README](../automation/ledger/README.md#enable-on-the-vps-operator-once).
+
 ## 7. Feature flags & experiments
 
 Dex Horthy, *12 Rules for a Software Factory That Doesn't Ship Slop* [12:09–12:24]. Ship behind a flag, test with internal users, and read evidence before widening exposure. The venture lead's [D11 and D15](../skills/venture-lead/DOCTRINE.md#rules) govern pricing and follow-up experiments. [Founder authority](AUTHORITY.md#founder-gated-external-actions) governs exposure to real users.
