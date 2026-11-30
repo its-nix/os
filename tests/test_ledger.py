@@ -239,6 +239,15 @@ class GitHubSyncTests(LedgerCase):
         self.assertEqual(dates, sorted(set(dates)))
         self.assertEqual([r[0] for r in self.conn.execute('SELECT number FROM prs WHERE number >= 300 ORDER BY number')],
                          list(range(300, 423)))
+        single_run = schema.connect(Path(self.tmp.name) / 'single-run.sqlite3')
+        self.addCleanup(single_run.close)
+        single_client = FakeClient(responses)
+        self.assertFalse(github.sync(single_run, single_client, REPO, NOW)['partial'])
+        queries = [(p['since'], p['page']) for path, p in single_client.calls if path.endswith('/issues')]
+        self.assertEqual(queries, seen_queries)
+        for table in ('prs', 'review_rounds', 'ci_runs', 'outcomes'):
+            query = f'SELECT * FROM {table} ORDER BY 1, 2'
+            self.assertEqual(self.conn.execute(query).fetchall(), single_run.execute(query).fetchall())
         add(423, NOW)
         existing = next(p for p in pulls if p['number'] == 301)
         existing.update(title='Edited after the initial sync', updated_at=common.iso(NOW))
