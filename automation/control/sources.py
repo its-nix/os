@@ -15,6 +15,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from . import normalize
@@ -123,7 +124,7 @@ def read_board_db(db_path, limit=OPEN_TASK_LIMIT):
             marks = ','.join('?' * len(CLOSED_STATUSES))
             sql = (f'SELECT {",".join(wanted)} FROM tasks WHERE LOWER(status) NOT IN ({marks}) '
                    'ORDER BY rowid DESC LIMIT ?')
-            rows = [dict(zip(wanted, r)) for r in conn.execute(sql, (*CLOSED_STATUSES, limit + 1))]
+            rows = [dict(zip(wanted, r, strict=True)) for r in conn.execute(sql, (*CLOSED_STATUSES, limit + 1))]
         finally:
             conn.close()
     except sqlite3.Error:
@@ -186,21 +187,21 @@ def read_github(repos, gh='gh', max_prs=50, run=run_command):
         try:
             prs = _json(run([gh, 'pr', 'list', '--repo', repo, '--state', 'open', '--limit', str(max_prs),
                              '--json', fields]))
-            if not isinstance(prs, list):
-                raise SourceUnavailable('unexpected pr list')
         except SourceUnavailable as exc:
             result[repo] = {'error': str(exc)}
+            continue
+        if not isinstance(prs, list):
+            result[repo] = {'error': 'unexpected pr list'}
             continue
         checks = {}
         for pr in prs:
             head = pr.get('headRefOid') if isinstance(pr, dict) else None
             if isinstance(head, str) and normalize.SHA.fullmatch(head.lower()):
-                try:
+                # Missing checks leave this PR waiting and the repository partial.
+                with suppress(SourceUnavailable):
                     checks[head.lower()] = _json(run([gh, 'api', '--method', 'GET',
                                                       f'repos/{repo}/commits/{head.lower()}/check-runs'
                                                       '?filter=latest&per_page=100']))
-                except SourceUnavailable:
-                    pass  # that PR is classified with no checks and the repo is marked partial
         result[repo] = {'prs': prs, 'check_runs': checks}
     return {'repos': result}
 
@@ -243,6 +244,7 @@ def collect(config, now, run=run_command):
             sections[name] = plan()
         except SourceUnavailable as exc:
             sections[name] = normalize.unavailable(str(exc))
-        except Exception as exc:  # a source bug must not take down the page
+        except (OSError, ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RuntimeError,
+                sqlite3.Error, subprocess.SubprocessError) as exc:
             sections[name] = normalize.unavailable(f'error: {type(exc).__name__}')
     return sections

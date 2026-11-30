@@ -4,14 +4,14 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from automation.control import contracts, normalize, render, sources
 from automation.control.__main__ import from_fixtures, main
 
 RAW = Path(__file__).parent / 'fixtures' / 'control' / 'raw'
-NOW = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
 
 
 def raw(name):

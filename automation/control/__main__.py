@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 if not __package__:  # run by path under `python3 -I`: import the package from this checkout
@@ -65,7 +65,7 @@ def main(argv=None):
     parser.add_argument('--print', action='store_true', help='print the snapshot JSON to stdout')
     parser.add_argument('--now', help='ISO 8601 time to evaluate against (tests)')
     args = parser.parse_args(argv)
-    now = normalize.parse_time(args.now) if args.now else datetime.now(timezone.utc)
+    now = normalize.parse_time(args.now) if args.now else datetime.now(UTC)
     if now is None:
         parser.error('--now must be ISO 8601')
     if args.config:
