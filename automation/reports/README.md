@@ -7,14 +7,17 @@ walls of agent text. Output is deterministic: same input, same bytes. Nothing he
 | Report | Entry point | Input |
 | --- | --- | --- |
 | Daily digest page | `python3 -m automation.reports digest --report R.json --out D.html`, or `digest.py --html` | `nix.show-me.digest/v1` JSON |
+| PR change map | `python3 -m automation.reports pr --compare C.json --checks K.json [--pr P.json] [--risk TIER] --out M.html` | raw `gh api` JSON |
 
-`--out -` prints to stdout. Library use: `render_digest(report)` is a pure function returning one HTML string.
-The per-PR change map is added by a stacked follow-up.
+`--out -` prints to stdout. Library use: `render_digest(report)` and `build_change_map(compare, checks, pr)`
+are pure functions returning one HTML string.
 
 ## Safety model
 
-* Every string from an input (venture ids, labels, flags, task ids) is HTML-escaped, stripped of control and
-  bidi-override characters, and length-clipped.
+* Every string from an input (PR titles and bodies, file names, check output, venture labels) is HTML-escaped,
+  stripped of control and bidi-override characters, and length-clipped. PR bodies are never rendered, only
+  scanned for a `Risk tier:` line.
+* Links are emitted only for `https://github.com/...` URLs; anything else is inert text.
 * A `Content-Security-Policy` meta (`default-src 'none'; style-src 'unsafe-inline'; img-src data:`) and
   `noindex` ship in every page, so even a missed escape could not run script or load a resource.
 * Report files are written atomically with private (0600) permissions; `digest.py --html` refuses stdout, its own
@@ -58,9 +61,25 @@ so the renderer asks for the generic `factory.series` / `factory.bars` shapes in
 The adapter is a few lines: map each per-day count to a `series` entry and each outcome total to a `bar`, add
 the result as `report["factory"]` before calling `render_digest`.
 
+## Change-map inputs
+
+```bash
+gh api repos/OWNER/REPO/compare/main...HEAD_SHA                          > compare.json
+gh api 'repos/OWNER/REPO/commits/HEAD_SHA/check-runs?filter=latest'      > check-runs.json
+gh api repos/OWNER/REPO/pulls/NUMBER                                     > pull.json      # optional
+```
+
+* Files are grouped by directory (two levels under `skills/`, `automation/`, `deploy/`, `profiles/`, `config/`,
+  `scripts/`), each with +/- bars, and classified as code, config, tests or docs. The tests-vs-code chip warns
+  when source changed without any test change. GitHub caps `compare` at 300 files; the page says when reached.
+* Risk tier, if present: `--risk`, else a `risk:<tier>` label, else a `Risk tier: <x>` line in the PR body.
+  `high`/`critical`/`T3`/`T4` read as action-needed, `medium`/`T2` as attention, `low`/`T0`/`T1` as OK;
+  other values show as neutral.
+* Checks: the `verify` and `independent-review` runs are listed first and gate the "Required checks green"
+  chip (a missing required check is "Not reported"). Re-runs keep the highest check-run id per name.
+
 ## Tests
 
-`tests/test_reports.py` holds a snapshot test (`tests/fixtures/reports/digest.body.html`; the shared head/CSS is
-asserted once), an escaping test with malicious input, a tag/attribute allowlist audit of every rendered page,
-and the `digest.py --html` wiring. After an intended
+`tests/test_reports.py` holds snapshot tests (`tests/fixtures/reports/*.expected.html`), a malicious-title escaping
+test, a tag/attribute allowlist audit of every rendered page, and the `digest.py --html` wiring. After an intended
 visual change run `UPDATE_SNAPSHOTS=1 python3 -m unittest tests.test_reports` and review the fixture diff.

@@ -19,6 +19,7 @@ import tempfile
 _INVISIBLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ud800-\udfff]')
 
 MARKER = 'nix-show-me-report'  # lets digest.py recognise its own earlier output before replacing it
+_GITHUB_URL = re.compile(r'https://github\.com/[A-Za-z0-9_./#?=&%:-]{1,300}')
 
 # state -> (glyph, label); glyphs and labels travel with the colour, never colour alone
 STATES = {'ok': ('✓', 'OK'), 'warn': ('!', 'Attention'), 'bad': ('✕', 'Action needed'),
@@ -115,6 +116,13 @@ def when(value):
     return f'{stamp:%Y-%m-%d %H:%M} UTC'
 
 
+def link(url, text):
+    """An anchor only for plain https GitHub URLs; otherwise inert escaped text."""
+    if isinstance(url, str) and _GITHUB_URL.fullmatch(url):
+        return f'<a href="{esc(url)}" rel="noopener noreferrer">{esc(text)}</a>'
+    return esc(text)
+
+
 def worst(states):
     return max(states, key=lambda state: RANK.get(state, 1), default='ok')
 
@@ -150,6 +158,26 @@ def pair_bar(value, previous, label):
     return (f'<svg class="bar" viewBox="0 0 100 11" preserveAspectRatio="none" role="img" '
             f'aria-label="{esc(label)}: now {fmt(value)}, previous {fmt(previous)}">'
             f'<rect class="track" width="100" height="11" rx="2"/>{rect(value, "fill", 0)}{rect(previous, "fill2", 6)}</svg>')
+
+
+def split_bar(adds, dels, maximum, label):
+    """Additions (green) then deletions (red), both scaled against the largest change in the set."""
+    scale = 100.0 / maximum if maximum > 0 else 0.0
+    wa = adds * scale if adds else 0.0
+    wd = dels * scale if dels else 0.0
+    if adds and wa < 1.5:
+        wa = 1.5
+    if dels and wd < 1.5:
+        wd = 1.5
+    if wa + wd > 100:
+        wa, wd = wa * 100 / (wa + wd), wd * 100 / (wa + wd)
+    body = '<rect class="track" width="100" height="8" rx="2"/>'
+    if wa:
+        body += f'<rect class="add" width="{_n(wa)}" height="8" rx="2"/>'
+    if wd:
+        body += f'<rect class="del" x="{_n(wa)}" width="{_n(wd)}" height="8" rx="2"/>'
+    return (f'<svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" '
+            f'aria-label="{esc(label)}">{body}</svg>')
 
 
 def sparkline(values, label):
