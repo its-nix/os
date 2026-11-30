@@ -176,6 +176,20 @@ def health_summary(home, now):
     return len(flags), flags, revision
 
 
+def code_drift(home):
+    history = Path(os.environ.get('NIX_DRIFT_HISTORY') or home / 'nix/code-drift.jsonl')
+    if not history.is_file():
+        return None
+    directory = Path(__file__).resolve().parent
+    if directory.parts[-2:] == ('company-ops', 'scripts'):
+        script = directory.parents[2] / 'automation/quality/metrics.py'
+    else:
+        script = directory / 'drift_metrics.py'
+    line = command_json([sys.executable, '-I', str(script), 'digest', '--repo', 'its-nix/os',
+                         '--history', str(history)], timeout=5)
+    return line if isinstance(line, str) else None
+
+
 def display_value(value):
     if not number(value):
         return 'unavailable'
@@ -258,6 +272,8 @@ def build(home, now, previous):
                   {'incidents': incidents}, object_(previous.get('health')))])
     lines.extend(f'- {flag}' for flag in flags)
     lines.append(f'Last verified deployed revision · {revision[:12] if revision else "unavailable"}')
+    if drift := code_drift(home):
+        lines.append(drift)
     return '\n'.join(lines), {'at': now.isoformat(), 'ventures': snapshots, 'health': {'incidents': incidents}}
 
 

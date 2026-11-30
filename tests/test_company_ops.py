@@ -57,6 +57,28 @@ class DigestTests(unittest.TestCase):
         self.assertIn('| Revenue | 12 | 0 | +12 |', second.stdout)
         self.assertEqual(second.stdout, self.run_digest(NOW + timedelta(days=1), '--preview').stdout)
 
+    def test_installed_digest_renders_drift_only_with_history(self):
+        installed = self.home / 'scripts/nix-os'
+        installed.mkdir(parents=True)
+        for name in ('digest.py', 'health.py'):
+            shutil.copyfile(SCRIPTS / name, installed / name)
+        shutil.copyfile(ROOT / 'automation/quality/metrics.py', installed / 'drift_metrics.py')
+        script = installed / 'digest.py'
+        path = self.home / 'nix/code-drift.jsonl'
+        path.parent.mkdir()
+        absent = self.run_digest(NOW, '--preview', script=script, NIX_DRIFT_HISTORY='')
+        self.assertEqual(0, absent.returncode, absent.stderr)
+        self.assertNotIn('code drift:', absent.stdout)
+        history = ''.join(json.dumps({sha * 40: {'repo': 'its-nix/os', 'p90_complexity': p90,
+                          'complex_functions_pct': pct}}) + '\n'
+                          for sha, p90, pct in [('a', 4, 0.5), ('b', 6, 2)])
+        path.write_text(history)
+        present = self.run_digest(NOW, '--preview', script=script, NIX_DRIFT_HISTORY='')
+        self.assertEqual(0, present.returncode, present.stderr)
+        self.assertEqual(absent.stdout.rstrip() + '\ncode drift: its-nix/os p90 cx 4→6, complex% 0.5→2\n',
+                         present.stdout)
+        self.assertEqual(history, path.read_text())
+
     def test_installed_digest_uses_venture_credentials_and_renders_crm(self):
         self.manifest.update(lead_profile='demo', integrations={'crm': {'enabled': True}})
         self.write('ventures/demo/manifest.json', self.manifest)

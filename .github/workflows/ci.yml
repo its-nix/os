@@ -69,6 +69,39 @@ jobs:
       - name: Diff whitespace
         run: git diff --check
 
+  drift:
+    if: github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule'))
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Report PR drift
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I automation/quality/metrics.py diff --repo "$GITHUB_REPOSITORY" \
+            --base="$BASE_SHA" --head="$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Capture main snapshot
+        if: github.event_name != 'pull_request'
+        run: |
+          python3 -I automation/quality/metrics.py snapshot --repo "$GITHUB_REPOSITORY" \
+            --revision="$GITHUB_SHA" > "$RUNNER_TEMP/code-drift.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: code-drift-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/code-drift.json
+          if-no-files-found: error
+
   verify:
     runs-on: ubuntu-latest
     needs: evaluate
