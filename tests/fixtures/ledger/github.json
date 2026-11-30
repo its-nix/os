@@ -1,0 +1,344 @@
+{
+ "/repos/its-nix/os/pulls": [
+  {
+   "number": 204,
+   "title": "fix: follow-up",
+   "body": "Builder: claude\nFixes-PR: #202\n\nSENTINEL-CONTENT-7f3",
+   "state": "open",
+   "draft": false,
+   "user": {
+    "login": "founder"
+   },
+   "base": {
+    "ref": "main"
+   },
+   "head": {
+    "sha": "ddddddddddddddddddddddddddddddddddddddd1"
+   },
+   "merge_commit_sha": null,
+   "created_at": "2026-11-28T08:00:00Z",
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-11-28T08:10:00Z"
+  },
+  {
+   "number": 203,
+   "title": "Revert \"feat: thing (#201)\"",
+   "body": "Reverts its-nix/os#201\n\nBuilder: claude\nSENTINEL-CONTENT-7f3",
+   "state": "closed",
+   "draft": false,
+   "user": {
+    "login": "founder"
+   },
+   "base": {
+    "ref": "main"
+   },
+   "head": {
+    "sha": "ccccccccccccccccccccccccccccccccccccccc1"
+   },
+   "merge_commit_sha": "3333333333333333333333333333333333333333",
+   "created_at": "2026-11-27T08:00:00Z",
+   "merged_at": "2026-11-27T08:30:00Z",
+   "closed_at": "2026-11-27T08:30:00Z",
+   "updated_at": "2026-11-27T08:31:00Z"
+  },
+  {
+   "number": 202,
+   "title": "fix: other",
+   "body": "Builder: codex\nSENTINEL-CONTENT-7f3",
+   "state": "closed",
+   "draft": false,
+   "user": {
+    "login": "founder"
+   },
+   "base": {
+    "ref": "main"
+   },
+   "head": {
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+   },
+   "merge_commit_sha": "2222222222222222222222222222222222222222",
+   "created_at": "2026-11-26T08:00:00Z",
+   "merged_at": "2026-11-26T09:00:00Z",
+   "closed_at": "2026-11-26T09:00:00Z",
+   "updated_at": "2026-11-26T09:01:00Z"
+  },
+  {
+   "number": 201,
+   "title": "feat: thing",
+   "body": "## What\nSENTINEL-CONTENT-7f3\n\nBuilder: Claude (Opus)\nCard: t_1234abcd\nFollow-up to: #150 (planned stacked PR, not a defect)",
+   "state": "closed",
+   "draft": false,
+   "user": {
+    "login": "founder"
+   },
+   "base": {
+    "ref": "main"
+   },
+   "head": {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+   },
+   "merge_commit_sha": "1111111111111111111111111111111111111111",
+   "created_at": "2026-11-25T10:00:00Z",
+   "merged_at": "2026-11-25T14:00:00Z",
+   "closed_at": "2026-11-25T14:00:00Z",
+   "updated_at": "2026-11-26T09:00:00Z"
+  },
+  {
+   "number": 150,
+   "title": "old",
+   "body": "Builder: codex",
+   "state": "closed",
+   "draft": false,
+   "user": {
+    "login": "founder"
+   },
+   "base": {
+    "ref": "main"
+   },
+   "head": {
+    "sha": "9999999999999999999999999999999999999999"
+   },
+   "merge_commit_sha": "8888888888888888888888888888888888888888",
+   "created_at": "2026-10-01T08:00:00Z",
+   "merged_at": "2026-10-01T09:00:00Z",
+   "closed_at": "2026-10-01T09:00:00Z",
+   "updated_at": "2026-11-01T09:00:00Z"
+  }
+ ],
+ "/repos/its-nix/os/pulls/201/commits": [
+  {
+   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+  },
+  {
+   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+  }
+ ],
+ "/repos/its-nix/os/pulls/202/commits": [
+  {
+   "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"
+  }
+ ],
+ "/repos/its-nix/os/pulls/203/commits": [
+  {
+   "sha": "ccccccccccccccccccccccccccccccccccccccc1"
+  }
+ ],
+ "/repos/its-nix/os/pulls/204/commits": [
+  {
+   "sha": "ddddddddddddddddddddddddddddddddddddddd1"
+  }
+ ],
+ "/repos/its-nix/os/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1/check-runs": {
+  "check_runs": [
+   {
+    "id": 11,
+    "name": "verify",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+    "status": "completed",
+    "conclusion": "success",
+    "external_id": "",
+    "app": {
+     "slug": "github-actions"
+    },
+    "output": {
+     "title": null,
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-25T10:01:00Z",
+    "completed_at": "2026-11-25T10:05:00Z",
+    "pull_requests": []
+   },
+   {
+    "id": 12,
+    "name": "independent-review",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+    "status": "completed",
+    "conclusion": "failure",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:201",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "REQUEST_CHANGES by codex",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-25T10:06:00Z",
+    "completed_at": "2026-11-25T10:20:00Z",
+    "pull_requests": []
+   }
+  ]
+ },
+ "/repos/its-nix/os/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2/check-runs": {
+  "check_runs": [
+   {
+    "id": 13,
+    "name": "independent-review",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+    "status": "completed",
+    "conclusion": "failure",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:201",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "No reviewer available",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-25T11:00:00Z",
+    "completed_at": "2026-11-25T11:01:00Z",
+    "pull_requests": []
+   },
+   {
+    "id": 14,
+    "name": "independent-review",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+    "status": "completed",
+    "conclusion": "success",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:201",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "APPROVE by codex",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-25T11:30:00Z",
+    "completed_at": "2026-11-25T11:45:00Z",
+    "pull_requests": []
+   },
+   {
+    "id": 15,
+    "name": "independent-review",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2",
+    "status": "completed",
+    "conclusion": "success",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:999",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "APPROVE by grok",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-25T11:30:00Z",
+    "completed_at": "2026-11-25T11:45:00Z",
+    "pull_requests": []
+   }
+  ]
+ },
+ "/repos/its-nix/os/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1/check-runs": {
+  "check_runs": [
+   {
+    "id": 21,
+    "name": "independent-review",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1",
+    "status": "completed",
+    "conclusion": "success",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:202",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "APPROVE by claude",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-26T08:10:00Z",
+    "completed_at": "2026-11-26T08:30:00Z",
+    "pull_requests": []
+   }
+  ]
+ },
+ "/repos/its-nix/os/commits/ccccccccccccccccccccccccccccccccccccccc1/check-runs": {
+  "check_runs": [
+   {
+    "id": 31,
+    "name": "independent-review",
+    "head_sha": "ccccccccccccccccccccccccccccccccccccccc1",
+    "status": "completed",
+    "conclusion": "success",
+    "external_id": "v3:ordinary:ffffffffffffffffffffffffffffffffffffffff:repo:its-nix/os:ref:main:pr:203",
+    "app": {
+     "slug": "nix-reviewer"
+    },
+    "output": {
+     "title": "APPROVE by grok",
+     "summary": "SENTINEL-CONTENT-7f3"
+    },
+    "started_at": "2026-11-27T08:05:00Z",
+    "completed_at": "2026-11-27T08:20:00Z",
+    "pull_requests": []
+   }
+  ]
+ },
+ "/repos/its-nix/os/commits/ddddddddddddddddddddddddddddddddddddddd1/check-runs": {
+  "check_runs": []
+ },
+ "/repos/its-nix/os/commits": [
+  {
+   "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+   "commit": {
+    "message": "Revert \"fix: other (#202)\"\n\nThis reverts commit 2222222222222222222222222222222222222222.",
+    "committer": {
+     "date": "2026-11-29T10:00:00Z"
+    }
+   }
+  },
+  {
+   "sha": "3333333333333333333333333333333333333333",
+   "commit": {
+    "message": "Revert \"feat: thing (#201)\" (#203)\n\nThis reverts commit 1111111111111111111111111111111111111111.",
+    "committer": {
+     "date": "2026-11-27T08:30:00Z"
+    }
+   }
+  }
+ ],
+ "/repos/its-nix/os/deployments": [
+  {
+   "id": 9002,
+   "sha": "2222222222222222222222222222222222222222",
+   "environment": "vps",
+   "created_at": "2026-11-26T09:02:00Z"
+  },
+  {
+   "id": 9001,
+   "sha": "1111111111111111111111111111111111111111",
+   "environment": "vps",
+   "created_at": "2026-11-25T14:05:00Z"
+  }
+ ],
+ "/repos/its-nix/os/deployments/9001/statuses": [
+  {
+   "state": "success",
+   "created_at": "2026-11-25T14:09:00Z"
+  }
+ ],
+ "/repos/its-nix/os/deployments/9002/statuses": [
+  {
+   "state": "failure",
+   "created_at": "2026-11-26T09:06:00Z"
+  }
+ ],
+ "/repos/its-nix/os/pulls/204": {
+  "number": 204,
+  "title": "fix: follow-up",
+  "body": "Builder: claude\nFixes-PR: #202\n\nSENTINEL-CONTENT-7f3",
+  "state": "open",
+  "draft": false,
+  "user": {
+   "login": "founder"
+  },
+  "base": {
+   "ref": "main"
+  },
+  "head": {
+   "sha": "ddddddddddddddddddddddddddddddddddddddd1"
+  },
+  "merge_commit_sha": null,
+  "created_at": "2026-11-28T08:00:00Z",
+  "merged_at": null,
+  "closed_at": null,
+  "updated_at": "2026-11-28T08:10:00Z"
+ }
+}

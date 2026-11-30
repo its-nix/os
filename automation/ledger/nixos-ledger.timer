@@ -1,0 +1,12 @@
+# Source only: deployment never installs or enables this timer. See automation/ledger/README.md.
+[Unit]
+Description=Hourly Nix session and outcome ledger collection
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=nixos-ledger.service
+
+[Install]
+WantedBy=timers.target
