@@ -13,6 +13,14 @@ from .common import read_json_file, write_atomic
 from .digest_report import render_digest
 
 
+def protect_inputs(output, **sources):
+    if output != '-':
+        target = Path(output).resolve()
+        for name, source in sources.items():
+            if source and target == Path(source).resolve():
+                raise ValueError(f'--out must not be the --{name} input file')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python3 -m automation.reports', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -22,8 +30,7 @@ def main(argv=None):
     digest.add_argument('--out', required=True)
     args = parser.parse_args(argv)
     try:
-        if args.out != '-' and Path(args.out).resolve() == Path(args.report).resolve():
-            raise ValueError('--out must not be the --report input file')
+        protect_inputs(args.out, report=args.report)
         html = render_digest(read_json_file(args.report))
         write_atomic(args.out, html)
     except (OSError, ValueError) as error:
