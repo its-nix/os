@@ -176,7 +176,9 @@ class FlagsTest(unittest.TestCase):
 
     def test_archive_refuses_fresh_or_externally_enabled_flags(self):
         cases = [(feature(), {"events": []}),
-                 (feature("2026-11-28", enabled=True), {"events": []}, [])]
+                 (feature("2026-11-28", enabled=True), {"events": []}, []),
+                 (feature("2026-11-28", enabled=True), {"events": []},
+                  [flags.internal_strategy({"internal-1"})])]
         for item, events, *strategies in cases:
             self.responses = [(200, {"features": [item]}), (200, events)] + [(200, s) for s in strategies]
             with self.assertRaises(flags.Refused):

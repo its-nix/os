@@ -162,21 +162,21 @@ def internal_strategy(users):
 def internal_audience(strategies):
     """Recognize only the exact, active built-in strategy shape this tool installs."""
     if len(strategies) != 1:
-        return set()
+        return None
     strategy = strategies[0]
     if (strategy.get("name") != "default" or strategy.get("title") != STRATEGY_TITLE
             or strategy.get("disabled") is not False
             or any(strategy.get(key) for key in ("parameters", "segments", "variants"))):
-        return set()
+        return None
     constraints = strategy.get("constraints") or []
     if len(constraints) != 1:
-        return set()
+        return None
     rule = constraints[0]
     if (rule.get("contextName") != "userId" or rule.get("operator") != "IN"
             or rule.get("inverted") or rule.get("caseInsensitive")):
-        return set()
+        return None
     values = rule.get("values")
-    return set(values) if isinstance(values, list) else set()
+    return set(values) if isinstance(values, list) and values else None
 
 
 class Policy:
@@ -300,7 +300,7 @@ class Policy:
             if environment["name"] == PRODUCTION:
                 strategies = self.api.request("GET", f"{FEATURES}/{name}/environments/{PRODUCTION}/strategies")
                 users = internal_audience(strategies)
-                if users and users <= self.allowlist():
+                if users is not None and users <= self.allowlist():
                     continue
             raise Refused("Flag may affect external users. Ask the founder before archiving.")
         self.api.request("DELETE", f"{FEATURES}/{name}")
