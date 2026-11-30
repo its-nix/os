@@ -12,7 +12,7 @@ the inputs (titles, bodies, file names, check output) is untrusted and escaped o
 
 import re
 
-from .common import (chip, clip, esc, fmt, hbar, is_num, link, page, split_bar, worst)
+from .common import (chip, clip, esc, fmt, is_num, link, page, split_bar, worst)
 
 REQUIRED_CHECKS = ('verify', 'independent-review')
 COMPARE_FILE_CAP = 300
