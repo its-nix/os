@@ -20,6 +20,8 @@ are pure functions returning one HTML string.
 * Links are emitted only for `https://github.com/...` URLs; anything else is inert text.
 * A `Content-Security-Policy` meta (`default-src 'none'; style-src 'unsafe-inline'; img-src data:`) and
   `noindex` ship in every page, so even a missed escape could not run script or load a resource.
+* Report files are written atomically with private (0600) permissions; `digest.py --html` refuses stdout, its own
+  snapshot and lock, and any existing file that is not a Show Me page.
 * Reports contain only facts the digest already prints (counts, venture ids, task ids). No tokens, no hosts.
 
 ## Digest contract: `nix.show-me.digest/v1`

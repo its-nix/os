@@ -1,0 +1,31 @@
+# The operator supplies these values through preview.py. Use as a separate Compose project.
+name: ${PREVIEW_PROJECT:?Supply the preview project name}
+
+services:
+  app:
+    profiles: [preview]
+    image: ${PREVIEW_IMAGE:?Supply the pinned venture image}
+    pull_policy: never
+    networks:
+      previews:
+        aliases: ["${PREVIEW_PROJECT:?Supply the preview project name}"]
+    labels:
+      io.nix.factory.preview: v1
+      io.nix.factory.preview.pr: "${PREVIEW_PR:?Supply the PR number}"
+      io.nix.factory.preview.ref: "${PREVIEW_REF:?Supply the full commit SHA}"
+      io.nix.factory.preview.run: "${PREVIEW_RUN:?Supply the preview run ID}"
+      io.nix.factory.preview.expires-at: "${PREVIEW_EXPIRES_AT:?Supply an expiry in epoch seconds}"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  previews:
+    name: nixos-verify-previews
+    external: true

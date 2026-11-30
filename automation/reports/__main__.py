@@ -8,6 +8,7 @@
 """
 
 import argparse
+from pathlib import Path
 import sys
 
 from .change_map import REQUIRED_CHECKS, build_change_map
@@ -31,6 +32,13 @@ def main(argv=None):
     change.add_argument('--out', required=True)
     args = parser.parse_args(argv)
     try:
+        if args.out != '-':
+            sources = {'report': args.report} if args.command == 'digest' else {
+                'compare': args.compare, 'checks': args.checks, 'pr': args.pr}
+            target = Path(args.out).resolve()
+            for name, source in sources.items():
+                if source and target == Path(source).resolve():
+                    raise ValueError(f'--out must not be the --{name} input file')
         if args.command == 'digest':
             html = render_digest(read_json_file(args.report))
         else:
