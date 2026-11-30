@@ -23,7 +23,7 @@ CODE_EXT = {'.py', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.sh', '.bash',
 DOC_EXT = {'.md', '.rst', '.txt'}
 TEST_NAME = re.compile(r'(^test_.*\.py$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$)', re.I)
 RISK_LABEL = re.compile(r'^(?:risk|tier)[\s:/_-]+(?:tier[\s:/_-]+)?(.{1,24})$', re.I)
-RISK_BODY = re.compile(r'^[ \t]*risk(?:[ _-]tier)?[ \t]*:[ \t]*(\S[^\r\n]{0,23})[ \t]*$', re.I | re.M)
+RISK_BODY = re.compile(r'^[ \t]*risk(?:[ _-]tier)?[ \t]*:[ \t]*(\S[^\r\n]{0,23})[ \t]*\r?$', re.I | re.M)
 BAD_CONCLUSIONS = {'failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale'}
 QUIET_CONCLUSIONS = {'neutral', 'skipped'}
 
@@ -110,11 +110,13 @@ def check_state(run):
     if run.get('status') != 'completed':
         return 'pending'
     conclusion = run.get('conclusion')
+    if not isinstance(conclusion, str):
+        return 'bad'
     if conclusion == 'success':
         return 'ok'
     if conclusion in QUIET_CONCLUSIONS:
         return 'unknown'
-    return 'bad' if conclusion in BAD_CONCLUSIONS or conclusion is None else 'warn'
+    return 'bad' if conclusion in BAD_CONCLUSIONS else 'warn'
 
 
 def _checks(checks, required):

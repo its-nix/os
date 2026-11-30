@@ -227,6 +227,7 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
 
     def test_risk_sources_and_states(self):
         pr = {'labels': [{'name': 'bug'}], 'body': 'Risk tier: T3\n'}
+        self.assertEqual('high', change_map.risk_tier({'body': 'Details\r\nRisk tier: high\r\nEnd'}))
         self.assertEqual('T3', change_map.risk_tier(pr))
         self.assertEqual('T1', change_map.risk_tier(pr, 'T1'))
         self.assertIsNone(change_map.risk_tier({'body': 'no risk here, norisk: x'}))
@@ -246,6 +247,13 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
         self.assertIn('Required checks green', change_map.build_change_map(compare, green, {}))
         # a bare list (gh api --jq '.check_runs') is accepted too
         self.assertIn('Required checks green', change_map.build_change_map(compare, green['check_runs'], {}))
+
+    def test_completed_check_with_non_string_conclusion(self):
+        for conclusion in ([], {}):
+            with self.subTest(conclusion=conclusion):
+                run = {'name': 'verify', 'status': 'completed', 'conclusion': conclusion}
+                self.assertEqual('bad', change_map.check_state(run))
+                self.assertIn('Required checks not green', change_map.build_change_map({}, [run], {}))
 
     def test_tests_vs_code_verdicts(self):
         def verdict(*files):
@@ -273,12 +281,15 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
         compare['html_url'] = 'javascript:alert(1)'
         checks = copy.deepcopy(load('check-runs.json'))
         checks['check_runs'][0]['name'] = EVIL
-        checks['check_runs'][1]['output'] = {'title': EVIL, 'summary': EVIL}
+        retained = next(run for run in checks['check_runs'] if run['id'] == 2)
+        retained['output'] = {'title': 'Check title ' + EVIL, 'summary': 'Check summary ' + EVIL}
         pr = copy.deepcopy(load('pull.json'))
         pr.update(title=EVIL, html_url='javascript:alert(1)')
         pr.update(user={'login': EVIL}, base={'ref': EVIL}, head={'ref': EVIL, 'sha': EVIL})
         pr['labels'] = [{'name': EVIL}, {'name': 'risk:' + EVIL}]
         html = change_map.build_change_map(compare, checks, pr, risk=EVIL)
+        self.assertIn('Check title ' + common.esc(EVIL), html)
+        self.assertIn('Check summary ' + common.esc(EVIL), html)
         self.assert_escaped(html)
         self.assert_self_contained(html)
         self.assertNotIn('javascript:', html)  # non-GitHub URLs never become links
