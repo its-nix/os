@@ -3,14 +3,14 @@ import json
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from automation.events import executor, router
 from automation.monitoring.recovery import stable_key
 
 ROOT = Path(__file__).resolve().parents[1]
-NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 SHA = "b" * 40
 HEALTH = {"check": "pulse-api-health", "summary": "GET /health returned 503 for 15 minutes",
           "repository": "its-nix/pulse", "links": ["https://github.com/its-nix/pulse/actions/runs/1"],

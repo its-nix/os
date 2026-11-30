@@ -55,8 +55,42 @@ def valid_signature(secret: bytes, body: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected.encode("ascii"), header.strip().encode("ascii", "replace"))
 
 
+def precheck(headers, length_header: str | None, max_body: int) -> tuple[int, str] | None:
+    """Reject before reading the body: length, size and content type."""
+    try:
+        length = int(length_header or "")
+    except ValueError:
+        return 411, "length required"
+    if length < 0 or length > max_body:
+        return 413, "payload too large"
+    if (headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+        return 415, "application/json required"
+    return None
+
+
+def dispatch(name: str, body: bytes, config: dict, *, state_dir: Path, apply: bool, spool: Path) -> tuple[int, dict]:
+    """Route one signature-verified delivery: dry-run plan, or spool for the applier in apply mode."""
+    if name == "ping":
+        return 200, {"result": "pong"}
+    try:
+        event = router.from_github(name, json.loads(body), config)
+        if event is None:
+            return 202, {"result": "ignored"}
+        if apply:
+            fresh = executor.enqueue(event, spool)
+            return 202, {"result": "queued" if fresh else "already queued", "event_key": event.event_key}
+        return 202, executor.summary(executor.execute(event, config, state_dir=state_dir, apply=False))
+    except (router.Refusal, ValueError, TypeError) as exc:
+        return 422, {"error": str(exc)[:200]}
+    except (OSError, RuntimeError) as exc:  # nothing was recorded; redeliver by hand from the webhook settings
+        sys.stderr.write(f"event-router execution failed: {type(exc).__name__}\n")
+        return 500, {"error": "execution failed"}
+
+
 def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, path: str, max_body: int,
                  spool: Path | None = None):
+    spool = spool or Path(state_dir) / "spool"
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "nix-event-router"
         sys_version = ""
@@ -71,7 +105,7 @@ def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, p
             self.wfile.write(data)
 
         def log_message(self, fmt, *args):  # request line and status only; never headers or bodies
-            sys.stderr.write("event-router %s\n" % (fmt % args))
+            sys.stderr.write("event-router " + (fmt % args) + "\n")
 
         def do_GET(self):
             self._reply(200 if self.path == "/healthz" else 404, {"ok": self.path == "/healthz"})
@@ -79,36 +113,15 @@ def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, p
         def do_POST(self):
             if self.path != path:
                 return self._reply(404, {"error": "not found"})
-            try:
-                length = int(self.headers.get("Content-Length", ""))
-            except ValueError:
-                return self._reply(411, {"error": "length required"})
-            if length < 0 or length > max_body:
-                return self._reply(413, {"error": "payload too large"})
-            if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
-                return self._reply(415, {"error": "application/json required"})
-            body = self.rfile.read(length)
+            rejected = precheck(self.headers, self.headers.get("Content-Length"), max_body)
+            if rejected:
+                return self._reply(rejected[0], {"error": rejected[1]})
+            body = self.rfile.read(int(self.headers["Content-Length"]))
             if not valid_signature(secret, body, self.headers.get("X-Hub-Signature-256")):
                 return self._reply(401, {"error": "invalid signature"})
-            name = self.headers.get("X-GitHub-Event", "")
-            if name == "ping":
-                return self._reply(200, {"result": "pong"})
-            try:
-                payload = json.loads(body)
-                event = router.from_github(name, payload, config)
-                if event is None:
-                    return self._reply(202, {"result": "ignored"})
-                if apply:
-                    fresh = executor.enqueue(event, spool or Path(state_dir) / "spool")
-                    return self._reply(202, {"result": "queued" if fresh else "already queued",
-                                             "event_key": event.event_key})
-                receipt = executor.execute(event, config, state_dir=state_dir, apply=False)
-            except (router.Refusal, ValueError, TypeError) as exc:
-                return self._reply(422, {"error": str(exc)[:200]})
-            except Exception as exc:  # nothing was recorded; redeliver by hand from the webhook settings
-                sys.stderr.write(f"event-router execution failed: {type(exc).__name__}\n")
-                return self._reply(500, {"error": "execution failed"})
-            return self._reply(202, executor.summary(receipt))
+            code, reply = dispatch(self.headers.get("X-GitHub-Event", ""), body, config, state_dir=state_dir,
+                                   apply=apply, spool=spool)
+            return self._reply(code, reply)
 
     return Handler
 

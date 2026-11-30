@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from automation.monitoring.recovery import stable_key
@@ -201,81 +201,90 @@ def resolve_route(event: Event, config: dict) -> dict | None:
 # ---------------------------------------------------------------- normalizers
 
 
+def _obj(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _run_head(event_name: str, run: dict, repo: str) -> tuple | None:
+    """(branch, sha, excerpt) for a failed run that belongs to the default-branch candidate set."""
+    if event_name == "check_run":
+        if run.get("pull_requests"):
+            return None
+        output = _obj(run.get("output"))
+        excerpt = "\n".join(str(output[k]) for k in ("title", "summary", "text") if output.get(k))
+        return _obj(run.get("check_suite")).get("head_branch"), run.get("head_sha"), excerpt
+    if run.get("event") not in MAIN_EVENTS or _obj(run.get("head_repository")).get("full_name") != repo:
+        return None  # pull-request runs and fork branches named like main are not main
+    return run.get("head_branch"), run.get("head_sha"), ""
+
+
+def _from_run(event_name: str, payload: dict, repo: str, main: str) -> Event | None:
+    run = _obj(payload.get(event_name))
+    if payload.get("action") != "completed" or run.get("conclusion") not in FAILED_CONCLUSIONS:
+        return None
+    head = _run_head(event_name, run, repo)
+    if head is None or head[0] != main:
+        return None
+    sha, excerpt = head[1], head[2]
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise Refusal("invalid head SHA")
+    name = _one_line(run.get("name"), 80) or event_name
+    return Event(source="github", kind="ci_failure_main", repository=repo, sha=sha,
+                 title=f"CI failed on {main} at {sha[:7]}: {name}", identity=("commit", sha),
+                 links=_links([run.get("html_url")]),
+                 excerpt=clean_text(f"{event_name} {name!r} concluded {run.get('conclusion')}.\n{excerpt}",
+                                    MAX_EXCERPT))
+
+
+def _trusted_issue(payload: dict, issue: dict) -> bool:
+    """Public repositories: anyone may open an issue (templates can pre-apply labels). Accept it only
+    from a trusted author, or when someone other than the author applied the label (triage rights)."""
+    sender = _obj(payload.get("sender")).get("login")
+    labeled_by_other = (payload.get("action") == "labeled" and isinstance(sender, str)
+                        and sender != _obj(issue.get("user")).get("login"))
+    return issue.get("author_association") in TRUSTED_AUTHORS or labeled_by_other
+
+
+def _from_issue(payload: dict, repo: str, config: dict) -> Event | None:
+    issue, action = _obj(payload.get("issue")), payload.get("action")
+    if action == "labeled":
+        names = [_obj(payload.get("label")).get("name")]
+    elif action == "opened":
+        names = [_obj(lbl).get("name") for lbl in issue.get("labels") or []]
+    else:
+        return None
+    labels = sorted({n for n in names if n in config["issue_labels"]})
+    number = issue.get("number")
+    if (not labels or type(number) is not int or number < 1 or issue.get("pull_request")
+            or not _trusted_issue(payload, issue)):
+        return None
+    kind = min(config["issue_labels"][n] for n in labels)
+    noun = "Bug" if kind == "issue_bug" else "Feature request"
+    return Event(source="github", kind=kind, repository=repo, identity=("issue", number),
+                 title=f"{noun} #{number}: {_one_line(issue.get('title'), 90) or 'untitled'}",
+                 links=_links([issue.get("html_url")]), labels=tuple(labels),
+                 excerpt="Issue text is not copied; read it on GitHub.")
+
+
 def from_github(event_name: str, payload: object, config: dict) -> Event | None:
     """Normalize a GitHub webhook delivery; None means irrelevant (not an error)."""
     if not isinstance(payload, dict):
         raise Refusal("payload must be an object")
-    repo_obj = payload.get("repository") if isinstance(payload.get("repository"), dict) else {}
+    repo_obj = _obj(payload.get("repository"))
     repo = repo_obj.get("full_name")
     if not isinstance(repo, str) or repo not in config["routes"]:
         return None
-    main = repo_obj.get("default_branch") or config["default_branch"]
-    action = payload.get("action")
-
     if event_name in {"check_run", "workflow_run"}:
-        run = payload.get(event_name)
-        if action != "completed" or not isinstance(run, dict) or run.get("conclusion") not in FAILED_CONCLUSIONS:
-            return None
-        if event_name == "check_run":
-            suite = run.get("check_suite") if isinstance(run.get("check_suite"), dict) else {}
-            branch, sha = suite.get("head_branch"), run.get("head_sha")
-            if run.get("pull_requests"):
-                return None
-            output = run.get("output") if isinstance(run.get("output"), dict) else {}
-            excerpt = "\n".join(str(output.get(k) or "") for k in ("title", "summary", "text") if output.get(k))
-        else:
-            head_repo = run.get("head_repository") if isinstance(run.get("head_repository"), dict) else {}
-            if run.get("event") not in MAIN_EVENTS or head_repo.get("full_name") != repo:
-                return None
-            branch, sha, excerpt = run.get("head_branch"), run.get("head_sha"), ""
-        if branch != main:
-            return None
-        if not isinstance(sha, str) or not SHA.fullmatch(sha):
-            raise Refusal("invalid head SHA")
-        name = _one_line(run.get("name"), 80) or event_name
-        return Event(source="github", kind="ci_failure_main", repository=repo, sha=sha,
-                     title=f"CI failed on {main} at {sha[:7]}: {name}", identity=("commit", sha),
-                     links=_links([run.get("html_url")]),
-                     excerpt=clean_text(f"{event_name} {name!r} concluded {run.get('conclusion')}.\n{excerpt}",
-                                        MAX_EXCERPT))
-
+        return _from_run(event_name, payload, repo, repo_obj.get("default_branch") or config["default_branch"])
     if event_name == "deployment_status":
-        status = payload.get("deployment_status") if isinstance(payload.get("deployment_status"), dict) else {}
-        deployment = payload.get("deployment") if isinstance(payload.get("deployment"), dict) else {}
+        status, deployment = _obj(payload.get("deployment_status")), _obj(payload.get("deployment"))
         if status.get("state") not in {"failure", "error"}:
             return None
         return from_deploy({"repository": repo, "environment": deployment.get("environment"),
                             "sha": deployment.get("sha"), "summary": status.get("description"),
                             "links": [status.get("log_url") or status.get("target_url")]}, config, source="github")
-
     if event_name == "issues":
-        issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
-        number = issue.get("number")
-        if action == "labeled":
-            label = payload.get("label") if isinstance(payload.get("label"), dict) else {}
-            names = [label.get("name")]
-        elif action == "opened":
-            names = [lbl.get("name") for lbl in issue.get("labels") or [] if isinstance(lbl, dict)]
-        else:
-            return None
-        kinds = sorted({config["issue_labels"][n] for n in names if n in config["issue_labels"]})
-        if not kinds or type(number) is not int or number < 1 or issue.get("pull_request"):
-            return None
-        # Public repositories: anyone may open an issue (templates can pre-apply labels). Accept it only
-        # from a trusted author, or when someone other than the author applied the label (triage rights).
-        author = issue.get("user") if isinstance(issue.get("user"), dict) else {}
-        sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
-        labeled_by_other = (action == "labeled" and isinstance(sender.get("login"), str)
-                            and sender.get("login") != author.get("login"))
-        if issue.get("author_association") not in TRUSTED_AUTHORS and not labeled_by_other:
-            return None
-        kind = kinds[0]
-        noun = "Bug" if kind == "issue_bug" else "Feature request"
-        return Event(source="github", kind=kind, repository=repo, identity=("issue", number),
-                     title=f"{noun} #{number}: {_one_line(issue.get('title'), 90) or 'untitled'}",
-                     links=_links([issue.get("html_url")]),
-                     labels=tuple(sorted({n for n in names if n in config["issue_labels"]})),
-                     excerpt="Issue text is not copied; read it on GitHub.")
+        return _from_issue(payload, repo, config)
     return None
 
 
@@ -338,7 +347,7 @@ def _parse(stamp: object) -> datetime | None:
         value = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def is_duplicate(event_key: str, state: dict, config: dict, now: datetime) -> bool:

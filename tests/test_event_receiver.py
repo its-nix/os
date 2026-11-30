@@ -64,7 +64,7 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual(self.post(body, ctype="application/x-www-form-urlencoded")[0], 415)
         self.assertEqual(self.post(b"{" + b" " * 20_000 + b"}")[0], 413)
         self.assertEqual(self.post(body, path="/github")[0], 404)
-        status, reply = self.post(body, signature=False)
+        _status, reply = self.post(body, signature=False)
         self.assertNotIn(SECRET.decode(), json.dumps(reply))
 
     def test_ping_and_irrelevant_events(self):

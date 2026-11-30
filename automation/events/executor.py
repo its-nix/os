@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -144,7 +144,7 @@ def write_launch_request(outbox: Path, action: dict, card: str) -> tuple[str, bo
 def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STATE, apply: bool = False,
             now: datetime | None = None, runner=subprocess.run) -> dict:
     """Plan one event against persisted state and, with apply, perform it. Returns a receipt."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     if apply and config.get("activation") != "enabled":
         raise router.Refusal("event_router activation is disabled; refusing --apply")
     store = StateStore(Path(state_dir) / ("apply" if apply else "dry-run"))
@@ -234,26 +234,31 @@ def main(argv=None) -> int:
         cmd.add_argument("--apply", action="store_true", help="perform the plan (needs activation enabled)")
     args = parser.parse_args(argv)
     try:
-        config = router.load_config()
-        if args.command == "drain":
-            if args.apply and config["activation"] != "enabled":
-                raise router.Refusal("event_router activation is disabled; refusing --apply")
-            while True:
-                for receipt in drain(args.spool, config, state_dir=args.state_dir, apply=args.apply):
-                    print(json.dumps(receipt), flush=True)
-                if args.watch <= 0:
-                    return 0
-                time.sleep(args.watch)
-        raw = sys.stdin.read(MAX_INPUT + 1)
-        if len(raw.encode("utf-8")) > MAX_INPUT:
-            raise router.Refusal("input exceeded safety bound")
-        events = normalize(args.source, json.loads(raw), config, args.github_event)
-        receipts = [execute(e, config, state_dir=args.state_dir, apply=args.apply) for e in events]
-        print(json.dumps(receipts if args.show_plan else [summary(r) for r in receipts], indent=2))
-        return 0
+        code = _run(args)
     except (router.Refusal, ValueError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"result": "refused", "reason": str(exc)}))
         return 2
+    return code
+
+
+def _run(args) -> int:
+    config = router.load_config()
+    if args.command == "drain":
+        if args.apply and config["activation"] != "enabled":
+            raise router.Refusal("event_router activation is disabled; refusing --apply")
+        while True:
+            for receipt in drain(args.spool, config, state_dir=args.state_dir, apply=args.apply):
+                print(json.dumps(receipt), flush=True)
+            if args.watch <= 0:
+                return 0
+            time.sleep(args.watch)
+    raw = sys.stdin.read(MAX_INPUT + 1)
+    if len(raw.encode("utf-8")) > MAX_INPUT:
+        raise router.Refusal("input exceeded safety bound")
+    events = normalize(args.source, json.loads(raw), config, args.github_event)
+    receipts = [execute(e, config, state_dir=args.state_dir, apply=args.apply) for e in events]
+    print(json.dumps(receipts if args.show_plan else [summary(r) for r in receipts], indent=2))
+    return 0
 
 
 if __name__ == "__main__":
