@@ -186,7 +186,7 @@ test('limit failures survive a restart and filter the seeded order without reins
   assert.deepEqual(tried, order.slice(0, 3).map(cli));
   const patch = state.calls.find(([method]) => method === 'PATCH')[2];
   assert.ok(patch.output.summary.includes(`Skipped (usage limit until 2026-01-10 14:45:00 UTC): ${order[0]}`));
-  assert.ok(patch.output.summary.includes(`Skipped: ${order[1]}: unavailable or no valid verdict`));
+  assert.ok(patch.output.summary.includes(`Skipped: ${order[1]}: auth`));
   assert.equal(patch.output.summary.includes('HTTP 429'), false);
 
   tried.length = 0;
@@ -210,7 +210,7 @@ test('a failed CLI that echoed the prompt does not classify the PR text as a usa
     run: async (_cmd, args) => ({ ok: false, stderr: `user\n${args.at(-1)}\nERROR: Login required` }),
   });
   assert.equal(cooldowns.until('codex', LIMIT_NOW), null);
-  assert.match(state.calls.find(([method]) => method === 'PATCH')[2].output.summary, /codex: unavailable or no valid verdict/);
+  assert.match(state.calls.find(([method]) => method === 'PATCH')[2].output.summary, /codex: auth/);
 });
 
 test('a provider that just hit its usage limit contributes to the all-cooling retry', async (t) => {
@@ -821,13 +821,15 @@ test('always-merge: base retargeting is re-validated live; an armed PR leaving m
   assert.match(calls.at(-1)[2].query, /disablePullRequestAutoMerge/);
 });
 
-test('a PR into another base is never reviewed or given a check run', async () => {
+test('a stacked PR is reviewed and a changed selected base invalidates the result', async () => {
   const state = { calls: [], headAfter: PR.head.sha };
-  const result = await reviewOne(CFG, 't', { ...PR, base: { ...PR.base, ref: 'release' } }, {
+  await reviewOne(CFG, 't', { ...PR, base: { ...PR.base, ref: 'release' } }, {
     gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
     run: async () => ({ ok: true, out: '{"verdict":"APPROVE","summary":"ok","findings":[]}' }) });
-  assert.equal(result, null);
-  assert.equal(state.calls.length, 0);
+  const patch = state.calls.find(([method]) => method === 'PATCH')[2];
+  assert.equal(patch.output.title, 'Base moved');
+  assert.equal(patch.conclusion, 'failure');
+  assert.ok(state.calls.some(([method]) => method === 'POST'));
 });
 
 test('a backed-off enable makes no API call at all', async () => {
@@ -972,13 +974,14 @@ test('review prompt remains repo-neutral and escapes trusted default-branch adde
   assert.notEqual(oversized.version, policy.version);
 });
 
-test('repository polling ignores forks and non-default PRs, and applies default-branch CODEOWNERS before a model runs', async () => {
+test('repository polling reviews stacks with default-branch CODEOWNERS and ignores forks', async () => {
   const fork = { ...KIT_PR, number: 2, head: { ...KIT_PR.head, repo: { full_name: 'someone/kit' } } };
   const wrongBase = { ...KIT_PR, number: 3, base: { ...KIT_PR.base, ref: 'main' } };
   const calls = [];
   const api = async (path, { method = 'GET', body } = {}) => {
     calls.push([method, path, body]);
     if (path.includes('/pulls?')) return [fork, wrongBase, KIT_PR];
+    if (path.endsWith('/commits/release%2Ftrunk')) return { sha: KIT_PR.base.sha };
     if (path.includes('/contents/')) {
       assert.ok(path.endsWith(`?ref=${KIT_PR.base.sha}`));
       return path.includes('.github/CODEOWNERS') ? content('/infra/ @owner') : missing();
@@ -986,14 +989,15 @@ test('repository polling ignores forks and non-default PRs, and applies default-
     if (path.includes('/compare/')) return { files: [{ filename: 'infra/deploy.sh', patch: '+line' }], commits: [] };
     if (path.includes('/check-runs?')) return { check_runs: [] };
     if (method === 'POST' && path.endsWith('/check-runs')) return { id: 7 };
-    if (method === 'PATCH' && path.endsWith('/check-runs/7')) return {};
+    if (path.endsWith('/check-runs/7')) return {};
     assert.fail(`Unexpected request: ${method} ${path}`);
   };
   await reviewRepository(CFG, 't', KIT, { gh: api, approved: () => false,
     log: (m) => assert.fail(m), run: () => assert.fail('model ran without founder approval') });
   const created = calls.filter(([m]) => m === 'POST');
-  assert.equal(created.length, 1);
-  assert.match(created[0][2].external_id, /:repo:its-nix\/kit:ref:release%2Ftrunk:pr:5$/);
+  assert.equal(created.length, 2);
+  assert.match(created[0][2].external_id, /:repo:its-nix\/kit:ref:main:pr:3$/);
+  assert.match(created[1][2].external_id, /:repo:its-nix\/kit:ref:release%2Ftrunk:pr:5$/);
   const patch = calls.find(([m]) => m === 'PATCH')[2];
   assert.equal(patch.output.title, 'Founder approval required');
   assert.ok(calls.every(([, path]) => path.startsWith('/repos/its-nix/kit/')));
@@ -1347,8 +1351,10 @@ function workClock() {
         timers.delete(timer);
         time = due;
         await fn();
+        for (let turn = 0; turn < 100; turn++) await Promise.resolve();
       }
       time = until;
+      for (let turn = 0; turn < 100; turn++) await Promise.resolve();
     },
   };
 }
@@ -1478,7 +1484,7 @@ for (const resumed of [false, true]) {
     }, { ...clock, log: assert.fail, collect: async () => ({ diff: '+change', commits: [] }),
       run: () => { attempts++; return approve(); } });
     work.sweep();
-    await clock.advance(4 * MINUTE);
+    await clock.advance(4 * MINUTE - 1);
     assert.equal(attempts, 0);
     assert.equal(verdicts[0].external_id, `${ordinaryId}:retry-at:${due}${prBinding}`);
     await clock.advance();

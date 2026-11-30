@@ -1093,6 +1093,11 @@ class DeploymentTests(unittest.TestCase):
             apply('8' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
             root = state / 'reviewer'
             self.assertEqual((ROOT / 'deploy/reviewer/reviewer.mjs').read_text(), (root / 'app/reviewer.mjs').read_text())
+            for module in (ROOT / 'deploy/reviewer').glob('*.mjs'):
+                if module.name.endswith('.test.mjs'):
+                    self.assertFalse((root / 'app' / module.name).exists())
+                else:
+                    self.assertEqual(module.read_text(), (root / 'app' / module.name).read_text())
             self.assertEqual((ROOT / '.github/CODEOWNERS').read_text(), (root / 'app/CODEOWNERS').read_text())
             self.assertEqual(0o700, (root / 'approvals').stat().st_mode & 0o777)
             self.assertEqual(os.getuid(), (root / 'approvals').stat().st_uid)

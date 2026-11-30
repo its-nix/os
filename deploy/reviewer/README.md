@@ -123,3 +123,42 @@ restart the initial sweep reconstructs timers from the App's current check runs 
 - **Public repositories** (`os`, `algua`, `meabeclick`, `dsio`). Auto-merge is armed only where the default branch's rules require `independent-review` from this App (`integration_id` = the App id) with strict up-to-date checks (read each poll from the branch rules API); a rule accepting any source would let a PR's own Actions job satisfy it. A public repo without that rule, or whose rules cannot be read, is handled like a private one (self-merge after this review and green CI): otherwise an armed PR could merge on the repo's other required checks alone. Where the rule exists, the App arms GitHub squash auto-merge on eligible PRs without a `hold` label. The ruleset requires `verify` and the App's `independent-review` on an up-to-date head. The App updates an armed branch that falls behind if its review passed or is still pending. A draft stays open. A `hold` label disarms auto-merge on the next poll, so a PR whose checks finish before that poll can still merge.
 - **Private repositories** (`kit`, `nixvert`, `knowledgebase`, `gaitid`, `pulse`, `token-optimizer`, `stt`). GitHub Free does not enforce the reviewer check on private repos. This is a soft gate for the App's own merges. The founder or a token with sufficient permissions can still merge manually. The App disarms GitHub auto-merge it previously enabled and squash-merges directly only after its own check passes for the exact PR head and current base, any required founder approval is present, and CI is green. At least one non-reviewer app check run or bot commit status must exist on the head. Every app check run must be completed with `success`, `neutral` or `skipped`, and the latest commit status from each non-reviewer bot and context must be `success`. If a rerun leaves a failed check run on the head, the PR needs a new head. The App re-reads the live PR immediately before merging and requires unchanged head and base, an open and mergeable PR, no draft and no `hold` label. GitHub's merge endpoint pins the head SHA. A base change after that final read can still race the request.
 - **No CI.** Private PRs without CI (currently typical in `gaitid` and `stt`) are review-only by default. After a passing review, the App comments once on the PR that CI is required for automatic merging. Set `REVIEW_ONLY_REPOS` in `reviewer.env` to a comma-separated list of full repository names to keep those repos review-only even when CI is present. Recreate the container after an env change.
+
+## Reliability and review requests
+
+The service now discovers open PRs into a durable fair queue, with three workers by default
+(`REVIEW_CONCURRENCY`, clamped to 1–4). Jobs for one PR never overlap; calls sharing one
+provider login are serialized. Metadata-only pending jobs survive restart in `pending-reviews.json`.
+Logs contain allowlisted lifecycle metadata, provider durations, categorized failures, and a
+minute-by-minute backlog age report. PR content, prompts and credentials are excluded from logs.
+Queued and excluded checks explain progress without granting approval.
+
+Repository writers, maintainers and admins can post `/review` to request a fresh review of the
+current head/base, or `/review status` for the current App check state. Commands are refetched
+and permissions verified through GitHub; edited commands and duplicate deliveries are ignored.
+A fresh request posts a pending check before acceptance and suppresses the App's own merge path
+until its fresh verdict is complete. Requests survive restarts. Subscribe to `issue_comment`
+for immediate delivery; a one-minute comment polling fallback also discovers commands posted
+after this feature's first deployment. The fallback uses existing PR comment access and does
+not require changing the App webhook settings. Comment discovery API failures are logged; rejected commands do not disclose authorization diagnostics.
+
+Provider timeout, authentication, process and invalid-output failures have separate persisted
+exponential backoff (1–30 minutes), alongside the existing quota cooldowns. Head/base movement
+schedules an immediate live-state recheck. An old verdict is never reused for the changed base.
+
+Same-repository stacked PRs are reviewed against their selected base. Policy is still pinned to
+the default branch; every automatic merge, branch update and auto-merge arming path remains
+restricted to default-branch PRs. Drafts and forks remain excluded. Large text diffs may be
+reviewed in bounded file groups followed by cross-file synthesis; all groups and the final
+coverage attestation must be valid. Each group supplies structured cross-file contract evidence
+for synthesis. A review has a 20-minute overall budget in addition to per-call timeouts. Missing patches, oversized individual files, 250 or more
+files, or exceeded total/group budgets are refused explicitly. No PR code is executed.
+
+Review prompts include bounded, escaped current-head CI metadata and discussion evidence.
+All check text and discussion claims remain untrusted; unavailable evidence never means CI
+passed. Findings carry stable IDs, with optional per-finding resolution evidence. The existing
+mandatory prior-blocker carry-forward and merge gates remain in force.
+
+Run all service tests with `node --test deploy/reviewer/*.test.mjs`. Deployment copies every
+non-test runtime module and recreates the reviewer whenever one changes. Detailed module
+contracts are in OBSERVABILITY.md, SCHEDULER.md, TRIGGERS.md, EVIDENCE.md and COVERAGE.md.
