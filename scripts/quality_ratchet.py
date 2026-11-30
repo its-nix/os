@@ -118,10 +118,11 @@ def main(argv=None, *, root=ROOT):
     if args.base_sha and not re.fullmatch(r"[0-9a-f]{40}", args.base_sha):
         parser.error("--base-sha must be a full Git commit SHA")
     try:
-        return evaluate(root, args.update, args.base_sha)
+        status = evaluate(root, args.update, args.base_sha)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f"Quality gate could not run: {error}", file=sys.stderr)
-        return 2
+        status = 2
+    return status
 
 
 if __name__ == "__main__":
