@@ -572,6 +572,12 @@ class ReviewReadinessTests(unittest.TestCase):
         self.assertFalse(result['reviewable'])
         self.assertIn('logo.png', result['reason'])
 
+    def test_payload_counts_utf16_units_and_refuses_empty_patches(self):
+        emoji = {'files': [{'filename': 'a', 'patch': 'x' * 99_999 + '\U0001F600'}]}
+        self.assertEqual(100_001, readiness.payload(emoji)['patch_chars'])
+        self.assertFalse(readiness.payload(emoji)['reviewable'])
+        self.assertFalse(readiness.payload({'files': [{'filename': 'mode.sh', 'patch': ''}]})['reviewable'])
+
     def test_payload_cli_exits_nonzero_when_unreviewable(self):
         for compare, code in ((self.files(1), 0), (self.files(1, 100_001), 1)):
             run = subprocess.run([sys.executable, '-I', str(READINESS), 'payload'], input=json.dumps(compare),
@@ -588,6 +594,10 @@ class ReviewReadinessTests(unittest.TestCase):
             ((head, 'completed', 'failure', 'Founder approval required'), 'founder'),
             ((head, 'completed', 'failure', 'Not reviewable'), 'builder-split'),
             ((head, 'completed', 'failure', 'REQUEST_CHANGES by codex'), 'builder-fix'),
+            ((head, 'completed', 'failure', 'No reviewer available'), 'wait'),
+            ((head, 'completed', 'failure', 'Head moved'), 'wait'),
+            ((head, 'completed', 'failure', 'Base moved'), 'wait'),
+            ((head, 'completed', 'failure', 'Something new'), 'read'),
         ]
         for (run_head, status, conclusion, title), action in cases:
             with self.subTest(action=action):

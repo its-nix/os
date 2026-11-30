@@ -9,7 +9,7 @@
 
   review_readiness.py route --pr-head SHA --run-head SHA --status S [--conclusion C] [--title T]
       Input: the newest independent-review check run, as read with pull_request_read or the GitHub UI.
-      Prints who acts: founder, builder-split, builder-fix, wait, stale or none.
+      Prints who acts: founder, builder-split, builder-fix, wait, stale, read or none.
 """
 
 import argparse
@@ -19,6 +19,13 @@ import sys
 MAX_FILES = 250
 MAX_PATCH_CHARS = 100_000
 APPROVAL = 'Founder approval required'
+# Titles the App re-runs on its own (provider cooldown, moved base or head, requested re-review).
+AUTOMATIC = ('No reviewer available', 'Base moved', 'Head moved', 'Re-review requested')
+
+
+def units(text):
+    """JavaScript string length (UTF-16 code units), which is what the App's limit counts."""
+    return len(text.encode('utf-16-le')) // 2
 
 
 def payload(compare):
@@ -29,7 +36,7 @@ def payload(compare):
     missing = [f.get('filename') for f in files if not f.get('patch')]
     if missing:
         return {**result, 'reviewable': False, 'reason': f'no text patch for {", ".join(missing)}'}
-    result['patch_chars'] = sum(len(f['patch']) for f in files)
+    result['patch_chars'] = sum(units(f['patch']) for f in files)
     if result['patch_chars'] > MAX_PATCH_CHARS:
         return {**result, 'reviewable': False, 'reason': 'over the patch limit; split by testable behavior'}
     return {**result, 'reviewable': True, 'reason': 'ok'}
@@ -45,9 +52,13 @@ def route(pr_head, run_head, status, conclusion='', title=''):
     if title == APPROVAL:
         return {'action': 'founder', 'reason': 'protected paths need a founder approval for this exact head; '
                 'tell the founder once, never the builder'}
+    if title in AUTOMATIC:
+        return {'action': 'wait', 'reason': f'{title}: the App re-runs this review itself'}
     if title.startswith('Not reviewable'):
         return {'action': 'builder-split', 'reason': 'the reviewer refused the diff; send its reason to the builder'}
-    return {'action': 'builder-fix', 'reason': 'send the findings to the builder; ask for a test or rebuttal per finding'}
+    if title.startswith('REQUEST_CHANGES'):
+        return {'action': 'builder-fix', 'reason': 'send the findings to the builder; ask for a test or rebuttal per finding'}
+    return {'action': 'read', 'reason': 'unrecognized result; read its summary before acting'}
 
 
 def main(argv=None):
