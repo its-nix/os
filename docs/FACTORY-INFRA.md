@@ -215,6 +215,43 @@ For evaluation counts, connect the authorized server-side application to the pri
 
 `stale` prints one Kanban card proposal per managed flag whose UTC expiry has passed or whose most recent Unleash audit event is at least the requested number of days old. The card targets the venture board and includes a stable deduplication key. Review SDK callers and metrics before running `archive`. The archive command rechecks staleness and refuses flags with enablement outside the policy's verified internal audience.
 
+## 8. Visual "Show Me" reports
+
+**Talk rule:** humans review faster from visual summaries than from walls of agent text (talk segment
+[10:57–11:21]).
+
+**What exists.** `automation/reports/` renders the daily founder digest as a static, self-contained HTML page
+(stdlib only, inline CSS and SVG, no scripts or external loads, light/dark, phone width, deterministic output):
+the same facts `skills/company-ops/scripts/digest.py` already computes, as sections with status chips and
+inline-SVG bars and sparklines, plus an optional "factory activity" block for the future session/outcome ledger.
+All input text is escaped and every page carries a restrictive CSP. Input contract, safety model and adapter
+notes: [automation/reports/README.md](../automation/reports/README.md). A stacked follow-up adds the per-PR change
+map (files by area with +/- bars, risk tier, tests-versus-code, CI/review status) from `gh api` JSON.
+
+**State: shipped disabled.** Nothing runs on a schedule. The Discord digest text and the `nix-founder-digest`
+cron are unchanged; `digest.py` gains an opt-in `--html PATH` that writes the page after the text is printed.
+
+**Enable (host side, not part of this change).** The installed cron copy under `scripts/nix-os/` has no renderer,
+so a host job runs the deployed release checkout and publishes with host-held credentials:
+
+```bash
+HERMES_HOME="$NIX_CLEAN_ROOT/hermes" python3 "$RELEASE/skills/company-ops/scripts/digest.py" \
+  --preview --html "$OUT/digest.html" > /dev/null
+```
+
+Always pass `--preview`: without it the run would advance the digest snapshot the cron relies on. The page is written with private (0600) permissions because it holds founder decisions and revenue figures; the host job reads it as the same user. `--html` refuses `-`, the digest snapshot, its lock, directories and any existing file that is not a Show Me page, before anything runs. The host job
+then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
+attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
+credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as
+"unavailable", never as zero.
+
+**Verification.** `tests/test_reports.py`: a snapshot fixture, an escaping test with malicious input, a
+tag/attribute allowlist audit, determinism, malformed-input tolerance, CLI behaviour and the `digest.py --html`
+wiring (stdout identical with and without the flag, snapshot not advanced, failure leaves the text intact).
+
+**Follow-ups.** Adapt the ledger report to `factory.series`/`factory.bars` once it merges; publish the page from a
+host job; the stacked change-map PR.
+
 ## 9. Factory control plane
 
 Talk [13:33–13:52]: one place to see incoming events, running sessions, plans, PRs in review, blocked work and the schedule.
