@@ -51,6 +51,7 @@ jobs:
               for name in ('db.env', 'server.env'):
                   (crm / name).write_text('')
               subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', '--profile', 'crm', 'config', '--quiet'], env=env, check=True)
+              subprocess.run(['docker', 'compose', '-f', 'deploy/flags/compose.yaml', 'config', '--quiet'], env=env, check=True)
           PYTHON
       - name: Verification sandbox Compose contract
         run: |
@@ -121,6 +122,9 @@ jobs:
           path: ${{ runner.temp }}/code-drift.json
           if-no-files-found: error
 
+  quality:
+    uses: ./.github/workflows/quality.yml
+
   risk:
     # Risk-tiered change gate (docs/FACTORY-INFRA.md): high-tier PRs must carry a rollback plan, and a
     # migration plan when a schema or persisted-format rule matched. Always runs, so pushes to main pass.
@@ -190,18 +194,18 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
-    needs: [evaluate, risk, high-stakes]
+    needs: [evaluate, quality, risk, high-stakes]
     if: always()
     permissions: {}
     steps:
       - name: Require every evaluation to pass
         env:
-          RESULTS: ${{ toJSON(needs) }}
+          NEEDS: ${{ toJSON(needs) }}
         # Every job must succeed; high-stakes may only be skipped (it runs for high-tier PRs alone).
         run: |
-          jq -c 'map_values(.result)' <<< "$RESULTS"
-          test "$(jq -r 'length > 0 and (to_entries | all(.value.result == "success" or
-            (.key == "high-stakes" and .value.result == "skipped")))' <<< "$RESULTS")" = true
+          jq -c 'map_values(.result)' <<< "$NEEDS"
+          jq -e 'length > 0 and (to_entries | all(.value.result == "success" or
+            (.key == "high-stakes" and .value.result == "skipped")))' <<< "$NEEDS"
 
   deploy:
     needs: verify

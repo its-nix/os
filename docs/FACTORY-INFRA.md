@@ -158,3 +158,117 @@ python3 deploy/verify/preview.py reap
 ```
 
 The reaper removes only expired containers bearing the preview owner, Compose service and matching project identity labels. It keeps images, networks and volumes. Preview creation and reaping are manual by default. An operator can schedule `reap` after enabling previews if unattended expiry is needed.
+
+## 2. Anti-slop quality gate with a ratchet
+
+Dex Horthy's *12 Rules for a Software Factory That Doesn't Ship Slop*,
+“Fight slop with lint rules” ([11:39–12:09](https://www.youtube.com/watch?v=-NFMsM2y0Vk&t=699s)),
+calls for lint rules that give agents mechanical feedback on
+recurring bad patterns. Ruff checks Python for complexity above 12, unused code,
+bug-prone constructs, redundant branches, broad catches, exception-driven control
+flow and outdated idioms such as `%` formatting. For `.mjs` modules, the gate runs
+`node --check` and seven ESLint rules covering complexity, unused variables,
+unreachable code, empty blocks and related patterns. ESLint runs at a pinned
+version through `npx`, with no repository package or lockfile.
+
+`quality/baseline.json` records violation counts per file and rule. A new file
+starts at zero, including when a file is renamed. A decrease passes and prints
+the tighter baseline. Commit the decrease with the code so future changes use the
+lower allowance. PR CI also compares the committed baseline with the PR base to
+prevent upward edits to the allowances. The first adoption starts from the
+generated baseline. Inline suppression directives do not change the counts.
+
+The `ci.yml` workflow calls `quality.yml` and includes its result in the required
+`verify` check. The gate takes effect on merge and runs on GitHub-hosted runners.
+
+### Run locally
+
+With Python 3.11, Node 24 and npm available, install Ruff in an activated virtual
+environment and run the same check as CI.
+
+```bash
+python3 -m pip install ruff==0.15.12
+python3 -I scripts/quality_ratchet.py
+python3 -I scripts/quality_ratchet.py --update
+```
+
+Use `--update` to create the initial baseline or record a decrease. It rejects
+increases against an existing baseline. To locate the violations for a reported
+file and rule, run `ruff check --ignore-noqa PATH`, `node --check PATH`, or
+`npx --yes eslint@9.39.2 --config quality/eslint.config.mjs PATH` from the root.
+
+### Enable in a venture repository
+
+Copy `ruff.toml`, `quality/eslint.config.mjs` and `scripts/quality_ratchet.py` from
+the revision you plan to call. Generate and commit your repository's own baseline
+with `--update`. Add the job below to a caller workflow and include `quality` in
+the `needs` of your required status job. Replace the placeholder with the full
+commit SHA containing this workflow in `its-nix/os`.
+
+```yaml
+jobs:
+  quality:
+    permissions:
+      contents: read
+    uses: its-nix/os/.github/workflows/quality.yml@<full-os-commit-sha>
+```
+
+## 7. Feature flags & experiments
+
+Dex Horthy, *12 Rules for a Software Factory That Doesn't Ship Slop* [12:09–12:24]. Ship behind a flag, test with internal users, and read evidence before widening exposure. The venture lead's [D11 and D15](../skills/venture-lead/DOCTRINE.md#rules) govern pricing and follow-up experiments. [Founder authority](AUTHORITY.md#founder-gated-external-actions) governs exposure to real users.
+
+### Enable the stack
+
+The [separate Compose project](../deploy/flags/compose.yaml) runs Unleash Open Source, its Postgres instance, and a policy process on private Docker networks without published ports. The normal OS deploy leaves this project stopped. A trusted operator can enable it from a reviewed checkout on the Docker host. Use the same absolute `NIX_CLEAN_ROOT` as the clean OS deployment. The checkout and the state paths below must be controlled by the operator.
+
+On first install, run the following as the authorized host operator with root privileges. The bootstrap creates private local files readable by the service group (GID 1000). Put one opaque ID from the application's authenticated internal-user roster on each line of `flags/internal-users`. An empty file permits list, create and metrics while denying internal activation.
+
+```sh
+: "${NIX_CLEAN_ROOT:?Set the absolute host state root first}"
+(
+  set -eu
+  umask 077
+  set -C
+  root="$NIX_CLEAN_ROOT/flags"
+  if [ -e "$root" ] || [ -L "$root" ]; then
+    printf '%s\n' 'Flag state already exists. Use the existing deployment inputs.' >&2
+    exit 1
+  fi
+  install -d -m 0711 -o root -g root "$root"
+  install -d -m 0750 -o root -g 1000 "$root/secrets"
+  install -d -m 0700 "$root/postgres"
+  install -d -m 0750 -o 10015 -g 10015 "$root/run"
+  openssl rand -hex 32 > "$root/secrets/db-password"
+  openssl rand -hex 32 > "$root/secrets/admin-password"
+  token_hex=$(openssl rand -hex 32)
+  printf '*:*.%s\n' "$token_hex" > "$root/secrets/admin-token"
+  : > "$root/internal-users"
+  chgrp 1000 "$root"/secrets/* "$root/internal-users"
+  chmod 0640 "$root"/secrets/* "$root/internal-users"
+)
+export NIX_CLEAN_ROOT
+docker compose -f deploy/flags/compose.yaml up -d --wait
+```
+
+The state root holds the database, credentials and socket directory. Include the database and bootstrapping inputs in the operator's private backup plan for this optional project. Stop it with `docker compose -f deploy/flags/compose.yaml stop`.
+
+### Run an internal experiment
+
+Run [`scripts/flags.py`](../scripts/flags.py) with Python 3.11 or newer. The agent process needs access to the policy socket only. For a containerized agent, add a read-only bind of the host's `flags/run` directory at `/run/nix-flags` plus supplemental group 10015 in its opt-in deployment configuration. For a host agent, grant directory traversal and supplemental group 10015, then set `NIX_FLAGS_SOCKET="$NIX_CLEAN_ROOT/flags/run/flags.sock"`. Use a host agent account with a distinct UID from the stack services and without membership in the credential group (GID 1000). Keep the directory unwritable to clients. The trusted policy process is the sole routine writer of Unleash flag configuration. For direct operator maintenance, take the policy process offline first and restart it afterward. Keep admin credentials and Docker control with the operator.
+
+```sh
+python3 scripts/flags.py list
+python3 scripts/flags.py create checkout-layout --owner engineering --venture demo --expiry YYYY-MM-DD --kind experiment
+python3 scripts/flags.py enable checkout-layout --users staff-1
+python3 scripts/flags.py metrics checkout-layout
+python3 scripts/flags.py stale --days 30
+python3 scripts/flags.py archive checkout-layout --days 30
+```
+
+New flags start disabled in every Unleash environment. Internal activation in the `default` project installs a single production strategy constrained to the requested subset of the operator's internal roster. The application must derive `userId` from authenticated identity server-side and fall back to disabled when the flag or identity is unavailable. Keep the IDs stable and retire relevant strategies before transferring an ID or removing it from the roster. Recreate the policy service after replacing the roster file to refresh its bind mount.
+
+For evaluation counts, connect the authorized server-side application to the private `nixos-flags_backend` network and configure its Unleash SDK for the internal `unleash` service on port 4242 and a backend token scoped to the `default` project and `production` environment. The authorized operator issues the token and keeps it server-side. The CLI returns the hourly SDK evaluations Unleash received, including enabled, disabled and variant counts where reported. Compare the flag's effect with the venture's baseline outcome metric before proposing a rollout. Empty metric data means no SDK evaluations were received for the returned window. [Unleash metrics API](https://docs.getunleash.io/api/get-raw-feature-metrics)
+
+`enable --all`, `enable --rollout PERCENT` and user IDs outside the roster exit with status 2 and print the founder-approval draft as JSON. The fields match the [approval queue](FOUNDER-APPROVAL-QUEUE.md). Save the exact `preview` as a venture draft and use the remaining fields with the existing `approval.py request` workflow. A draft carries zero authorization.
+
+`stale` prints one Kanban card proposal per managed flag whose UTC expiry has passed or whose most recent Unleash audit event is at least the requested number of days old. The card targets the venture board and includes a stable deduplication key. Review SDK callers and metrics before running `archive`. The archive command rechecks staleness and refuses flags with enablement outside the policy's verified internal audience.
