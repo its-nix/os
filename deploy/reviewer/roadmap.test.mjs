@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reviewOne, reviewRepository, reviewerWork, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
+import { reviewOne, reviewRepository, reviewerWork, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
 import { loadTriggerState } from './triggers.mjs';
 import { planFileGroups } from './coverage.mjs';
 
@@ -192,3 +192,18 @@ for (const contractCase of ['complete', 'missing', 'invalid', 'malformed']) {
     }
   });
 }
+
+
+test('a review request arriving during final merge preflight prevents the merge', async () => {
+  const f = fixture(pr, [approval]);
+  let pending = false;
+  const triggerState = { pending: () => pending ? [{ head: pr.head.sha, base: pr.base.sha }] : [] };
+  const api = async (path, options = {}) => {
+    if (path.includes('/check-runs?') && !path.includes('app_id=')) return { check_runs: [{ id: 90, app: { id: 2 }, status: 'completed', conclusion: 'success' }] };
+    if (path === `/repos/${REPO}/pulls/${pr.number}`) { pending = true; return { ...pr, mergeable: true }; }
+    return f.api(path, options);
+  };
+  assert.equal(await mergePrivate({ ...cfg, triggerState }, null, pr, { gh: api }), null);
+  assert.equal(pending, true, 'request arrives after initial merge eligibility');
+  assert.ok(!f.calls.some((call) => call.method === 'PUT'));
+});

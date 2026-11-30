@@ -908,7 +908,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
           const text = group.files.map((f) => `--- ${f.filename} (${f.status})\n${f.patch}`).join('\n\n');
           const out = await providerRun(makePrompt(text, `\nReview coverage group ${group.id}. Identify cross-file contracts for the final synthesis. Return the normal verdict JSON plus contracts: an array of objects with producer, consumer, before, after and evidence strings. Include exact changed-code excerpts for shared interfaces and cross-file assumptions. Use an empty array only if this group has no cross-file contracts.`));
           const parsed = out.ok ? parseVerdict(out.out) : null;
-          if (!parsed) providerFailure = out;
+          if (!Array.isArray(parsed?.contracts)) providerFailure = { ...out, ok: false, error: { code: 'INVALID_VERDICT' } };
           return Array.isArray(parsed?.contracts) ? parsed : null;
         },
         synthesize: async ({ groups, files }) => {
@@ -1006,7 +1006,7 @@ export async function ensureAutoMerge(cfg, token, pr, api = gh, log = console.er
   if (action === 'enable') {
     // Re-validate on the live PR right before arming: the listing may be stale (retarget, draft, hold).
     const live = await api(`/repos/${cfg.repo}/pulls/${pr.number}`, { token });
-    if (live.head?.sha !== pr.head.sha || live.state !== 'open' || !eligible(cfg, live) || isHeld(live) ||
+    if (live.head?.sha !== pr.head.sha || live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || pendingRequest(cfg, live) ||
         live.auto_merge || live.base.repo?.private === true) return null;
   }
   for (const [entryKey, entry] of autoMergeBackoff) if (now >= entry.until) autoMergeBackoff.delete(entryKey);
@@ -1135,7 +1135,7 @@ export async function mergePrivate(cfg, token, pr, deps = {}) {
 
   const path = `/repos/${cfg.repo}/pulls/${pr.number}`;
   const live = await api(path, { token });
-  if (live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || live.mergeable !== true ||
+  if (live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || pendingRequest(cfg, live) || live.mergeable !== true ||
       (cfg.private === true && live.base.repo?.private === false) || armedByReviewer(cfg, live) ||
       live.head.sha !== pr.head.sha || live.base.sha !== pr.base.sha || (isProtected && !approved())) return null;
   // GitHub can atomically pin the head SHA only. Read the live base immediately before the write.
