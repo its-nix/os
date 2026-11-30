@@ -13,8 +13,8 @@ Use the core discovery skills (`brainstorming`, grilling/spec skills when instal
 
 ## 2. Decision package
 Write two Markdown files in a scratch folder:
-- **PRD.md**: ICP/customer, problem and offer, MVP or service scope, constraints, measurable outcomes, risks, explicit unknowns, and the **first mission**: the single most important commercial or operational uncertainty (interviews, offer test, feasibility, service pilot or implementation; no universal paid-probe gate).
-- **GTM.md**: acquisition hypothesis and channel, first conversion path, unit-economics hypotheses, metrics, and which external actions will need founder approval.
+- **PRD.md**: ICP/customer (quantitative: budget, authority, need, timing plus yes/no binaries), problem and offer, MVP or service scope, constraints, measurable outcomes, risks, explicit unknowns, the expected constraint class (demand, supply or model), and the **first mission**: the single most important commercial or operational uncertainty (interviews, offer test, feasibility, service pilot or implementation; no universal paid-probe gate). State the money signal the mission should produce, or why there is none yet.
+- **GTM.md**: acquisition hypothesis and channel, first conversion path with an education step before the ask (verifiable proof only), the input→output equation hypothesis, unit-economics hypotheses, metrics, and which external actions will need founder approval.
 
 Decide the packs from `core, engineering, product, growth, sales, content, design, research, operations, data-ai`. Enable CRM only if the venture handles leads or customers now.
 

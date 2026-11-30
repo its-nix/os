@@ -571,6 +571,31 @@ class VentureFactoryTests(unittest.TestCase):
         with sqlite3.connect(self.board_db()) as db:
             self.assertIsNone(db.execute("SELECT assignee FROM tasks WHERE id='extra'").fetchone()[0])
 
+    def test_release_admits_first_mission_without_baseline_but_never_a_potential_card(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']  # approved discovery: no baseline exists yet
+        with sqlite3.connect(self.board_db()) as db:
+            db.execute("INSERT INTO tasks(id,status,body) VALUES ('polish','ready','Tidy docs\n\n## Potential\nNo money link.')")
+        self.assertEqual(0, self.call('release', '--id', 'acme', first, 'polish'))
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual([(first,)], db.execute("SELECT id FROM tasks WHERE assignee='acme'").fetchall())
+            self.assertIsNone(db.execute("SELECT assignee FROM tasks WHERE id='polish'").fetchone()[0])
+            db.execute("UPDATE tasks SET status='done' WHERE id=?", (first,))
+        self.assertEqual(0, self.call('release', '--id', 'acme', 'polish'))  # spare capacity changes nothing
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertIsNone(db.execute("SELECT assignee FROM tasks WHERE id='polish'").fetchone()[0])
+
+    def test_release_refuses_a_constraint_card_also_marked_potential(self):
+        self.assertEqual(0, self.create())
+        first = self.manifest()['first_task']
+        with sqlite3.connect(self.board_db()) as db:
+            db.execute("UPDATE tasks SET body=body || '\n\n## Potential\nNo baseline.' WHERE id=?", (first,))
+            self.assertRegex(db.execute('SELECT body FROM tasks WHERE id=?', (first,)).fetchone()[0], 'Current constraint')
+            db.execute("INSERT INTO tasks(id,status) VALUES ('other','ready')")
+        self.assertEqual(1, self.call('release', '--id', 'acme', first, 'other'))
+        with sqlite3.connect(self.board_db()) as db:
+            self.assertEqual(0, db.execute("SELECT count(*) FROM tasks WHERE assignee='acme'").fetchone()[0])
+
     def test_legacy_release_migrates_mission_and_respects_carried_blocked_reservation(self):
         self.assertEqual(0, self.create())
         first = self.manifest()['first_task']
