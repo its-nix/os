@@ -1,0 +1,31 @@
+name: nixos-verify
+
+services:
+  browser:
+    profiles: [verify]
+    build: .
+    command: [--host, verify-browser, --port, "3000", --max-clients, "2"]
+    networks:
+      coding:
+        aliases: [verify-browser]
+      previews: {}
+    init: true
+    read_only: true
+    environment:
+      HOME: /tmp
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    shm_size: 256m
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  coding:
+    name: nixos-coding
+    external: true
+  previews:
+    name: nixos-verify-previews
+    internal: true
