@@ -7,14 +7,15 @@ page goes through `esc()`; URLs only become links when they are plain https GitH
 
 from datetime import datetime, timezone
 from html import escape
-import math
 import os
 from pathlib import Path
 import re
+import stat
+import sys
 import tempfile
 
 # C0/C1 controls (except tab/newline) and bidi overrides/isolates that can spoof visible text.
-_INVISIBLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f]')
+_INVISIBLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ud800-\udfff]')
 
 MARKER = 'nix-show-me-report'  # lets digest.py recognise its own earlier output before replacing it
 
@@ -82,7 +83,8 @@ def clip(value, limit):
 
 
 def is_num(value):
-    return type(value) is int or (isinstance(value, float) and math.isfinite(value))
+    # Keep metric arithmetic representable, including differences between signed extrema.
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max / 2
 
 
 def fmt(value):
@@ -168,14 +170,19 @@ def sparkline(values, label):
             f'<circle class="dot" cx="{_n(coords[-1][0])}" cy="{_n(coords[-1][1])}" r="3"/></svg>')
 
 
+REPORT_HEADER = (
+    '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    '<meta name="color-scheme" content="light dark">\n'
+    '<meta name="robots" content="noindex, nofollow">\n'
+    f'<meta name="generator" content="{MARKER}">\n'
+)
+
+
 def page(title, body, *, subtitle=''):
     """A complete self-contained document: inline CSS only, no scripts, locked down by CSP."""
     return (
-        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        '<meta name="color-scheme" content="light dark">\n'
-        '<meta name="robots" content="noindex, nofollow">\n'
-        f'<meta name="generator" content="{MARKER}">\n'
+        REPORT_HEADER +
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
         'style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">\n'
         f'<title>{esc(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<main>\n'
@@ -198,14 +205,31 @@ def read_json_file(path, limit=8_000_000):
         raise ValueError(f'{path}: not valid JSON') from None
 
 
-def write_atomic(path, text):
+def existing_report(path):
+    """Return the identity of an existing report, or None for a new destination."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('--html must be a regular file path')
+        header = REPORT_HEADER.encode('ascii')
+        if os.read(fd, len(header)) != header:
+            raise ValueError('--html would overwrite a file that is not a Show Me report')
+        return info
+    finally:
+        os.close(fd)
+
+
+def write_atomic(path, text, *, expected=...):
     """Write a report atomically with private (0600) permissions; `-` means stdout.
 
     Reports carry founder decisions and revenue figures, so the file is never widened here: the
     publishing job reads it as the same user or chooses its own mode when it copies the file out.
     """
     if str(path) == '-':
-        import sys
         sys.stdout.write(text)
         return
     target = Path(path)
@@ -216,6 +240,14 @@ def write_atomic(path, text):
         try:
             temp.write(text)
             temp.flush()
-            os.replace(temporary, target)
+            if expected is None:
+                # Atomic no-clobber even if another writer created the file during rendering.
+                os.link(temporary, target)
+            else:
+                if expected is not ...:
+                    current = existing_report(target)
+                    if current is None or not os.path.samestat(current, expected):
+                        raise ValueError('--html destination changed during report generation')
+                os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)

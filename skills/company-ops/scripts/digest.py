@@ -9,7 +9,6 @@ import math
 import os
 from pathlib import Path
 import re
-import stat
 from statistics import median
 import subprocess
 import sys
@@ -314,44 +313,41 @@ def build(home, now, previous, report=None):
     return '\n'.join(lines), {'at': now.isoformat(), 'ventures': snapshots, 'health': {'incidents': incidents}}
 
 
-def html_target_error(path, state):
-    """Why --html may not write here, or None. Checked before the digest runs, so nothing is advanced."""
-    if path == '-':
-        return '--html needs a file path, not stdout'
-    target = Path(path)
-    protected = {state.resolve(strict=False), state.with_suffix('.lock').resolve(strict=False)}
-    if target.resolve(strict=False) in protected:
-        return '--html must not point at the digest snapshot or its lock'
-    try:
-        if target.exists():
-            # Only a regular file (never a FIFO or device: opening one could block) that this renderer wrote.
-            if not stat.S_ISREG(target.stat().st_mode):
-                return '--html must be a regular file path'
-            with target.open('rb') as existing:
-                if b'nix-show-me-report' not in existing.read(2048):  # generator marker of automation/reports
-                    return '--html would overwrite a file that is not a Show Me report'
-    except OSError:
-        return '--html path is not readable'
-    return None
-
-
-def write_html(report, path):
-    """Render the optional Show Me page. Needs a repository checkout; the installed cron copy has no renderer."""
+def renderer_path():
     directory = Path(__file__).resolve().parent
     if directory.parts[-2:] != ('company-ops', 'scripts'):
         raise ValueError('HTML reports need the repository checkout (run digest.py from the release, not scripts/nix-os)')
-    sys.path.append(str(directory.parents[2]))
+    root = str(directory.parents[2])
+    if root not in sys.path:
+        sys.path.append(root)
+
+
+def html_target(path, state):
+    if path == '-':
+        raise ValueError('--html needs a file path, not stdout')
+    target = Path(path)
+    if target.resolve() in (state.resolve(), state.with_suffix('.lock').resolve()):
+        raise ValueError('--html must not point at the digest snapshot or its lock')
+    if Path(__file__).resolve().parent.parts[-2:] != ('company-ops', 'scripts'):
+        return None  # the installed cron copy still prints its digest before reporting missing HTML support
+    renderer_path()
+    from automation.reports.common import existing_report
+    return existing_report(target)
+
+
+def write_html(report, path, expected):
+    renderer_path()
     from automation.reports.common import write_atomic
     from automation.reports.digest_report import render_digest
-    write_atomic(path, render_digest(report))
+    write_atomic(path, render_digest(report), expected=expected)
 
 
-def emit_html(report, path):
+def emit_html(report, path, expected):
     """Write the HTML after the Discord text is out; a renderer failure never changes that text."""
     if report is None:
         return None
     try:
-        write_html(report, path)
+        write_html(report, path, expected)
     except (OSError, ValueError, ImportError) as error:
         print(f'HTML report not written: {error}', file=sys.stderr)
         return 1
@@ -371,11 +367,13 @@ def main(argv=None):
     now = now.astimezone(timezone.utc)
     home = Path(os.environ.get('HERMES_HOME', '/opt/data'))
     state = home / STATE
-    if args.html and (problem := html_target_error(args.html, state)):
-        parser.error(problem)
+    try:
+        expected = html_target(args.html, state) if args.html else None
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(f'--html: {error}')
     if args.preview:
         print(build(home, now, read_state(state) or {}, report)[0])
-        return emit_html(report, args.html)
+        return emit_html(report, args.html, expected)
     with state.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         previous = read_state(state) or {}
@@ -390,7 +388,7 @@ def main(argv=None):
                 finally:
                     temporary.unlink(missing_ok=True)
     print(output)
-    return emit_html(report, args.html)
+    return emit_html(report, args.html, expected)
 
 
 if __name__ == '__main__':

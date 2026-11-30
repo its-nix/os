@@ -198,6 +198,20 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual([out.name], [path.name for path in out.parent.iterdir()])
             self.assertEqual(0o600, out.stat().st_mode & 0o777)  # founder data stays private
 
+    def test_file_output_tolerates_surrogates_and_unrepresentable_metrics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, out = root / 'input.json', root / 'out.html'
+            report = {'schema': digest_report.SCHEMA, 'ventures': [
+                {'id': 'before'+chr(0xd800)+'after', 'metrics': [{'label': 'Revenue', 'value': 10**400, 'previous': 1.0}]}]}
+            source.write_text(json.dumps(report))
+            result = self.run_cli('digest', '--report', str(source), '--out', str(out))
+            self.assertEqual(0, result.returncode, result.stderr)
+            html = out.read_text(encoding='utf-8')
+            self.assertIn('beforeafter', html)
+            self.assertIn('unavailable', html)
+            self.assertIn('no comparison', html)
+
     def test_out_may_not_overwrite_the_input(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'report.json'
@@ -297,9 +311,9 @@ class DigestHtmlWiringTests(SafetyMixin, unittest.TestCase):
         self.assertEqual(before, {path: path.read_bytes() for path in before})
         self.assertEqual(plain.stdout, self.digest('--preview').stdout)
         unrelated = self.home / 'unrelated.html'
-        unrelated.write_text('<!DOCTYPE html><html><body>somebody else</body></html>')
+        unrelated.write_text('<!DOCTYPE html><html><body>nix-show-me-report</body></html>')
         result = self.digest('--preview', '--html', str(unrelated))
-        self.assertEqual((2, '<!DOCTYPE html><html><body>somebody else</body></html>'),
+        self.assertEqual((2, '<!DOCTYPE html><html><body>nix-show-me-report</body></html>'),
                          (result.returncode, unrelated.read_text()))
         if hasattr(os, 'mkfifo'):  # must be refused without ever opening (and blocking on) it
             fifo = self.home / 'pipe.html'
@@ -315,6 +329,15 @@ class DigestHtmlWiringTests(SafetyMixin, unittest.TestCase):
         again = self.digest('--preview', '--html', str(report))
         self.assertEqual((0, plain.stdout), (again.returncode, again.stdout))
         self.assertNotIn('<!doctype', again.stdout)
+
+    def test_new_destination_appearing_during_collection_survives(self):
+        module = load_digest_module()
+        target = self.home / 'later.html'
+        expected = module.html_target(str(target), self.home / 'founder-digest.json')
+        target.write_text('another writer')
+        with self.assertRaises(FileExistsError):
+            module.write_html({'schema': digest_report.SCHEMA}, target, expected)
+        self.assertEqual('another writer', target.read_text())
 
     def test_report_matches_renderer_contract(self):
         self.assertEqual(digest_report.SCHEMA, load_digest_module().REPORT_SCHEMA)
