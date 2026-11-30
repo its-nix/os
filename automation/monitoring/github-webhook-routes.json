@@ -59,5 +59,43 @@
     "cron_job",
     "coalesce",
     "deliver_only"
-  ]
+  ],
+  "event_router": {
+    "schema_version": 1,
+    "status": "candidate",
+    "activation": "disabled",
+    "module": "automation/events/router.py",
+    "default_branch": "main",
+    "github_events": [
+      "check_run",
+      "workflow_run",
+      "deployment_status",
+      "issues"
+    ],
+    "issue_labels": {
+      "bug": "issue_bug",
+      "feature": "issue_feature"
+    },
+    "fix_classes": [
+      "ci_failure_main",
+      "deploy_failure",
+      "health_incident"
+    ],
+    "max_fix_launches_per_repo_per_day": 3,
+    "dedupe_window_hours": 72,
+    "os_repository": "its-nix/os",
+    "extra_routes": [
+      {
+        "project": "os",
+        "lead": "lnx",
+        "board": "default",
+        "repository": "its-nix/os"
+      }
+    ],
+    "receiver": {
+      "path": "/events/github",
+      "port": 18650,
+      "max_body_bytes": 1000000
+    }
+  }
 }
