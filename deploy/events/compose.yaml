@@ -1,4 +1,4 @@
-# Event router webhook receiver (docs/FACTORY-INFRA.md, "Event to work router").
+# Event router webhook receiver (docs/FACTORY-INFRA.md, "1. Event to work router").
 # Ships disabled: deploy-os.py only passes deploy/compose.yaml, so this file is never started by a
 # deploy, and the service also sits behind the `events` profile. Start it by hand only after the
 # enable procedure, e.g.:
