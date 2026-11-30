@@ -290,13 +290,27 @@ def _sync_deploys(conn, client, repo, counts):
         conn.commit()
 
 
+def _refresh_open_prs(conn, client, repo, now, counts, done, max_heads):
+    key = f'github:{repo}:open_refresh_after'
+    after = int(store.get_state(conn, key) or 0)
+    for number in store.open_prs(conn, repo):
+        if number <= after or number in done:
+            continue
+        _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{number}'), now, counts, max_heads)
+        # Commit the cursor with the review data. An interrupted PR is retried in full.
+        store.set_state(conn, key, str(number))
+        conn.commit()
+    store.set_state(conn, key, '0')
+    conn.commit()
+
+
 def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
     """Incrementally ingest one repository, resumable under rate limits.
 
     The repository issues feed lists PRs updated since the cursor, oldest first, so a
     backlog never hides older PRs. Each PR is committed on its own and the cursor advances with it
     (never past the last 10 minutes, to let GitHub updates settle), so a run stopped by a rate
-    limit resumes where it left off. Open PRs are refetched every run. `partial` marks an early stop.
+    limit resumes where it left off. Open-PR refresh resumes after the last committed PR. `partial` marks an early stop.
     """
     if not common.repo_name(repo):
         raise ValueError('invalid repository name')
@@ -312,10 +326,7 @@ def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
             complete = _sync_revert_commits(conn, client, repo, f'github:{repo}:commits_cursor', start, settled,
                                          counts, max_pages)
         _sync_deploys(conn, client, repo, counts)
-        for number in store.open_prs(conn, repo):  # lowest priority: late verdicts on untouched open PRs
-            if number not in done:
-                _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{number}'), now, counts, max_heads)
-                conn.commit()
+        _refresh_open_prs(conn, client, repo, now, counts, done, max_heads)
     except RateLimited:
         conn.rollback()  # only the item in flight; everything finished is already committed
         complete = False

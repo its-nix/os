@@ -286,6 +286,35 @@ class GitHubSyncTests(LedgerCase):
         self.assertEqual(self.conn.execute('SELECT reviewer FROM review_rounds WHERE pr_number = 204').fetchone()[0],
                          'grok')
 
+    def test_rate_limited_open_pr_refresh_eventually_records_every_late_review(self):
+        responses = fixture('github.json')
+        base = f'/repos/{REPO}'
+        pulls = responses[base + '/pulls']
+        original = next(p for p in pulls if p['number'] == 204)
+        numbers = [204, 301, 302]
+        for number in numbers[1:]:
+            sha = f'{number:040x}'
+            pulls.append(dict(original, number=number, head={'sha': sha}))
+            responses[f'{base}/pulls/{number}/commits'] = []
+            responses[f'{base}/commits/{sha}/check-runs'] = {'check_runs': []}
+        github.sync(self.conn, FakeClient(responses), REPO, NOW)
+        for pr in (p for p in pulls if p['number'] in numbers):
+            number, sha = pr['number'], pr['head']['sha']
+            responses[f'{base}/commits/{sha}/check-runs'] = {'check_runs': [{
+                'id': 1000 + number, 'name': 'independent-review', 'head_sha': sha,
+                'status': 'completed', 'conclusion': 'success', 'output': {'title': 'APPROVE by grok'},
+                'external_id': f'v:ordinary:x:repo:{REPO}:ref:main:pr:{number}'}]}
+        for _ in range(5):
+            result = github.sync(self.conn, FakeClient(responses, limit=6), REPO, NOW)
+            if not result['partial']:
+                break
+        self.assertFalse(result['partial'])
+        rows = self.conn.execute('SELECT pr_number FROM review_rounds WHERE check_run_id >= 1000 ORDER BY pr_number')
+        self.assertEqual([row[0] for row in rows], numbers)
+        client = FakeClient(responses)
+        github.sync(self.conn, client, REPO, NOW)
+        self.assertIn((f'{base}/pulls/204', {}), client.calls)
+
     def test_revert_pr_squash_commit_is_not_a_second_revert(self):
         self.populate()
         rows = self.conn.execute("SELECT source FROM outcomes WHERE kind = 'revert' AND pr_number = 201").fetchall()
