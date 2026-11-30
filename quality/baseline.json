@@ -151,6 +151,12 @@
     "TRY301": 1,
     "UP034": 3
   },
+  "scripts/verify_evidence.mjs": {
+    "JS/complexity": 1
+  },
+  "scripts/verify_ui.mjs": {
+    "JS/complexity": 1
+  },
   "skills/company-ops/scripts/collect_evidence.py": {
     "BLE001": 4,
     "C901": 2,
