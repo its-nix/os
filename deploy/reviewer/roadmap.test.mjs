@@ -207,3 +207,19 @@ test('a review request arriving during final merge preflight prevents the merge'
   assert.equal(pending, true, 'request arrives after initial merge eligibility');
   assert.ok(!f.calls.some((call) => call.method === 'PUT'));
 });
+
+
+test('long policy and stacked branch bindings fit GitHub limits and reuse their completed verdict', async () => {
+  const current = { ...pr, base: { ...pr.base, ref: 'feature/' + 'long-branch-'.repeat(18) } };
+  const f = fixture(current), longPolicy = { ...policy, version: 'policy:' + 'p'.repeat(200) };
+  let attempts = 0;
+  const config = { ...cfg, policy: longPolicy };
+  const deps = { gh: f.api, collect, run: async () => { attempts++; return approve(); } };
+  await reviewOne(config, null, current, deps);
+  const completed = f.runs.at(-1);
+  assert.ok(completed.external_id.length <= 255);
+  assert.match(completed.external_id, /:pr:51$/);
+  assert.equal(completed.conclusion, 'success');
+  await reviewOne(config, null, current, deps);
+  assert.equal(attempts, 1, 'completed review must be recognized after GitHub stores its binding');
+});

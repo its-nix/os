@@ -19,7 +19,7 @@ import { createScheduler, createProviderLimiter } from './scheduler.mjs';
 import { reviewEligibility, resolvePolicySource, planFileGroups, orchestrateGroupReviews } from './coverage.mjs';
 import { collectEvidence, renderEvidence, EVIDENCE_INSTRUCTIONS, renderFindings, renderResolutionStates } from './evidence.mjs';
 import { parseReviewCommand, handleReviewComment, loadTriggerState, loadUnavailableProviders, categorizeProviderOutcome, movementRetry } from './triggers.mjs';
-import { createLifecycleLogger, eligibilityReason, publishVisibility, logBacklogHealth, errorCategory } from './observability.mjs';
+import { createLifecycleLogger, compactBindingPart, eligibilityReason, publishVisibility, logBacklogHealth, errorCategory } from './observability.mjs';
 
 export const CHECK = 'independent-review';
 const API = 'https://api.github.com';
@@ -682,14 +682,18 @@ async function listReviewRuns(cfg, token, sha, api) {
 const REPO_BINDING = /:repo:([^:]+):ref:([^:]+):pr:(\d+)$/;
 const PR_BINDING = /:pr:(\d+)$/;
 const RETRY_BINDING = /:retry-at:(\d+)$/;
-const prBinding = (cfg, pr) => `:repo:${cfg.repo}:ref:${encodeURIComponent(pr.base.ref)}:pr:${pr.number}`;
-const verdictId = (cfg, pr, scope) => `${cfg.policy.version}:${scope}:${pr.base.sha}`;
+const prBinding = (cfg, pr) => `:repo:${compactBindingPart(cfg.repo, 60)}:ref:${compactBindingPart(encodeURIComponent(pr.base.ref))}:pr:${pr.number}`;
+const verdictId = (cfg, pr, scope) => {
+  const plain = `${cfg.policy.version}:${scope}:${pr.base.sha}`;
+  if ((plain + prBinding(cfg, pr)).length <= 200) return plain;
+  return `policy-v2:${createHash('sha256').update(cfg.policy.version).digest('hex').slice(0, 24)}:${scope}:${pr.base.sha}`;
+};
 
 // Only os had runs before repository bindings. GitHub may stop associating old runs with a PR
 // once its head moves, so the PR timeline is still used for os blocking history.
 function belongsToPR(cfg, pr, run) {
   const binding = run.external_id?.match(REPO_BINDING);
-  if (binding) return binding[1] === cfg.repo && binding[3] === String(pr.number);
+  if (binding) return binding[1] === compactBindingPart(cfg.repo, 60) && binding[3] === String(pr.number);
   if (cfg.repo !== OS_REPO) return false;
   const bound = run.external_id?.match(PR_BINDING)?.[1];
   return bound ? bound === String(pr.number) :
@@ -835,7 +839,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
       return null;
     }
   }
-  const active = runs.find((c) => c.status !== 'completed' && c.output?.title !== REREVIEW && !c.external_id?.startsWith('visibility:') && now - Date.parse(c.started_at) < staleMs);
+  const active = runs.find((c) => c.status !== 'completed' && c.output?.title !== REREVIEW && !c.external_id?.startsWith('visibility:') && Date.parse(c.started_at) >= (cfg.startedAt || 0) && now - Date.parse(c.started_at) < staleMs);
   if (active) return null;  // under review
   // Reuse only a run that can supersede the latest completed run.
   const stale = runs.find((c) => c.status !== 'completed' && (!completed || c.id > completed.id));
@@ -1513,7 +1517,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     timeoutMs: Number(process.env.REVIEW_TIMEOUT_MS || 600000),
     socketPath: process.env.REVIEW_WEBHOOK_SOCKET || '/run/nix-reviewer/webhook.sock',
     stateDir: process.env.REVIEW_STATE_DIR || '/var/lib/reviewer',
-    visibility: true, evidence: true, lifecycle: createLifecycleLogger(),
+    startedAt: Date.now(), visibility: true, evidence: true, lifecycle: createLifecycleLogger(),
     concurrency: Math.max(1, Math.min(4, Number(process.env.REVIEW_CONCURRENCY) || 3)),
   };
   if (!cfg.seed) console.error('Selection seed missing: reviewer order is predictable until reviewer/secrets/seed exists.');
