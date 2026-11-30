@@ -854,8 +854,10 @@ class DeploymentTests(unittest.TestCase):
             apply('8' * 40, ROOT, state, Path(td) / 'current', run=lambda argv, input=None: healthy(argv))
             names = sorted(c[10:13] for c in calls if c[:4] == ['docker', 'exec', '-i', '-u'] and 'install-script' in c)
             self.assertEqual(6, len(names))
-            self.assertEqual({'health.py', 'digest.py', 'crm.py'},
+            self.assertEqual({'health.py', 'digest.py', 'crm.py', 'drift_metrics.py'},
                              {p.name for p in (hermes / 'scripts/nix-os').iterdir()})
+            self.assertEqual((ROOT / 'automation/quality/metrics.py').read_bytes(),
+                             (hermes / 'scripts/nix-os/drift_metrics.py').read_bytes())
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:

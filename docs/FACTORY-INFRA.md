@@ -2,6 +2,145 @@
 
 Infrastructure that turns Dex Horthy's talk [12 Rules for a Software Factory That Doesn't Ship Slop](https://youtu.be/-NFMsM2y0Vk) into running code. Each section is one builder's item. Anything that runs on the VPS ships disabled until an operator enables it.
 
+## 3. Codebase drift tracker
+
+Rule 2, **Know your enemy** (06:27–08:49), uses SlopCodeBench to show why code quality needs to be measured across successive changes. The drift job puts the change in each PR's Actions step summary and uploads a SHA-keyed JSON snapshot on pushes to main and on the nightly run. It runs independently of the required checks. [Dex Horthy's talk](https://ai.engineer/talks/-NFMsM2y0Vk-12-rules-software-factory-that-doesnt-ship)
+
+From a Git checkout, run:
+
+```sh
+python3 -I automation/quality/metrics.py snapshot --repo its-nix/os --revision HEAD
+python3 -I automation/quality/metrics.py diff --repo its-nix/os --base origin/main --head HEAD
+```
+
+Snapshots use regular Git blobs at the chosen revision. A symbol is a function or method. Lines per symbol divides all tracked source lines in the supported languages by that count. Largest functions are ranked by inclusive span. P90 uses nearest rank and the complex-function percentage counts scores strictly above 10. Python uses the AST and tracks named functions. JavaScript and TypeScript use a token-based estimate for declarations, methods and arrows. Complex TypeScript signatures, regex literals and code inside template strings can affect the estimates. Python parse and source decoding failures appear in the unparsed-files count.
+
+### Enable host collection
+
+Host collection is off by default. Deployment installs the digest reader. To collect a sample, run the following on the host against a trusted Git checkout with the desired main revision. Use an account that can append to the history and leaves the file readable by the Hermes service user. Supply the destination board and assignee used for internal maintenance.
+
+```sh
+NIX_DRIFT_ENABLED=1 python3 -I automation/quality/metrics.py collect \
+  --repo its-nix/os --revision origin/main --board '<board>' --assignee '<lead>'
+```
+
+Repeat that command manually or schedule it locally after the checkout fetches main. The schedule and checkout refresh are operator-managed. Remove the local schedule or unset `NIX_DRIFT_ENABLED` to disable collection while retaining history.
+
+The default JSON Lines file is `${NIX_CLEAN_ROOT:-/srv/nix-clean}/hermes/nix/code-drift.jsonl` on the host and `$HERMES_HOME/nix/code-drift.jsonl` in the digest. `NIX_DRIFT_HISTORY` overrides the path. For a custom location, configure the corresponding host and container paths so the digest can read the same file. Keep the file in host state outside the checkout. Each repo and commit pair is recorded once. The existing digest includes a one-line comparison once it can read two samples for `its-nix/os`.
+
+The collector compares the latest sample against the oldest of the last five samples for the repo. A strictly greater than 20% relative rise in P90 or the complex-function share emits a local JSON refactor-card proposal. Any rise from zero triggers the proposal once the window is full. Use `--window` and `--percent` to tune the comparison. The proposal uses the monitoring card fields, including a stable idempotency key, and is printed to stdout for an internal consumer to route. Collection itself performs no Kanban writes.
+
+## 6. Agent self-verification sandbox
+
+Dex Horthy’s [12 Rules for a Software Factory That Doesn't Ship Slop, 11:21–11:39](https://youtu.be/-NFMsM2y0Vk?t=681) calls for agents to run and see what they build. T3 builders can verify a running UI and leave browser evidence for review.
+
+### Enable the browser
+
+An operator can start the separate Compose project from an OS checkout on the Docker host while T3 is running.
+
+```sh
+docker compose -f deploy/verify/compose.yaml --profile verify up -d --build
+```
+
+The profile is off by default and the normal OS deploy never invokes this file. The sidecar uses the pinned Playwright image and listens on T3’s existing coding bridge at `ws://verify-browser:3000/`. It publishes no host port and runs without host mounts or credentials. The sidecar is shared by trusted T3 builders. Use trusted test fixtures and disposable data because Chromium runs inside the container without its own sandbox. Stop the browser independently with `docker compose -f deploy/verify/compose.yaml --profile verify stop browser`.
+
+### Capture and report UI evidence
+
+Start the app normally, then run the capture client from an OS checkout inside T3.
+
+```sh
+evidence_root=$(mktemp -d)
+node scripts/verify_ui.mjs --local --out "$evidence_root/evidence" http://localhost:8000/
+node scripts/verify_evidence.mjs "$evidence_root/evidence"
+```
+
+The first capture installs the lockfile-pinned client into the user’s cache. Node and npm are already present in T3. `--local` forwards only the requested loopback ports from the client to the remote browser. Omit it for URLs the sidecar can resolve directly, including previews. Pass up to ten URLs in one run. An optional `--steps steps.json` applies the same list of up to 12 steps to each URL, in order. Each step uses a Playwright selector.
+
+```json
+[
+  {"action": "fill", "selector": "#search", "value": "sample"},
+  {"action": "click", "selector": "button[type=submit]"},
+  {"action": "waitFor", "selector": "#results"}
+]
+```
+
+Each target gets a numbered PNG, a Playwright trace ZIP, and a row in `report.json` containing the main navigation’s final HTTP status, browser errors, and capture failures. The CLI exits nonzero for an unavailable or 4xx/5xx navigation status or failed steps or capture. Browser errors are counted separately. Successful files are retained on partial failures.
+
+Review captures before sharing. Screenshots, traces, and the raw report can contain URLs, rendered data and network payloads. Keep the evidence directory outside Git. Paste the rendered Markdown into the PR body or comment through `gh`. The summary omits raw browser data and uses the input order to identify targets. If a workflow uploaded the reviewed files, pass `--artifact ARTIFACT_NAME` and include the run link in the PR.
+
+### Start and reap per-PR previews
+
+The preview contract runs one stateless service in a separate Compose project. The operator supplies an existing venture image built from the PR’s full commit SHA, pinned by exact tag and digest and labeled with `org.opencontainers.image.revision` matching that commit. The image must serve on a nonprivileged container port and support a read-only root with temporary writes under `/tmp`.
+
+```sh
+python3 deploy/verify/preview.py up --pr "$PR_NUMBER" --ref "$HEAD_SHA" \
+  --image "$IMAGE_WITH_TAG_AND_DIGEST" --port 8000 --ttl-minutes 60
+```
+
+Run this on the Docker host after enabling the browser. The command returns the run’s unique internal URL for the capture client. The preview has no published ports, volumes or runtime credentials. Previews share an internal bridge and can reach one another. The browser listens for Playwright clients on the coding bridge only. Supply operator-reviewed images and synthetic data to this shared environment.
+
+An expired preview stays up until reaped. Run cleanup from the Docker host.
+
+```sh
+python3 deploy/verify/preview.py reap
+```
+
+The reaper removes only expired containers bearing the preview owner, Compose service and matching project identity labels. It keeps images, networks and volumes. Preview creation and reaping are manual by default. An operator can schedule `reap` after enabling previews if unattended expiry is needed.
+
+## 2. Anti-slop quality gate with a ratchet
+
+Dex Horthy's *12 Rules for a Software Factory That Doesn't Ship Slop*,
+“Fight slop with lint rules” ([11:39–12:09](https://www.youtube.com/watch?v=-NFMsM2y0Vk&t=699s)),
+calls for lint rules that give agents mechanical feedback on
+recurring bad patterns. Ruff checks Python for complexity above 12, unused code,
+bug-prone constructs, redundant branches, broad catches, exception-driven control
+flow and outdated idioms such as `%` formatting. For `.mjs` modules, the gate runs
+`node --check` and seven ESLint rules covering complexity, unused variables,
+unreachable code, empty blocks and related patterns. ESLint runs at a pinned
+version through `npx`, with no repository package or lockfile.
+
+`quality/baseline.json` records violation counts per file and rule. A new file
+starts at zero, including when a file is renamed. A decrease passes and prints
+the tighter baseline. Commit the decrease with the code so future changes use the
+lower allowance. PR CI also compares the committed baseline with the PR base to
+prevent upward edits to the allowances. The first adoption starts from the
+generated baseline. Inline suppression directives do not change the counts.
+
+The `ci.yml` workflow calls `quality.yml` and includes its result in the required
+`verify` check. The gate takes effect on merge and runs on GitHub-hosted runners.
+
+### Run locally
+
+With Python 3.11, Node 24 and npm available, install Ruff in an activated virtual
+environment and run the same check as CI.
+
+```bash
+python3 -m pip install ruff==0.15.12
+python3 -I scripts/quality_ratchet.py
+python3 -I scripts/quality_ratchet.py --update
+```
+
+Use `--update` to create the initial baseline or record a decrease. It rejects
+increases against an existing baseline. To locate the violations for a reported
+file and rule, run `ruff check --ignore-noqa PATH`, `node --check PATH`, or
+`npx --yes eslint@9.39.2 --config quality/eslint.config.mjs PATH` from the root.
+
+### Enable in a venture repository
+
+Copy `ruff.toml`, `quality/eslint.config.mjs` and `scripts/quality_ratchet.py` from
+the revision you plan to call. Generate and commit your repository's own baseline
+with `--update`. Add the job below to a caller workflow and include `quality` in
+the `needs` of your required status job. Replace the placeholder with the full
+commit SHA containing this workflow in `its-nix/os`.
+
+```yaml
+jobs:
+  quality:
+    permissions:
+      contents: read
+    uses: its-nix/os/.github/workflows/quality.yml@<full-os-commit-sha>
+```
+
 ## 9. Factory control plane
 
 Talk [13:33–13:52]: one place to see incoming events, running sessions, plans, PRs in review, blocked work and the schedule.

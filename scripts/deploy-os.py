@@ -1078,6 +1078,7 @@ def install_company_scripts(source, state):
     target.mkdir(mode=0o755, exist_ok=True)
     for skill, name in (('company-ops', 'health.py'), ('company-ops', 'digest.py'), ('crm-lead-ops', 'crm.py')):
         _root_write(target, name, (source / 'skills' / skill / 'scripts' / name).read_text(), 0o755)
+    _root_write(target, 'drift_metrics.py', (source / 'automation/quality/metrics.py').read_text(), 0o755)
 
 
 def apply(revision, source, state, current, run=run, t3_credential=renew_t3_credential,

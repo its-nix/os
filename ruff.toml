@@ -1,0 +1,20 @@
+required-version = "==0.15.12"
+target-version = "py311"
+
+[lint]
+select = [
+    "F",           # Unused and undefined names
+    "E722",        # Bare except
+    "C901",        # Cyclomatic complexity
+    "B",           # Bugbear
+    "BLE",         # Broad exception handling
+    "SIM",         # Unnecessary control flow and verbose idioms
+    "TRY",         # Exception handling and try/except control flow
+    "UP",          # Modern Python, including printf-style formatting (UP031)
+    "RUF059",      # Unused unpacked variables
+]
+# Keep descriptive errors on standard exception types.
+ignore = ["TRY003"]
+
+[lint.mccabe]
+max-complexity = 12
