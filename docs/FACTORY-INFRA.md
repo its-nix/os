@@ -82,3 +82,40 @@ python3 deploy/verify/preview.py reap
 ```
 
 The reaper removes only expired containers bearing the preview owner, Compose service and matching project identity labels. It keeps images, networks and volumes. Preview creation and reaping are manual by default. An operator can schedule `reap` after enabling previews if unattended expiry is needed.
+
+## 8. Visual "Show Me" reports
+
+**Talk rule:** humans review faster from visual summaries than from walls of agent text (talk segment
+[10:57–11:21]).
+
+**What exists.** `automation/reports/` renders the daily founder digest as a static, self-contained HTML page
+(stdlib only, inline CSS and SVG, no scripts or external loads, light/dark, phone width, deterministic output):
+the same facts `skills/company-ops/scripts/digest.py` already computes, as sections with status chips and
+inline-SVG bars and sparklines, plus an optional "factory activity" block for the future session/outcome ledger.
+All input text is escaped and every page carries a restrictive CSP. Input contract, safety model and adapter
+notes: [automation/reports/README.md](../automation/reports/README.md). A stacked follow-up adds the per-PR change
+map (files by area with +/- bars, risk tier, tests-versus-code, CI/review status) from `gh api` JSON.
+
+**State: shipped disabled.** Nothing runs on a schedule. The Discord digest text and the `nix-founder-digest`
+cron are unchanged; `digest.py` gains an opt-in `--html PATH` that writes the page after the text is printed.
+
+**Enable (host side, not part of this change).** The installed cron copy under `scripts/nix-os/` has no renderer,
+so a host job runs the deployed release checkout and publishes with host-held credentials:
+
+```bash
+HERMES_HOME="$NIX_CLEAN_ROOT/hermes" python3 "$RELEASE/skills/company-ops/scripts/digest.py" \
+  --preview --html "$OUT/digest.html" > /dev/null
+```
+
+Always pass `--preview`: without it the run would advance the digest snapshot the cron relies on. The host job
+then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
+attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
+credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as
+"unavailable", never as zero.
+
+**Verification.** `tests/test_reports.py`: a snapshot fixture, an escaping test with malicious input, a
+tag/attribute allowlist audit, determinism, malformed-input tolerance, CLI behaviour and the `digest.py --html`
+wiring (stdout identical with and without the flag, snapshot not advanced, failure leaves the text intact).
+
+**Follow-ups.** Adapt the ledger report to `factory.series`/`factory.bars` once it merges; publish the page from a
+host job; the stacked change-map PR.
