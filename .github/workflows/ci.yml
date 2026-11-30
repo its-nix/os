@@ -49,6 +49,7 @@ jobs:
               for name in ('db.env', 'server.env'):
                   (crm / name).write_text('')
               subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', '--profile', 'crm', 'config', '--quiet'], env=env, check=True)
+              subprocess.run(['docker', 'compose', '-f', 'deploy/flags/compose.yaml', 'config', '--quiet'], env=env, check=True)
           PYTHON
       - name: Verification sandbox Compose contract
         run: |
