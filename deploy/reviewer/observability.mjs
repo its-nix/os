@@ -45,14 +45,13 @@ export function createLifecycleLogger(write = console.error, now = Date.now) {
   };
 }
 
-const matchesDefaultBase = (cfg, pr) => pr.base?.ref === cfg.defaultBranch &&
-  (pr.base?.repo?.default_branch ?? cfg.defaultBranch) === cfg.defaultBranch;
-
 // Matches review eligibility. A hold blocks merging, not review; report it separately.
 export function eligibilityReason(cfg, pr) {
   if (pr.state && pr.state !== 'open') return 'closed';
   if (pr.head?.repo?.full_name !== cfg.repo) return 'fork';
-  if (!matchesDefaultBase(cfg, pr)) return 'non-default-base';
+  // Stacked PRs (feature-branch bases) are review-eligible; only the base repository must match.
+  if (pr.base?.repo?.full_name !== cfg.repo) return 'fork';
+  if (!pr.base?.ref) return 'invalid-binding';
   if (pr.draft) return 'draft';
   return 'eligible';
 }
