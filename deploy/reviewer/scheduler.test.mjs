@@ -61,3 +61,25 @@ test('provider login is serialized; other providers proceed; failure releases lo
   await limit('b', async () => starts.push('b')); assert.deepEqual(starts, ['a1', 'b']);
   blocked.resolve(); await Promise.all([handled, b]); assert.deepEqual(starts, ['a1', 'b', 'a2']);
 });
+
+test('duplicate active identity cannot replace a newer pending identity in memory or on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scheduler-stale-'));
+  const stateFile = join(dir, 'pending.json');
+  const blocked = deferred(), starts = [];
+  const { scheduler: s, flush } = harness({ concurrency: 1, stateFile, execute: async (j) => {
+    starts.push(j.head);
+    if (j.head === 'a') await blocked.promise;
+  } });
+  try {
+    s.enqueue(job('a/r', 1, 'a')); s.run(); await flush();
+    s.enqueue(job('a/r', 1, 'b'));
+    assert.equal(s.enqueue(job('a/r', 1, 'a')), true);
+    assert.deepEqual(s.snapshot().queued.map((j) => j.head), ['b']);
+    assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')).jobs.map((j) => j.head), ['b']);
+    blocked.resolve(); await flush(); await s.idle();
+    assert.deepEqual(starts, ['a', 'b']);
+  } finally {
+    s.stop(); blocked.resolve(); await flush();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

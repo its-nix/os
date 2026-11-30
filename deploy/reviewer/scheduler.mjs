@@ -57,7 +57,7 @@ export function createScheduler({ execute, concurrency = 3, capacity = 1024, sta
   }
   function enqueue(input, { force = false } = {}) {
     const job = jobIdentity(input), key = keyOf(job);
-    if (same(pending.get(key), job) || (!force && !pending.has(key) && same(active.get(key), job))) return true;
+    if (same(pending.get(key), job) || (!force && same(active.get(key), job))) return true;
     const keys = new Set([...pending.keys(), ...active.keys()]);
     if (!keys.has(key) && keys.size >= capacity) { emit('backlog', job, { rejected: true }); return false; }
     const next = new Map(pending); next.set(key, job);

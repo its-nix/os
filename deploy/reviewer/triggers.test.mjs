@@ -62,3 +62,34 @@ test('provider outcome and immediate movement retries expose fixed categories on
   const due = []; assert.equal(movementRetry('Head moved', x => due.push(x), 123), true); movementRetry('Base moved', x => due.push(x), 124);
   assert.equal(movementRetry('other', x => due.push(x), 125), false); assert.deepEqual(due, [123, 124]);
 });
+test('same-repository stacked review command accepts a nondefault base', async (t) => {
+  const f = fixture(t); f.pr.base.ref = 'stack/first-change';
+  assert.equal((await f.run()).result, 'accepted');
+  assert.equal(f.queue[0].base, base);
+});
+test('pending status retries callback after failure and restart, completed status stays deduplicated', async (t) => {
+  const f = fixture(t); f.comment.body = '/review status'; let attempts = 0;
+  f.deps.status = async () => { attempts++; throw new Error('temporary callback failure'); };
+  assert.equal((await f.run()).result, 'rejected');
+  f.deps.state = loadTriggerState(f.dir);
+  f.deps.status = async () => { attempts++; };
+  assert.equal((await f.run()).result, 'status');
+  f.deps.state = loadTriggerState(f.dir);
+  assert.equal((await f.run()).result, 'duplicate');
+  assert.equal(attempts, 2); assert.equal(f.queue.length, 0);
+});
+test('pending status retries after crash between callback and completion write', async (t) => {
+  const f = fixture(t); f.comment.body = '/review status'; let callbacks = 0;
+  f.deps.status = async () => { callbacks++; };
+  f.deps.state = { claim: f.state.claim, finish: () => { throw new Error('simulated crash'); } };
+  assert.equal((await f.run()).result, 'rejected');
+  f.deps.state = loadTriggerState(f.dir);
+  assert.equal((await f.run()).result, 'status');
+  assert.equal(callbacks, 2); // At least once; callback must be idempotent by request ID.
+});
+test('pending status retries recheck author permission', async (t) => {
+  const f = fixture(t); f.comment.body = '/review status'; let callbacks = 0;
+  f.deps.status = async () => { callbacks++; throw new Error('retry later'); };
+  await f.run(); f.deps.state = loadTriggerState(f.dir); f.permission.permission = 'read';
+  assert.equal((await f.run()).result, 'rejected'); assert.equal(callbacks, 1);
+});
