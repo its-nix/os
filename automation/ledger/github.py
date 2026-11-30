@@ -205,41 +205,66 @@ def _sync_pr(conn, client, repo, pr, now, counts, max_heads):
 
 
 def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pages, max_heads):
-    """PRs updated since the cursor, oldest first; the cursor advances with each committed PR."""
+    """Scan the repository issue feed (PRs included) in ascending update order."""
     for _ in range(max_pages):
         cursor = store.get_state(conn, key) or start
-        found = client.get('/search/issues', q=f'repo:{repo} is:pr updated:>={cursor}', sort='updated',
-                           order='asc', per_page=50).get('items') or []
-        batch = [i for i in found if i.get('number') not in done]
-        for index, item in enumerate(batch):
-            _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{item["number"]}'), now, counts, max_heads)
-            done.add(item['number'])
-            stamp = common.iso(item.get('updated_at'))
-            following = common.iso(batch[index + 1].get('updated_at')) if index + 1 < len(batch) else None
-            if stamp and following != stamp:  # equal stamps advance together
-                advanced = min(common.iso(common.to_dt(stamp) + timedelta(seconds=1)), settled)
-                store.set_state(conn, key, max(advanced, cursor))
+        page = int(store.get_state(conn, key + ':page') or 1)
+        # REST since is exclusive. Include every PR in the boundary second, even across pages.
+        since = common.iso(common.to_dt(cursor) - timedelta(seconds=1))
+        items = client.get(f'/repos/{repo}/issues', state='all', since=since, sort='updated',
+                           direction='asc', per_page=50, page=page)
+        for item in items:
+            stamp = common.iso(item['updated_at'])
+            if stamp > settled:
+                return True
+            if 'pull_request' in item and stamp >= cursor:
+                _sync_changed_pr(conn, client, repo, item, now, counts, done, max_heads)
+            if stamp > cursor:
+                store.set_state(conn, key + ':page', '1')
+                store.set_state(conn, key, stamp)
             conn.commit()
-        if len(found) < 50 or not batch:
+        if len(items) < 50:
             return True
-    return False  # more pages remain; the next run continues from the cursor
+        if common.iso(items[-1]['updated_at']) <= cursor:
+            store.set_state(conn, key + ':page', str(page + 1))
+            conn.commit()
+    return False
+
+
+def _sync_changed_pr(conn, client, repo, item, now, counts, done, max_heads):
+    known = conn.execute('SELECT updated_at FROM prs WHERE repo = ? AND number = ?',
+                         (repo, item['number'])).fetchone()
+    if known and known[0] and known[0] >= common.iso(item['updated_at']):
+        return
+    _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{item["number"]}'), now, counts, max_heads)
+    done.add(item['number'])
 
 
 def _sync_revert_commits(conn, client, repo, key, start, settled, counts, max_pages):
-    """`This reverts commit` messages on main. The cursor advances only after every page was read."""
+    """Pin the scanned main tip, time range and next page across bounded runs."""
     since = store.get_state(conn, key) or start
-    for page in range(1, max_pages + 1):
-        commits = client.get(f'/repos/{repo}/commits', sha='main', since=since, per_page=100, page=page)
+    if since >= settled:
+        return True
+    checkpoint = json.loads(store.get_state(conn, key + ':scan') or 'null')
+    if checkpoint is None:
+        ref = client.get(f'/repos/{repo}/git/ref/heads/main')
+        checkpoint = (ref['object']['sha'], settled, 1, since)
+    tip, until, page, since = checkpoint
+    for _ in range(max_pages):
+        commits = client.get(f'/repos/{repo}/commits', sha=tip, since=since, until=until, per_page=100, page=page)
         for commit in commits:
-            message = ((commit.get('commit') or {}).get('message')) or ''
-            when = ((commit.get('commit') or {}).get('committer') or {}).get('date')
-            for sha in reverted_shas(message):
+            detail = commit.get('commit') or {}
+            for sha in reverted_shas(detail.get('message') or ''):
+                when = (detail.get('committer') or {}).get('date')
                 counts['revert_commits'] += store.record_revert_commit(conn, repo, commit.get('sha'), sha, when)
         if len(commits) < 100:
-            store.set_state(conn, key, settled)
+            store.set_state(conn, key, until)
+            store.set_state(conn, key + ':scan', 'null')
             conn.commit()
             return True
-    conn.commit()
+        page += 1
+        store.set_state(conn, key + ':scan', json.dumps([tip, until, page, since]))
+        conn.commit()
     return False
 
 
@@ -256,9 +281,9 @@ def _sync_deploys(conn, client, repo, counts):
 def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
     """Incrementally ingest one repository, resumable under rate limits.
 
-    The search API lists PRs updated since the cursor, oldest first and filtered on the server, so a
+    The repository issues feed lists PRs updated since the cursor, oldest first, so a
     backlog never hides older PRs. Each PR is committed on its own and the cursor advances with it
-    (never past the last 10 minutes, to allow for search indexing lag), so a run stopped by a rate
+    (never past the last 10 minutes, to let GitHub updates settle), so a run stopped by a rate
     limit resumes where it left off. Open PRs are refetched every run. `partial` marks an early stop.
     """
     if not common.repo_name(repo):
@@ -271,7 +296,8 @@ def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
         complete = _sync_prs(conn, client, repo, f'github:{repo}:cursor', start, settled, now, counts, done,
                              max_pages, max_heads)
         store.derive_outcomes(conn, repo)  # revert PRs known before their squash commits are read
-        complete &= _sync_revert_commits(conn, client, repo, f'github:{repo}:commits_cursor', start, settled,
+        if complete:
+            complete = _sync_revert_commits(conn, client, repo, f'github:{repo}:commits_cursor', start, settled,
                                          counts, max_pages)
         _sync_deploys(conn, client, repo, counts)
         for number in store.open_prs(conn, repo):  # lowest priority: late verdicts on untouched open PRs

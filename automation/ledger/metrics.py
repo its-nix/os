@@ -70,19 +70,14 @@ def build(conn, since, until):
                           's.cached_input_tokens, s.cost_usd FROM session_prs sp '
                           'JOIN sessions s ON s.session_id = sp.session_id'):
         usage.setdefault((r['repo'], r['number']), []).append(dict(r))
-    # A deploy is linked to the PR whose squash merge it shipped. On a squash-only main it also ships
-    # every PR merged before that one; deploys of SHAs that are no PR's merge commit count for none.
-    deploys = [dict(r) for r in conn.execute(
-        "SELECT d.repo, coalesce(d.completed_at, d.created_at) AS at, p.merged_at AS shipped_through "
-        "FROM deploys d JOIN prs p ON p.repo = d.repo AND p.number = d.pr_number "
-        "WHERE d.state = 'success' AND p.merged_at IS NOT NULL ORDER BY at")]
+    deploys = {(r['repo'], r['pr_number']): r['at'] for r in conn.execute(
+        "SELECT repo, pr_number, MIN(COALESCE(completed_at, created_at)) AS at FROM deploys "
+        "WHERE state = 'success' AND pr_number IS NOT NULL GROUP BY repo, pr_number")}
 
     pr_rows = []
     for pr in prs:
         key = (pr['repo'], pr['number'])
         verdicts, links, linked = rounds.get(key, []), outcomes.get(key, []), usage.get(key, [])
-        deployed = next((d['at'] for d in deploys if d['repo'] == pr['repo'] and pr['merged_at']
-                         and d['shipped_through'] >= pr['merged_at']), None)
         pr_rows.append({
             'repo': pr['repo'], 'number': pr['number'], 'builder': pr['builder'] or UNKNOWN,
             'state': pr['state'], 'created_at': pr['created_at'], 'merged_at': pr['merged_at'],
@@ -92,7 +87,7 @@ def build(conn, since, until):
             'input_tokens': _sum_or_none(s['input_tokens'] for s in linked),
             'output_tokens': _sum_or_none(s['output_tokens'] for s in linked),
             'cost_usd': _sum_or_none(s['cost_usd'] for s in linked),
-            'deployed_at': deployed,
+            'deployed_at': deploys.get(key),
             '_merged_in_window': _in(pr['merged_at'], since_s, until_s),
             '_opened_in_window': _in(pr['created_at'], since_s, until_s),
         })

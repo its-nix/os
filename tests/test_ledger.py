@@ -30,13 +30,17 @@ class FakeClient:
         if self.limit is not None and len(self.calls) >= self.limit:
             raise github.RateLimited('budget')
         self.calls.append((path, params))
-        if params.get('page', 1) > 1:
-            return []
         pulls = self.responses[f'/repos/{REPO}/pulls']
-        if path == '/search/issues':  # server-side `updated:>=` filter, oldest first
-            since = re.search(r'updated:>=(\S+)', params['q']).group(1)
-            hits = sorted((p for p in pulls if p['updated_at'] >= since), key=lambda p: p['updated_at'])
-            return {'items': [{'number': p['number'], 'updated_at': p['updated_at']} for p in hits][:params['per_page']]}
+        if path == f'/repos/{REPO}/git/ref/heads/main':
+            return {'object': {'sha': 'a' * 40}}
+        if path == f'/repos/{REPO}/issues':
+            hits = sorted((p for p in pulls if p['updated_at'] > params['since']), key=lambda p: p['updated_at'])
+            offset = (params['page'] - 1) * params['per_page']
+            return [dict(number=p['number'], updated_at=p['updated_at'], pull_request={})
+                    for p in hits[offset:offset + params['per_page']]]
+        if path == f'/repos/{REPO}/commits':
+            offset = (params['page'] - 1) * params['per_page']
+            return self.responses[path][offset:offset + params['per_page']]
         match = re.fullmatch(rf'/repos/{REPO}/pulls/(\d+)', path)
         if match:
             return next(p for p in pulls if p['number'] == int(match.group(1)))
@@ -192,13 +196,36 @@ class GitHubSyncTests(LedgerCase):
             strip = lambda rows: [tuple(v for k, v in dict(r).items() if k not in ('synced_at', 'id')) for r in rows]
             self.assertEqual(strip(self.conn.execute(query)), strip(full.execute(query)), table)
 
+    def test_same_second_backlog_progresses_with_one_listing_page_per_run(self):
+        responses = fixture('github.json')
+        pulls = responses[f'/repos/{REPO}/pulls']
+        model = next(p for p in pulls if p['number'] == 201)
+        for number in range(300, 357):
+            pulls.append(dict(model, number=number))
+            responses[f'/repos/{REPO}/pulls/{number}/commits'] = []
+        for _ in range(8):
+            if not github.sync(self.conn, FakeClient(responses), REPO, NOW, max_pages=1)['partial']:
+                break
+        else:
+            self.fail('Fixed one-page budget never cleared the backlog')
+        numbers = self.conn.execute('SELECT number FROM prs WHERE number >= 300 ORDER BY number')
+        self.assertEqual([row[0] for row in numbers], list(range(300, 357)))
+
     def test_commit_cursor_waits_for_every_page(self):
         responses = fixture('github.json')
         responses[f'/repos/{REPO}/commits'] = [{'sha': f'{i:040x}', 'commit': {'message': 'x'}} for i in range(100)]
+        responses[f'/repos/{REPO}/commits'].append({
+            'sha': '7' * 40, 'commit': {'message': 'This reverts commit ' + '2' * 40,
+                                        'committer': {'date': '2026-11-29T06:00:00Z'}}})
         counts = github.sync(self.conn, FakeClient(responses), REPO, NOW, max_pages=1)
         self.assertTrue(counts['partial'])
         self.assertIsNone(store.get_state(self.conn, f'github:{REPO}:commits_cursor'))
-        github.sync(self.conn, FakeClient(responses), REPO, NOW)  # page 2 is empty: now complete
+        client = FakeClient(responses)
+        github.sync(self.conn, client, REPO, NOW, max_pages=1)
+        pages = [params['page'] for path, params in client.calls if path == f'/repos/{REPO}/commits']
+        self.assertEqual(pages, [2])
+        row = self.conn.execute("SELECT pr_number FROM outcomes WHERE source = 'github-revert-commit'").fetchone()
+        self.assertEqual(row[0], 202)
         self.assertIsNotNone(store.get_state(self.conn, f'github:{REPO}:commits_cursor'))
 
     def test_open_prs_are_refetched_for_late_verdicts(self):
@@ -282,11 +309,9 @@ class ReportTests(LedgerCase):
         self.assertEqual(reviewers['grok']['approved_prs_with_escaped_defects'], 0)
         prs = {p['number']: p for p in report['prs']}
         self.assertEqual(set(prs[201]), PR_KEYS)
-        # Deploys count through their PR link: 9003 ships #203 and the earlier #202 (whose own deploy failed);
-        # 9004 deploys a SHA that is no PR's merge commit, so it marks nothing.
+        # A later successful deploy of #203 does not turn #202's failed deployment into a success.
         self.assertEqual({n: prs[n]['deployed_at'] for n in (201, 202, 203, 206)},
-                         {201: '2026-11-25T14:09:00Z', 202: '2026-11-27T08:45:00Z', 203: '2026-11-27T08:45:00Z',
-                          206: None})
+                         {201: '2026-11-25T14:09:00Z', 202: None, 203: '2026-11-27T08:45:00Z', 206: None})
         self.assertEqual((prs[201]['sessions'], prs[201]['input_tokens']), (1, 1000))
         self.assertEqual([o['kind'] for o in prs[202]['outcomes']], ['follow_up_fix', 'revert'])  # by time
 
