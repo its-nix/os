@@ -1,10 +1,9 @@
 """Session & outcome ledger: parsers, adapters, privacy, report contract and CLI."""
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import json
 import os
 import re
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,7 @@ from automation.ledger import cli, common, github, metrics, schema, store
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'ledger'
 SENTINEL = 'SENTINEL-CONTENT-7f3'
-NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
 REPO = 'its-nix/os'
 
 

@@ -99,67 +99,17 @@ def build(conn, since, until):
 
     merged = [p for p in pr_rows if p['_merged_in_window']]
 
-    def summary(group):
-        reverted = [p for p in group if any(o['kind'] == 'revert' for o in p['outcomes'])]
-        escaped = [p for p in group if p['outcomes']]
-        reviewed = [p for p in group if p['verdicts']]
-        first_ok = [p for p in reviewed if p['verdicts'][0]['verdict'] == 'APPROVE']
-        return reverted, escaped, reviewed, first_ok
-
-    reverted, escaped, reviewed, first_ok = summary(merged)
+    reverted, escaped, reviewed, first_ok = _summary(merged)
     ttm = [p['time_to_merge_seconds'] for p in merged if p['time_to_merge_seconds'] is not None]
     round_counts = [p['review_rounds'] for p in merged]
     with_tokens = [p for p in merged if p['input_tokens'] is not None or p['output_tokens'] is not None]
     with_cost = [p['cost_usd'] for p in merged if p['cost_usd'] is not None]
 
-    builders = {}
-    for p in pr_rows:
-        builders.setdefault(p['builder'], []).append(p)
-    by_builder = []
-    for name in sorted(builders):
-        group = builders[name]
-        done = [p for p in group if p['_merged_in_window']]
-        b_rev, b_esc, b_reviewed, b_first = summary(done)
-        by_builder.append({
-            'builder': name, 'prs_opened': sum(p['_opened_in_window'] for p in group), 'prs_merged': len(done),
-            'median_time_to_merge_seconds': _median([p['time_to_merge_seconds'] for p in done
-                                                     if p['time_to_merge_seconds'] is not None]),
-            'mean_review_rounds': _mean([p['review_rounds'] for p in done]),
-            'first_round_approval_rate': _rate(len(b_first), len(b_reviewed)),
-            'reverted': len(b_rev), 'escaped_defects': len(b_esc), 'escaped_defect_rate': _rate(len(b_esc), len(done)),
-            'sessions': sum(p['sessions'] for p in group),
-            'input_tokens': _sum_or_none(p['input_tokens'] for p in group),
-            'output_tokens': _sum_or_none(p['output_tokens'] for p in group),
-            'cost_usd': _sum_or_none(p['cost_usd'] for p in group),
-        })
-
-    escaped_keys = {(p['repo'], p['number']) for p in pr_rows if p['outcomes']}
-    reviewers = {}
-    window_rounds = conn.execute(
-        'SELECT repo, pr_number, reviewer, verdict FROM review_rounds WHERE completed_at >= ? AND completed_at < ?',
-        (since_s, until_s)).fetchall()
-    for r in window_rounds:
-        entry = reviewers.setdefault(r['reviewer'] or UNKNOWN, {'rounds': 0, 'approve': 0, 'request_changes': 0,
-                                                                'prs': set(), 'approved_escaped': set()})
-        entry['rounds'] += 1
-        entry['approve' if r['verdict'] == 'APPROVE' else 'request_changes'] += 1
-        entry['prs'].add((r['repo'], r['pr_number']))
-        if r['verdict'] == 'APPROVE' and (r['repo'], r['pr_number']) in escaped_keys:
-            entry['approved_escaped'].add((r['repo'], r['pr_number']))
-    by_reviewer = [{'reviewer': name, 'rounds': e['rounds'], 'approve': e['approve'],
-                    'request_changes': e['request_changes'], 'prs_reviewed': len(e['prs']),
-                    'approved_prs_with_escaped_defects': len(e['approved_escaped'])}
-                   for name, e in sorted(reviewers.items())]
+    by_builder = _by_builder(pr_rows)
+    by_reviewer, window_round_count = _by_reviewer(conn, pr_rows, since_s, until_s)
 
     def count(sql, *args):
         return conn.execute(sql, args).fetchone()[0]
-
-    sources = {}
-    for key, value in conn.execute("SELECT key, value FROM sync_state WHERE key LIKE 'status:%' ORDER BY key"):
-        try:
-            sources[key[len('status:'):]] = json.loads(value)
-        except ValueError:
-            continue
 
     for p in pr_rows:
         p.pop('_merged_in_window')
@@ -171,7 +121,7 @@ def build(conn, since, until):
         'totals': {
             'prs_opened': sum(1 for p in pr_rows if _in(p['created_at'], since_s, until_s)),
             'prs_merged': len(merged),
-            'review_rounds': len(window_rounds),
+            'review_rounds': window_round_count,
             'ci_runs': count('SELECT count(*) FROM ci_runs WHERE completed_at >= ? AND completed_at < ?',
                              since_s, until_s),
             'deploys': count('SELECT count(*) FROM deploys WHERE created_at >= ? AND created_at < ?', since_s, until_s),
@@ -200,5 +150,68 @@ def build(conn, since, until):
         'by_builder': by_builder,
         'by_reviewer': by_reviewer,
         'prs': pr_rows,
-        'sources': sources,
+        'sources': _sources(conn),
     }
+
+
+def _summary(group):
+    reverted = [p for p in group if any(o['kind'] == 'revert' for o in p['outcomes'])]
+    escaped = [p for p in group if p['outcomes']]
+    reviewed = [p for p in group if p['verdicts']]
+    first_ok = [p for p in reviewed if p['verdicts'][0]['verdict'] == 'APPROVE']
+    return reverted, escaped, reviewed, first_ok
+
+
+def _by_builder(pr_rows):
+    builders = {}
+    for p in pr_rows:
+        builders.setdefault(p['builder'], []).append(p)
+    by_builder = []
+    for name in sorted(builders):
+        group = builders[name]
+        done = [p for p in group if p['_merged_in_window']]
+        b_rev, b_esc, b_reviewed, b_first = _summary(done)
+        by_builder.append({
+            'builder': name, 'prs_opened': sum(p['_opened_in_window'] for p in group), 'prs_merged': len(done),
+            'median_time_to_merge_seconds': _median([p['time_to_merge_seconds'] for p in done
+                                                     if p['time_to_merge_seconds'] is not None]),
+            'mean_review_rounds': _mean([p['review_rounds'] for p in done]),
+            'first_round_approval_rate': _rate(len(b_first), len(b_reviewed)),
+            'reverted': len(b_rev), 'escaped_defects': len(b_esc), 'escaped_defect_rate': _rate(len(b_esc), len(done)),
+            'sessions': sum(p['sessions'] for p in group),
+            'input_tokens': _sum_or_none(p['input_tokens'] for p in group),
+            'output_tokens': _sum_or_none(p['output_tokens'] for p in group),
+            'cost_usd': _sum_or_none(p['cost_usd'] for p in group),
+        })
+    return by_builder
+
+
+def _by_reviewer(conn, pr_rows, since_s, until_s):
+    escaped_keys = {(p['repo'], p['number']) for p in pr_rows if p['outcomes']}
+    reviewers = {}
+    window_rounds = conn.execute(
+        'SELECT repo, pr_number, reviewer, verdict FROM review_rounds WHERE completed_at >= ? AND completed_at < ?',
+        (since_s, until_s)).fetchall()
+    for r in window_rounds:
+        entry = reviewers.setdefault(r['reviewer'] or UNKNOWN, {'rounds': 0, 'approve': 0, 'request_changes': 0,
+                                                                'prs': set(), 'approved_escaped': set()})
+        entry['rounds'] += 1
+        entry['approve' if r['verdict'] == 'APPROVE' else 'request_changes'] += 1
+        entry['prs'].add((r['repo'], r['pr_number']))
+        if r['verdict'] == 'APPROVE' and (r['repo'], r['pr_number']) in escaped_keys:
+            entry['approved_escaped'].add((r['repo'], r['pr_number']))
+    by_reviewer = [{'reviewer': name, 'rounds': e['rounds'], 'approve': e['approve'],
+                    'request_changes': e['request_changes'], 'prs_reviewed': len(e['prs']),
+                    'approved_prs_with_escaped_defects': len(e['approved_escaped'])}
+                   for name, e in sorted(reviewers.items())]
+    return by_reviewer, len(window_rounds)
+
+
+def _sources(conn):
+    sources = {}
+    for key, value in conn.execute("SELECT key, value FROM sync_state WHERE key LIKE 'status:%' ORDER BY key"):
+        try:
+            sources[key[len('status:'):]] = json.loads(value)
+        except ValueError:
+            continue
+    return sources

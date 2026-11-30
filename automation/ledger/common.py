@@ -1,7 +1,7 @@
 """Shared normalization: UTC timestamps, provider names, repository names."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import re
 
 ISO = '%Y-%m-%dT%H:%M:%SZ'
@@ -43,7 +43,7 @@ def to_dt(value):
         if value <= 0:
             return None
         try:
-            return datetime.fromtimestamp(value, tz=timezone.utc)
+            return datetime.fromtimestamp(value, tz=UTC)
         except (OverflowError, OSError, ValueError):
             return None
     if not isinstance(value, str) or not value.strip():
@@ -56,18 +56,18 @@ def to_dt(value):
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def iso(value):
     """Normalized UTC ISO string (second precision, Z suffix) so text comparison orders correctly."""
     parsed = value if isinstance(value, datetime) else to_dt(value)
-    return parsed.astimezone(timezone.utc).strftime(ISO) if parsed else None
+    return parsed.astimezone(UTC).strftime(ISO) if parsed else None
 
 
 def now_utc():
-    return datetime.now(timezone.utc).replace(microsecond=0)
+    return datetime.now(UTC).replace(microsecond=0)
 
 
 def parse_since(text, now):

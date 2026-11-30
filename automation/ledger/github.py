@@ -204,6 +204,55 @@ def _sync_pr(conn, client, repo, pr, now, counts, max_heads):
     counts['prs'] += 1
 
 
+def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pages, max_heads):
+    """PRs updated since the cursor, oldest first; the cursor advances with each committed PR."""
+    for _ in range(max_pages):
+        cursor = store.get_state(conn, key) or start
+        found = client.get('/search/issues', q=f'repo:{repo} is:pr updated:>={cursor}', sort='updated',
+                           order='asc', per_page=50).get('items') or []
+        batch = [i for i in found if i.get('number') not in done]
+        for index, item in enumerate(batch):
+            _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{item["number"]}'), now, counts, max_heads)
+            done.add(item['number'])
+            stamp = common.iso(item.get('updated_at'))
+            following = common.iso(batch[index + 1].get('updated_at')) if index + 1 < len(batch) else None
+            if stamp and following != stamp:  # equal stamps advance together
+                advanced = min(common.iso(common.to_dt(stamp) + timedelta(seconds=1)), settled)
+                store.set_state(conn, key, max(advanced, cursor))
+            conn.commit()
+        if len(found) < 50 or not batch:
+            return True
+    return False  # more pages remain; the next run continues from the cursor
+
+
+def _sync_revert_commits(conn, client, repo, key, start, settled, counts, max_pages):
+    """`This reverts commit` messages on main. The cursor advances only after every page was read."""
+    since = store.get_state(conn, key) or start
+    for page in range(1, max_pages + 1):
+        commits = client.get(f'/repos/{repo}/commits', sha='main', since=since, per_page=100, page=page)
+        for commit in commits:
+            message = ((commit.get('commit') or {}).get('message')) or ''
+            when = ((commit.get('commit') or {}).get('committer') or {}).get('date')
+            for sha in reverted_shas(message):
+                counts['revert_commits'] += store.record_revert_commit(conn, repo, commit.get('sha'), sha, when)
+        if len(commits) < 100:
+            store.set_state(conn, key, settled)
+            conn.commit()
+            return True
+    conn.commit()
+    return False
+
+
+def _sync_deploys(conn, client, repo, counts):
+    for deployment in client.get(f'/repos/{repo}/deployments', environment=DEPLOY_ENVIRONMENT, per_page=30):
+        if store.deploy_is_final(conn, deployment.get('id')):
+            continue
+        statuses = client.get(f'/repos/{repo}/deployments/{deployment.get("id")}/statuses', per_page=1)
+        store.upsert_deploy(conn, parse_deployment(deployment, statuses, repo))
+        counts['deploys'] += 1
+        conn.commit()
+
+
 def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
     """Incrementally ingest one repository, resumable under rate limits.
 
@@ -214,61 +263,25 @@ def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
     """
     if not common.repo_name(repo):
         raise ValueError('invalid repository name')
-    key, commits_key = f'github:{repo}:cursor', f'github:{repo}:commits_cursor'
     start = common.iso(now - timedelta(days=lookback_days))
     settled = common.iso(now - timedelta(minutes=10))
-    counts = {'prs': 0, 'check_runs': 0, 'review_rounds': 0, 'deploys': 0, 'revert_commits': 0,
-              'partial': False}
-    done = set()
+    counts = {'prs': 0, 'check_runs': 0, 'review_rounds': 0, 'deploys': 0, 'revert_commits': 0}
+    done, complete = set(), False
     try:
-        for _ in range(max_pages):
-            cursor = store.get_state(conn, key) or start
-            found = client.get('/search/issues', q=f'repo:{repo} is:pr updated:>={cursor}', sort='updated',
-                               order='asc', per_page=50).get('items') or []
-            batch = [i for i in found if i.get('number') not in done]
-            for index, item in enumerate(batch):
-                pr = client.get(f'/repos/{repo}/pulls/{item["number"]}')
-                _sync_pr(conn, client, repo, pr, now, counts, max_heads)
-                done.add(item['number'])
-                stamp = common.iso(item.get('updated_at'))
-                following = common.iso(batch[index + 1].get('updated_at')) if index + 1 < len(batch) else None
-                if stamp and following != stamp:  # equal stamps advance together
-                    advanced = min(common.iso(common.to_dt(stamp) + timedelta(seconds=1)), settled)
-                    store.set_state(conn, key, max(advanced, cursor))
-                conn.commit()
-            if len(found) < 50 or not batch:
-                break
-        else:
-            counts['partial'] = True  # more pages remain; the next run continues from the cursor
+        complete = _sync_prs(conn, client, repo, f'github:{repo}:cursor', start, settled, now, counts, done,
+                             max_pages, max_heads)
         store.derive_outcomes(conn, repo)  # revert PRs known before their squash commits are read
-        commits_since = store.get_state(conn, commits_key) or start
-        for page in range(1, max_pages + 1):
-            commits = client.get(f'/repos/{repo}/commits', sha='main', since=commits_since, per_page=100, page=page)
-            for commit in commits:
-                message = ((commit.get('commit') or {}).get('message')) or ''
-                when = ((commit.get('commit') or {}).get('committer') or {}).get('date')
-                for sha in reverted_shas(message):
-                    counts['revert_commits'] += store.record_revert_commit(conn, repo, commit.get('sha'), sha, when)
-            if len(commits) < 100:
-                store.set_state(conn, commits_key, settled)  # only after every page was read
-                break
-        else:
-            counts['partial'] = True
-        conn.commit()
-        for deployment in client.get(f'/repos/{repo}/deployments', environment=DEPLOY_ENVIRONMENT, per_page=30):
-            if store.deploy_is_final(conn, deployment.get('id')):
-                continue
-            statuses = client.get(f'/repos/{repo}/deployments/{deployment.get("id")}/statuses', per_page=1)
-            store.upsert_deploy(conn, parse_deployment(deployment, statuses, repo))
-            counts['deploys'] += 1
-            conn.commit()
+        complete &= _sync_revert_commits(conn, client, repo, f'github:{repo}:commits_cursor', start, settled,
+                                         counts, max_pages)
+        _sync_deploys(conn, client, repo, counts)
         for number in store.open_prs(conn, repo):  # lowest priority: late verdicts on untouched open PRs
             if number not in done:
                 _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{number}'), now, counts, max_heads)
                 conn.commit()
     except RateLimited:
         conn.rollback()  # only the item in flight; everything finished is already committed
-        counts['partial'] = True
+        complete = False
     store.derive_outcomes(conn, repo)
     conn.commit()
+    counts['partial'] = not complete
     return counts

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 
 from automation.ledger import common, github, metrics, schema, store
@@ -31,7 +32,8 @@ def _record(conn, source, status, **detail):
 def _run_source(conn, source, action):
     try:
         counts = action()
-    except Exception as exc:  # one failing source must not stop the others
+    except (RuntimeError, ValueError, OSError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
+        # One failing source (HTTP, network, malformed payload) must not stop the others.
         conn.rollback()
         _record(conn, source, 'error', error=f'{type(exc).__name__}: {str(exc)[:200]}')
         print(f'{source}: error ({type(exc).__name__})', file=sys.stderr)
@@ -92,6 +94,13 @@ def _text(report):
     return '\n'.join(lines)
 
 
+def _until(text, now):
+    until = common.to_dt(text) if text else now
+    if until is None:
+        raise ValueError('until must be an ISO date')
+    return until
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
@@ -115,9 +124,7 @@ def main(argv=None):
             conn.commit()
             print('recorded' if added else 'already recorded')
         elif args.command == 'report':
-            until = common.to_dt(args.until) if args.until else now
-            if until is None:
-                raise ValueError('until must be an ISO date')
+            until = _until(args.until, now)
             report = metrics.build(conn, common.parse_since(args.since, until), until)
             print(json.dumps(report, indent=2, sort_keys=True) if args.json else _text(report))
     except (ValueError, OSError) as exc:
