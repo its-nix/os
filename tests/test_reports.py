@@ -2,7 +2,7 @@
 
 import copy
 from html.parser import HTMLParser
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import datetime, timedelta, UTC
 import json
 import os
 from pathlib import Path
