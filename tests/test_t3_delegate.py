@@ -578,6 +578,13 @@ class ReviewReadinessTests(unittest.TestCase):
         self.assertFalse(readiness.payload(emoji)['reviewable'])
         self.assertFalse(readiness.payload({'files': [{'filename': 'mode.sh', 'patch': ''}]})['reviewable'])
 
+    def test_payload_refuses_incomplete_file_metadata(self):
+        for f in ({'status': 'modified', 'patch': '+x'},
+                  {'filename': 'new.txt', 'status': 'renamed', 'patch': '+line'}):
+            self.assertFalse(readiness.payload({'files': [f]})['reviewable'])
+        renamed = {'filename': 'new.txt', 'previous_filename': 'old.txt', 'status': 'renamed', 'patch': '+line'}
+        self.assertTrue(readiness.payload({'files': [renamed]})['reviewable'])
+
     def test_payload_cli_exits_nonzero_when_unreviewable(self):
         for compare, code in ((self.files(1), 0), (self.files(1, 100_001), 1)):
             run = subprocess.run([sys.executable, '-I', str(READINESS), 'payload'], input=json.dumps(compare),

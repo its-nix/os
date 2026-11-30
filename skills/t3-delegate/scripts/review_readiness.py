@@ -33,6 +33,8 @@ def payload(compare):
     result = {'files': len(files), 'patch_chars': 0, 'limit': MAX_PATCH_CHARS}
     if not files or len(files) >= MAX_FILES:
         return {**result, 'reviewable': False, 'reason': f'empty or {MAX_FILES}+ files; split the PR'}
+    if any(not f.get('filename') or (f.get('status') == 'renamed' and not f.get('previous_filename')) for f in files):
+        return {**result, 'reviewable': False, 'reason': 'incomplete file metadata'}
     missing = [f.get('filename') for f in files if not f.get('patch')]
     if missing:
         return {**result, 'reviewable': False, 'reason': f'no text patch for {", ".join(missing)}'}
