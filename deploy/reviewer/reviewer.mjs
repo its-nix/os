@@ -1171,10 +1171,17 @@ export async function requiresIndependentReview(repo, branch, token, api = gh, a
   }
 }
 
-async function armReviewRequest(cfg, token, pr, api) {
-  if (!pendingRequest(cfg, pr)) return;
+export async function armReviewRequest(cfg, token, pr, api) {
+  const requests = cfg.triggerState?.pending(cfg.repo, pr.number).filter((r) => r.head === pr.head?.sha && r.base === pr.base?.sha) || [];
+  if (!requests.length) return;
+  const requestedAt = Math.max(...requests.map((r) => Number(r.requestedAt) || 0));
   const runs = (await listReviewRuns(cfg, token, pr.head.sha, api)).filter((run) => belongsToPR(cfg, pr, run));
-  if (runs.some((run) => run.status !== 'completed' && !run.external_id?.startsWith('visibility:'))) return;
+  // Only a run that can still satisfy the request may stand in for a superseding check: one that is
+  // queued, or that started after the request. An older in-flight review will publish its own verdict
+  // (possibly success), so it must not suppress the queued 'Re-review requested' check.
+  const covers = (run) => run.status !== 'completed' && !run.external_id?.startsWith('visibility:') &&
+    (run.status === 'queued' || Date.parse(run.started_at) >= requestedAt);
+  if (runs.some(covers)) return;
   await api(`/repos/${cfg.repo}/check-runs`, { method: 'POST', token, body: {
     name: CHECK, head_sha: pr.head.sha, status: 'queued', external_id: 'request' + prBinding(cfg, pr),
     output: { title: REREVIEW, summary: 'An authorized fresh review was requested. Prior approval is superseded while this request is pending.' } } });

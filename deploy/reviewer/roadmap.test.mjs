@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reviewOne, reviewRepository, reviewerWork, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
+import { reviewOne, reviewRepository, reviewerWork, armReviewRequest, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
 import { loadTriggerState } from './triggers.mjs';
 import { planFileGroups } from './coverage.mjs';
 
@@ -255,4 +255,38 @@ test('status replay completes ledger after finish failure without posting a seco
   assert.equal(persisted(), 'completed');
   assert.match(replies[0].body, /completed \(success\)/);
   assert.ok(replies[0].body.includes(`<!-- nix-review-status:${id} -->`));
+});
+
+test('a request claimed while an older review is publishing success still gets a superseding queued check', async (t) => {
+  const triggerState = loadTriggerState(stateDir(t)), f = fixture(pr, []);
+  let release; const gate = new Promise((resolve) => { release = resolve; });
+  let holding; const held = new Promise((resolve) => { holding = resolve; });
+  const api = async (path, options = {}) => {
+    if (options.method === 'PATCH' && options.body?.status === 'completed' && options.body?.conclusion === 'success') { holding(); await gate; }
+    return f.api(path, options);
+  };
+  const inFlight = reviewOne({ ...cfg, triggerState }, null, pr, { gh: api, now: () => NOW, collect, run: async () => approve() });
+  await held;  // finish() has already checked for pending requests and is blocked on its success PATCH
+  triggerState.claim('request-late', { repo: REPO, number: pr.number, head: pr.head.sha, base: pr.base.sha, command: 'review', requestedAt: NOW + 1 });
+  await armReviewRequest({ ...cfg, triggerState }, null, pr, f.api);
+  release(); await inFlight;
+  const latest = f.runs.reduce((a, b) => (b.id > a.id ? b : a));
+  assert.equal(latest.status, 'queued', 'the newest check must be the superseding request, not the older success');
+  assert.equal(latest.output.title, 'Re-review requested');
+  assert.equal(f.runs.filter((r) => r.output?.title === 'Re-review requested').length, 1);
+  // Reconciliation must not pile up duplicates while that request check is outstanding.
+  await armReviewRequest({ ...cfg, triggerState }, null, pr, f.api);
+  assert.equal(f.runs.filter((r) => r.output?.title === 'Re-review requested').length, 1);
+});
+
+test('a review started after the request covers it; one started before does not', async (t) => {
+  const triggerState = loadTriggerState(stateDir(t));
+  triggerState.claim('r', { repo: REPO, number: pr.number, head: pr.head.sha, base: pr.base.sha, command: 'review', requestedAt: NOW });
+  const run = (started) => ({ id: 11, app: { id: 1 }, status: 'in_progress', started_at: new Date(started).toISOString(), external_id: `pending${binding}`, output: { title: 'Reviewing' } });
+  const older = fixture(pr, [run(NOW - 60000)]);
+  await armReviewRequest({ ...cfg, triggerState }, null, pr, older.api);
+  assert.equal(older.runs.length, 2);
+  const newer = fixture(pr, [run(NOW + 1)]);
+  await armReviewRequest({ ...cfg, triggerState }, null, pr, newer.api);
+  assert.equal(newer.runs.length, 1);
 });
