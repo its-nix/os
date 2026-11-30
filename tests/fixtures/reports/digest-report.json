@@ -1,0 +1,228 @@
+{
+  "schema": "nix.show-me.digest/v1",
+  "generated_at": "2026-11-24T08:00:00+00:00",
+  "window_start": "2026-11-23T08:00:00+00:00",
+  "previous_at": "2026-11-23T08:00:00+00:00",
+  "ventures": [
+    {
+      "id": "demo",
+      "lifecycle": "operating",
+      "metrics": [
+        {
+          "key": "revenue",
+          "label": "Revenue",
+          "group": "outcomes",
+          "value": 1200,
+          "previous": 900,
+          "history": [
+            300,
+            450,
+            700,
+            900,
+            1200
+          ]
+        },
+        {
+          "key": "paying_customers",
+          "label": "Paying customers",
+          "group": "outcomes",
+          "value": 4,
+          "previous": 4
+        },
+        {
+          "key": "qualified_leads",
+          "label": "Qualified leads",
+          "group": "outcomes",
+          "value": 7,
+          "previous": 3
+        },
+        {
+          "key": "new_leads",
+          "label": "New leads",
+          "group": "operations",
+          "value": 5,
+          "previous": 2
+        },
+        {
+          "key": "blocked",
+          "label": "Blocked cards",
+          "group": "operations",
+          "value": 2,
+          "previous": 0
+        },
+        {
+          "key": "pending",
+          "label": "Pending decisions",
+          "group": "operations",
+          "value": 3,
+          "previous": 1
+        },
+        {
+          "key": "oldest_hours",
+          "label": "Oldest pending (h)",
+          "group": "operations",
+          "value": 30,
+          "previous": 12
+        },
+        {
+          "key": "stalled",
+          "label": "Stalled cards",
+          "group": "operations",
+          "value": 0,
+          "previous": 0
+        },
+        {
+          "key": "done",
+          "label": "Done cards",
+          "group": "operations",
+          "value": 9,
+          "previous": 6
+        },
+        {
+          "key": "merged_prs",
+          "label": "Merged PRs",
+          "group": "operations",
+          "value": null,
+          "previous": null
+        },
+        {
+          "key": "received_to_draft",
+          "label": "Lead received → draft ready (min)",
+          "group": "operations",
+          "value": 30,
+          "previous": null
+        }
+      ],
+      "crm": {
+        "status": "ok",
+        "stages": {
+          "NEW": 2,
+          "SCREENING": 3,
+          "MEETING": 1,
+          "PROPOSAL": 1,
+          "CUSTOMER": 4,
+          "LOST": 0,
+          "OTHER": 0
+        },
+        "timings": [
+          {
+            "stage": "SCREENING",
+            "median_minutes": 42,
+            "samples": 3
+          },
+          {
+            "stage": "MEETING",
+            "median_minutes": 180,
+            "samples": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "quiet",
+      "lifecycle": "paused",
+      "metrics": [
+        {
+          "key": "revenue",
+          "label": "Revenue",
+          "group": "outcomes",
+          "value": 0,
+          "previous": 0
+        },
+        {
+          "key": "blocked",
+          "label": "Blocked cards",
+          "group": "operations",
+          "value": 0,
+          "previous": 0
+        },
+        {
+          "key": "incidents",
+          "label": "Venture incidents",
+          "group": "operations",
+          "value": 0,
+          "previous": 0
+        }
+      ],
+      "crm": {
+        "status": "disabled"
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "venture": "demo",
+      "age_hours": 30,
+      "revenue_blocking": true,
+      "step": "founder to decide",
+      "task": "task-17"
+    },
+    {
+      "venture": "demo",
+      "age_hours": 48,
+      "revenue_blocking": false,
+      "step": "waiting for queue delivery",
+      "task": null
+    }
+  ],
+  "health": {
+    "incidents": 1,
+    "previous": 0,
+    "flags": [
+      "Recovery backup stale, missing, or last attempt failed"
+    ],
+    "revision": "0123456789ab",
+    "notes": [
+      "Code drift · 1 sample, no regression against the previous samples"
+    ]
+  },
+  "factory": {
+    "title": "Factory activity",
+    "window": "7d",
+    "series": [
+      {
+        "label": "Sessions per day",
+        "values": [
+          4,
+          6,
+          5,
+          9,
+          8,
+          12,
+          11
+        ],
+        "unit": ""
+      },
+      {
+        "label": "Merged PRs per day",
+        "values": [
+          1,
+          2,
+          0,
+          3,
+          2,
+          4,
+          3
+        ],
+        "unit": ""
+      }
+    ],
+    "bars": [
+      {
+        "label": "merged",
+        "value": 15,
+        "unit": "PRs"
+      },
+      {
+        "label": "reverted",
+        "value": 1,
+        "unit": "PRs"
+      },
+      {
+        "label": "abandoned",
+        "value": 3,
+        "unit": "PRs"
+      }
+    ]
+  }
+}
