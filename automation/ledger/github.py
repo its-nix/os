@@ -204,13 +204,22 @@ def _sync_pr(conn, client, repo, pr, now, counts, max_heads):
     counts['prs'] += 1
 
 
+def _issue_checkpoint(conn, key, start):
+    saved = store.get_state(conn, key)
+    if saved and saved.startswith('['):
+        return tuple(json.loads(saved))
+    # Older ledgers used separate timestamp and page keys. Replay the boundary
+    # on page one, since the old offset cannot independently identify its query.
+    return saved or start, 1
+
+
 def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pages, max_heads):
     """Scan the repository issue feed (PRs included) in ascending update order."""
+    cursor, page = _issue_checkpoint(conn, key, start)
     for _ in range(max_pages):
-        cursor = store.get_state(conn, key) or start
-        page = int(store.get_state(conn, key + ':page') or 1)
+        page_cursor = cursor
         # REST since is exclusive. Include every PR in the boundary second, even across pages.
-        since = common.iso(common.to_dt(cursor) - timedelta(seconds=1))
+        since = common.iso(common.to_dt(page_cursor) - timedelta(seconds=1))
         items = client.get(f'/repos/{repo}/issues', state='all', since=since, sort='updated',
                            direction='asc', per_page=50, page=page)
         for item in items:
@@ -220,13 +229,16 @@ def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pa
             if 'pull_request' in item and stamp >= cursor:
                 _sync_changed_pr(conn, client, repo, item, now, counts, done, max_heads)
             if stamp > cursor:
-                store.set_state(conn, key + ':page', '1')
-                store.set_state(conn, key, stamp)
+                # A new lower bound always starts a new query at page one.
+                cursor, page = stamp, 1
+                store.set_state(conn, key, json.dumps([cursor, page]))
             conn.commit()
         if len(items) < 50:
             return True
-        if common.iso(items[-1]['updated_at']) <= cursor:
-            store.set_state(conn, key + ':page', str(page + 1))
+        if cursor == page_cursor:
+            # Only pages belonging to the exact same query may share an offset.
+            page += 1
+            store.set_state(conn, key, json.dumps([cursor, page]))
             conn.commit()
     return False
 

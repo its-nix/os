@@ -1,5 +1,5 @@
 """Session & outcome ledger: parsers, adapters, privacy, report contract and CLI."""
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 import json
 import os
 import re
@@ -210,6 +210,42 @@ class GitHubSyncTests(LedgerCase):
             self.fail('Fixed one-page budget never cleared the backlog')
         numbers = self.conn.execute('SELECT number FROM prs WHERE number >= 300 ORDER BY number')
         self.assertEqual([row[0] for row in numbers], list(range(300, 357)))
+
+    def test_distinct_update_times_restart_at_page_one_and_incremental_sync_is_complete(self):
+        responses = fixture('github.json')
+        pulls = responses[f'/repos/{REPO}/pulls']
+        model = next(p for p in pulls if p['number'] == 201)
+        def add(number, stamp):
+            pulls.append(dict(model, number=number, updated_at=common.iso(stamp)))
+            responses[f'/repos/{REPO}/pulls/{number}/commits'] = []
+
+        for index in range(123):
+            add(300 + index, NOW - timedelta(hours=2) + timedelta(seconds=index))
+        # A legacy page number alone must never be reused with a different timestamp.
+        key = f'github:{REPO}:cursor'
+        store.set_state(self.conn, key, common.iso(NOW - timedelta(days=14)))
+        store.set_state(self.conn, key + ':page', '3')
+        seen_queries = []
+        for _ in range(5):
+            client = FakeClient(responses)
+            result = github.sync(self.conn, client, REPO, NOW, max_pages=1)
+            seen_queries.extend((p['since'], p['page']) for path, p in client.calls if path.endswith('/issues'))
+            if not result['partial']:
+                break
+        self.assertFalse(result['partial'])
+        self.assertGreaterEqual(len(seen_queries), 3)
+        self.assertEqual([page for _, page in seen_queries], [1] * len(seen_queries))
+        dates = [since for since, _ in seen_queries]
+        self.assertEqual(dates, sorted(set(dates)))
+        self.assertEqual([r[0] for r in self.conn.execute('SELECT number FROM prs WHERE number >= 300 ORDER BY number')],
+                         list(range(300, 423)))
+        add(423, NOW)
+        existing = next(p for p in pulls if p['number'] == 301)
+        existing.update(title='Edited after the initial sync', updated_at=common.iso(NOW))
+        result = github.sync(self.conn, FakeClient(responses), REPO, NOW + timedelta(hours=1))
+        self.assertFalse(result['partial'])
+        self.assertEqual(self.conn.execute('SELECT title FROM prs WHERE number=301').fetchone()[0], existing['title'])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM prs WHERE number >= 300').fetchone()[0], 124)
 
     def test_commit_cursor_waits_for_every_page(self):
         responses = fixture('github.json')
