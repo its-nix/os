@@ -225,7 +225,7 @@ def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pa
         for item in items:
             stamp = common.iso(item['updated_at'])
             if stamp > settled:
-                return True
+                break
             if 'pull_request' in item and stamp >= cursor:
                 _sync_changed_pr(conn, client, repo, item, now, counts, done, max_heads)
             if stamp > cursor:
@@ -233,7 +233,10 @@ def _sync_prs(conn, client, repo, key, start, settled, now, counts, done, max_pa
                 cursor, page = stamp, 1
                 store.set_state(conn, key, json.dumps([cursor, page]))
             conn.commit()
-        if len(items) < 50:
+        if len(items) < 50 or stamp > settled:
+            # A completed scan must not reuse an offset against a reordered issue feed.
+            store.set_state(conn, key, json.dumps([cursor, 1]))
+            conn.commit()
             return True
         if cursor == page_cursor:
             # Only pages belonging to the exact same query may share an offset.

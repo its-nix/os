@@ -211,6 +211,24 @@ class GitHubSyncTests(LedgerCase):
         numbers = self.conn.execute('SELECT number FROM prs WHERE number >= 300 ORDER BY number')
         self.assertEqual([row[0] for row in numbers], list(range(300, 357)))
 
+    def test_completed_boundary_scan_restarts_before_an_edited_closed_pr(self):
+        responses = fixture('github.json')
+        base = f'/repos/{REPO}'
+        model = next(p for p in responses[base + '/pulls'] if p['number'] == 201)
+        pulls = [dict(model, number=n) for n in range(300, 350)]
+        responses[base + '/pulls'] = pulls
+        for pr in pulls:
+            responses[f'{base}/pulls/{pr["number"]}/commits'] = []
+        client = FakeClient(responses)
+        self.assertFalse(github.sync(self.conn, client, REPO, NOW)['partial'])
+        self.assertIn(2, [params['page'] for path, params in client.calls if path.endswith('/issues')])
+        pulls[0].update(title='Edited after terminal page', updated_at=common.iso(NOW))
+        next_client = FakeClient(responses)
+        self.assertFalse(github.sync(self.conn, next_client, REPO, NOW + timedelta(hours=1))['partial'])
+        pages = [params['page'] for path, params in next_client.calls if path.endswith('/issues')]
+        self.assertEqual(pages[0], 1)
+        self.assertEqual(self.conn.execute('SELECT title FROM prs WHERE number=300').fetchone()[0], pulls[0]['title'])
+
     def test_distinct_update_times_restart_at_page_one_and_incremental_sync_is_complete(self):
         responses = fixture('github.json')
         pulls = responses[f'/repos/{REPO}/pulls']
