@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLifecycleLogger, errorCategory, eligibilityReason, heldForMerge, visibilityBinding, publishVisibility, logBacklogHealth } from './observability.mjs';
+import { reviewEligibility } from './coverage.mjs';
 const cfg = { repo: 'owner/repo', appId: 42, defaultBranch: 'main' };
-const pr = { number: 7, state: 'open', head: { sha: 'a'.repeat(40), repo: { full_name: cfg.repo } }, base: { sha: 'b'.repeat(40), ref: 'main' } };
+const pr = { number: 7, state: 'open', head: { sha: 'a'.repeat(40), repo: { full_name: cfg.repo } }, base: { sha: 'b'.repeat(40), ref: 'main', repo: { full_name: cfg.repo, default_branch: 'main' } } };
 test('structured logs allow metadata but reject free text and unknown events', () => {
   const lines = [];
   const log = createLifecycleLogger((line) => lines.push(line), () => 0);
@@ -20,12 +21,20 @@ test('errors have bounded categories independent of message content', () => {
   assert.equal(errorCategory({ code: 'ECONNRESET' }), 'network');
   assert.equal(errorCategory(new Error('SECRET')), 'operation-failed');
 });
+test('stacked PRs on feature-branch bases are eligible, matching review eligibility', () => {
+  for (const ref of ['feature', 'stack/first-change', 'other']) {
+    const stacked = { ...pr, base: { ...pr.base, ref } };
+    assert.equal(reviewEligibility(cfg, stacked), true);
+    assert.equal(eligibilityReason(cfg, stacked), 'eligible');
+  }
+});
 test('eligibility explains existing policy and keeps holds separate', () => {
   assert.equal(eligibilityReason(cfg, pr), 'eligible');
   assert.equal(eligibilityReason(cfg, { ...pr, draft: true }), 'draft');
   assert.equal(eligibilityReason(cfg, { ...pr, state: 'closed' }), 'closed');
   assert.equal(eligibilityReason(cfg, { ...pr, head: { repo: { full_name: 'fork/repo' } } }), 'fork');
-  assert.equal(eligibilityReason(cfg, { ...pr, base: { ref: 'other' } }), 'non-default-base');
+  assert.equal(eligibilityReason(cfg, { ...pr, base: { ...pr.base, repo: { full_name: 'fork/repo' } } }), 'fork');
+  assert.equal(eligibilityReason(cfg, { ...pr, base: { ...pr.base, ref: '' } }), 'invalid-binding');
   const held = { ...pr, labels: [{ name: 'HOLD' }] };
   assert.equal(eligibilityReason(cfg, held), 'eligible');
   assert.equal(heldForMerge(held), true);
