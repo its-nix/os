@@ -76,9 +76,6 @@ export function parseProtectedPaths(text) {
       }
       return pattern.slice(1);
     });
-  if (!paths.includes('.github/') || !paths.includes('deploy/reviewer/')) {
-    throw new Error('CODEOWNERS must protect the workflow and reviewer directories');
-  }
   return { paths, version: 'protected-paths-v1:' + createHash('sha256').update(text).digest('hex') };
 }
 

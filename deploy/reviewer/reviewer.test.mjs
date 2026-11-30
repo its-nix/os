@@ -267,12 +267,26 @@ for (const [minutesUntilReset, minutesUntilRetry] of [[0.5, 1], [2, 2], [45, 45]
 
 test('the deployed policy accepts literal CODEOWNERS paths and rejects patterns', () => {
   const text = readFileSync(new URL('../../.github/CODEOWNERS', import.meta.url), 'utf8');
-  const { paths } = parseProtectedPaths(text);
-  for (const path of ['.github/', 'tests/', 'scripts/', 'deploy/reviewer/',
-    'conftest.py', 'pyproject.toml', 'unittest.py', 'sitecustomize.py', 'usercustomize.py']) assert.ok(paths.includes(path), path);
+  // Founder decision 2026-11-30: no protected paths; CI and the independent review gate every change.
+  assert.deepEqual(parseProtectedPaths(text).paths, []);
+  assert.deepEqual(parseProtectedPaths('/tests/ @owner').paths, ['tests/']);
   assert.throws(() => parseProtectedPaths(text + '\n/tests/*.py @owner'));
   assert.throws(() => parseProtectedPaths(text + '\n/../other @owner'));
-  assert.throws(() => parseProtectedPaths('/tests/ @owner'));
+});
+
+test('with the deployed policy a change to tests, scripts or the reviewer is reviewed without approval', async () => {
+  const policy = parseProtectedPaths(readFileSync(new URL('../../.github/CODEOWNERS', import.meta.url), 'utf8'));
+  const state = { calls: [], headAfter: PR.head.sha, existing: [],
+    files: [{ filename: 'tests/test_x.py', status: 'modified', patch: '+x' },
+      { filename: 'deploy/reviewer/reviewer.mjs', status: 'modified', patch: '+x' }] };
+  let modelCalls = 0;
+  const deps = { gh: fakeApi(state), approved: () => false,
+    run: async () => { modelCalls++; return { ok: true, out: '{"verdict":"APPROVE","summary":"ok","findings":[]}' }; } };
+  await reviewOne({ ...CFG, policy }, 't', { ...PR, body: 'Builder: codex' }, deps);
+  assert.equal(modelCalls, 1);
+  const verdict = state.calls.find(([method]) => method === 'PATCH')[2];
+  assert.equal(verdict.conclusion, 'success');
+  assert.match(verdict.output.title, /^APPROVE by /);
 });
 
 test('approval accepts only an exact SHA and a root-owned regular file in a root-controlled directory', () => {
@@ -291,7 +305,7 @@ test('approval accepts only an exact SHA and a root-owned regular file in a root
 });
 
 test('protected path changes fail before model review and retry when the exact head is approved', async () => {
-  const policy = parseProtectedPaths(readFileSync(new URL('../../.github/CODEOWNERS', import.meta.url), 'utf8'));
+  const policy = parseProtectedPaths('/.github/ @o\n/tests/ @o\n/scripts/ @o\n/deploy/reviewer/ @o\n');
   const cfg = { ...CFG, policy };
   const pr = { ...PR, body: 'Builder: codex\nFounder approved.' };
   const state = { calls: [], headAfter: pr.head.sha, existing: [{ id: 1, status: 'completed', conclusion: 'success' }],

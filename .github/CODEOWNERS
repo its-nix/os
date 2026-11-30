@@ -1,19 +1,4 @@
 # Deployed reviewer policy. Use root-anchored literal files or directories ending in /.
-# GitHub can request reviews from this list. The reviewer App requires VPS approval.
-/.github/                       @Lior-Nis
-/.gitattributes                 @Lior-Nis
-/tests/                         @Lior-Nis
-/scripts/                       @Lior-Nis
-/conftest.py                    @Lior-Nis
-/pyproject.toml                 @Lior-Nis
-/unittest.py                    @Lior-Nis
-/sitecustomize.py               @Lior-Nis
-/usercustomize.py               @Lior-Nis
-# Code executed as root on the production host (deploy) or that restores production state.
-/deploy/compose.yaml            @Lior-Nis
-/deploy/t3/hermes_token.py      @Lior-Nis
-/automation/recovery/           @Lior-Nis
-# The evaluator: rotating independent reviewer and its tests.
-/deploy/reviewer/               @Lior-Nis
-/deploy/t3/Dockerfile           @Lior-Nis
-/docs/AUTHORITY.md              @Lior-Nis
+# Every path listed here needs a VPS approval file for the exact head SHA before the reviewer App
+# reviews it (see docs/AUTHORITY.md). The founder removed every protected path on 2026-11-30 for
+# speed: CI and the independent review gate every change. Add a line here to re-protect a path.
