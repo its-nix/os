@@ -55,6 +55,8 @@ BUDGETS = {
 }
 FACTORY = '/opt/data/skills/nix-os/venture-factory/scripts/venture.py'
 CONSTRAINT = re.compile(r'^#{1,6} Current constraint\s*$', re.MULTILINE)
+# A card that failed the doctrine's money test (venture-lead/DOCTRINE.md) is never released.
+POTENTIAL = re.compile(r'^#{1,6} Potential\s*$', re.MULTILINE)
 RETIRED_KEYS = re.compile(r'^\s*(?:export\s+)?(?:MCP_T3_API_KEY|TWENTY_API_KEY)\s*=')
 VAULT_SCRIPT = HERE.parent.parent / 'google-drive' / 'scripts' / 'vault.py'
 VAULT_RECEIPT = 'knowledge-vault.json'
@@ -751,8 +753,14 @@ def release_batch(db, lead, window, budget, ranked):
            for tid, card in cards.items()):
         raise Refusal('Board assignments changed during admission; retry release')
 
+    # The constraint card is the doctrine's top priority by definition; a Potential marker on it is a
+    # ranking error, and skipping it would silently let unrelated work through.
+    if any(CONSTRAINT.search(card['body'] or '') and POTENTIAL.search(card['body'] or '')
+           for card in cards.values() if card['status'] not in {'done', 'archived'}):
+        raise Refusal('A Current constraint card is also marked Potential; resolve the conflict before releasing')
     candidates = {tid for tid, card in cards.items()
-                  if card['status'] in {'ready', 'todo', 'review'} and not card['assignee'] and tid not in reservations}
+                  if card['status'] in {'ready', 'todo', 'review'} and not card['assignee'] and tid not in reservations
+                  and not POTENTIAL.search(card['body'] or '')}
     constraints = sorted((tid for tid in candidates if CONSTRAINT.search(cards[tid]['body'] or '')),
                          key=lambda tid: (-cards[tid]['priority'], tid))
     parents = {}
