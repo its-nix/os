@@ -25,6 +25,9 @@ function ledger(stateDir, name) {
     catch { try { rmSync(temp, { force: true }); } catch { /* Best-effort removal of incomplete state. */ } throw new Error('Reviewer control state unavailable'); }
   } };
 }
+function retryableStatus(previous, entry) {
+  return previous.state === 'pending' && previous.command === 'status' && entry.command === 'status';
+}
 export function loadTriggerState(stateDir) {
   const disk = ledger(stateDir, 'review-requests.json');
   if (Object.values(disk.get()).some((e) => !e || !['pending', 'completed'].includes(e.state) ||
@@ -34,7 +37,10 @@ export function loadTriggerState(stateDir) {
   }
   return {
     claim(id, entry) {
-      if (Object.hasOwn(disk.get(), id)) return false;
+      const previous = disk.get()[id];
+      // Status delivery is at least once: callers must make their callback idempotent by id.
+      // A pending status can retry after callback/write failure or process restart.
+      if (previous && !retryableStatus(previous, entry)) return false;
       disk.save({ ...disk.get(), [id]: { ...entry, id, state: 'pending' } }); return true;
     },
     pending(repo, number) { return Object.values(disk.get()).filter((e) => e.state === 'pending' && e.command === 'review' && e.repo === repo.toLowerCase() && e.number === number); },
@@ -57,10 +63,10 @@ function immutableComment(comment, payload, repo, number) {
     comment.issue_url === `https://api.github.com/repos/${repo}/issues/${number}` &&
     comment.created_at === payload.comment.created_at && comment.updated_at === comment.created_at;
 }
-function validRequestPR(cfg, pr, repo, number) {
+function validRequestPR(pr, repo, number) {
   const sameRepo = (part) => part?.repo?.full_name?.toLowerCase() === repo.toLowerCase();
   return pr.state === 'open' && pr.number === number && sameRepo(pr.head) && sameRepo(pr.base) &&
-    (!cfg.defaultBranch || pr.base.ref === cfg.defaultBranch) && [pr.head?.sha, pr.base?.sha].every((sha) => SHA.test(sha || ''));
+    [pr.head?.sha, pr.base?.sha].every((sha) => SHA.test(sha || ''));
 }
 async function authorizedUser(api, token, repo, comment) {
   const login = comment.user.login;
@@ -78,7 +84,7 @@ export async function handleReviewComment(cfg, token, payload, { api, state, enq
     if (!command || !immutableComment(comment, payload, repo, number)) return rejected;
     if (!await authorizedUser(api, token, repo, comment)) return rejected;
     const pr = await api(`/repos/${repo}/pulls/${number}`, { token });
-    if (!validRequestPR(cfg, pr, repo, number)) return rejected;
+    if (!validRequestPR(pr, repo, number)) return rejected;
     const entry = { repo: repo.toLowerCase(), number, head: pr.head.sha, base: pr.base.sha, command, requestedAt: now() };
     const id = `${repo.toLowerCase()}:comment:${commentId}`;
     if (!state.claim(id, entry)) return { result: 'duplicate' };
