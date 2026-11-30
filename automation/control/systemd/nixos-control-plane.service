@@ -1,0 +1,20 @@
+[Unit]
+Description=Regenerate the read-only Nix factory control-plane page (disabled by default)
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+# Opt-in twice: this unit is not installed by deploy-os.py, and it exits cleanly until an
+# operator creates the config file. See automation/control/README.md.
+ExecStart=/bin/sh -c 'test -f /etc/nixos/control-plane.json || exit 0; exec /usr/bin/python3 -IB /opt/nix-clean-source/automation/control/__main__.py --config /etc/nixos/control-plane.json --out /srv/nix-clean/control'
+TimeoutStartSec=120s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Read-only home so `gh` can use the root account's existing login; nothing is written there.
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/srv/nix-clean/control
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

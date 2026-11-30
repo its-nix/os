@@ -1,0 +1,13 @@
+{
+ "profiles": {
+  "default": {
+   "jobs": [
+     {"id": "j1", "name": "company-health", "enabled": true, "schedule": {"expr": "0 */6 * * *"}, "failure_streak": 0, "last_run_at": "2026-11-30T06:00:00+00:00", "last_status": "ok", "next_run_at": "2026-11-30T12:00:00+00:00"},
+     {"id": "j2", "name": "daily-digest", "enabled": true, "schedule": {"expr": "0 7 * * *"}, "failure_streak": 2, "last_error": "token=abc123 https://example.invalid/leak"}
+   ]
+  },
+  "demo": [
+    {"id": "j3", "name": "demo-outcome", "state": "paused", "paused_at": "2026-11-29T00:00:00+00:00", "schedule": {"expr": "*/30 * * * *"}}
+  ]
+ }
+}
