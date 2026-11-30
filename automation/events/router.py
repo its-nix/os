@@ -29,7 +29,10 @@ REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$")
 # Links: GitHub only, no userinfo, query or fragment (they can carry credentials), safe path characters.
-LINK = re.compile(r"^https://github\.com/[A-Za-z0-9._~/-]{1,250}$")
+LINK = re.compile(
+    r"https://github\.com/[A-Za-z0-9-]{1,100}/[A-Za-z0-9_.-]{1,100}/"
+    r"(?:actions/runs/[0-9]+(?:/job/[0-9]+)?|(?:runs|issues|pull)/[0-9]+|commit/[0-9a-f]{40})"
+)
 KINDS = {"ci_failure_main", "deploy_failure", "health_incident", "issue_bug", "issue_feature"}
 FIX_CAPABLE = {"ci_failure_main", "deploy_failure", "health_incident"}
 # A failed deploy job on main also fails its check run and workflow run: one key per broken commit.
@@ -97,6 +100,8 @@ class Event:
     labels: tuple = field(default=())
 
     def __post_init__(self):
+        if self.source not in {"github", "health", "deploy"}:
+            raise Refusal("unsupported event source")
         if self.kind not in KINDS:
             raise Refusal("unsupported event kind")
         if self.repository is not None and (not isinstance(self.repository, str)
@@ -425,7 +430,7 @@ def plan(event: Event, config: dict, state: dict, now: datetime) -> dict:
     sections += ["", f"event_router event={key} action=kanban-card"]
     body = "\n".join(sections)
     card_key = stable_key(key, "kanban-card")
-    title = "[event] " + _one_line(event.title)
+    title = f"[event] {event.kind} in {route['repository']} ({key[:12]})"
     actions = [{
         "kind": "kanban_card", "board": route["board"], "profile": route["profile"], "title": title,
         "body": body, "idempotency_key": card_key,
@@ -437,7 +442,7 @@ def plan(event: Event, config: dict, state: dict, now: datetime) -> dict:
         actions.append({
             "kind": "t3_fix_launch", "request_key": request_key, "repository": event.repository,
             "venture": route["profile"], "board": route["board"], "branch": f"fix/event-{key[:12]}",
-            "day": now.date().isoformat(), "title_suffix": "fix " + _one_line(event.title, 80),
+            "day": now.date().isoformat(), "title_suffix": f"fix {event.kind} in {route['repository']}",
             "brief": fix_brief(event, route),
         })
     return {"result": "planned", "event_key": key, "kind": event.kind, "actions": actions, "skipped": skipped}

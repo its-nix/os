@@ -44,7 +44,7 @@ CHARGE_RETENTION_DAYS = 30
 
 def _atomic_json(directory: Path, name: str, data: dict, *, exclusive: bool) -> bool:
     """Write complete JSON under `name`. exclusive=True publishes only if absent (False if it existed)."""
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-", suffix=".json")
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-")
     try:
         with os.fdopen(fd, "w") as handle:
             json.dump(data, handle, indent=1, sort_keys=True)
@@ -141,6 +141,25 @@ def write_launch_request(outbox: Path, action: dict, card: str) -> tuple[str, bo
     return f"{action['venture']}/{card}.json", created
 
 
+def recover_charge(store, outbox, state, now, window):
+    """Account for a published request before planning any other event after a crash."""
+    pending = store.directory / "pending-charge.json"
+    if pending.exists():
+        charge = json.loads(pending.read_text())
+        if (outbox / charge["name"]).is_file():
+            state["charged"][charge["name"]] = charge["record"]
+            store.save(state, now, window)
+        pending.unlink()
+
+
+def publish_launch(store, outbox, action, card):
+    name = f"{action['venture']}/{card}.json"
+    if not (outbox / name).exists():
+        record = {"repository": action["repository"], "day": action["day"]}
+        _atomic_json(store.directory, "pending-charge.json", {"name": name, "record": record}, exclusive=False)
+    return write_launch_request(outbox, action, card)
+
+
 def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STATE, apply: bool = False,
             now: datetime | None = None, runner=subprocess.run) -> dict:
     """Plan one event against persisted state and, with apply, perform it. Returns a receipt."""
@@ -150,6 +169,9 @@ def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STAT
     store = StateStore(Path(state_dir) / ("apply" if apply else "dry-run"))
     with store.locked():
         state = store.load()
+        outbox = Path(state_dir) / "t3-launch-requests"
+        if apply:
+            recover_charge(store, outbox, state, now, config["dedupe_window_hours"])
         receipt = router.plan(event, config, state, now)
         receipt["mode"] = "apply" if apply else "dry-run"
         if receipt["result"] != "planned":
@@ -159,16 +181,16 @@ def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STAT
             receipt["card"] = create_card(receipt["actions"][0], runner)
         for action in receipt["actions"][1:]:
             if apply:
-                name, created = write_launch_request(Path(state_dir) / "t3-launch-requests", action,
-                                                     receipt["card"])
+                name, created = publish_launch(store, outbox, action, receipt["card"])
                 action["request_file"] = name
                 action["launch_request"] = "new" if created else "existing"
             else:
                 name = f"dry-run/{action['request_key']}"
-            if name not in state["charged"]:
+            if name not in state["charged"] and (not apply or created):
                 state["charged"][name] = {"repository": action["repository"], "day": action["day"]}
                 action["charged"] = True
         store.save(state, now, config["dedupe_window_hours"])
+        (store.directory / "pending-charge.json").unlink(missing_ok=True)
     return receipt
 
 
