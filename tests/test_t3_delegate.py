@@ -545,3 +545,56 @@ class SkillContractTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+READINESS = ROOT / 'skills/t3-delegate/scripts/review_readiness.py'
+_rspec = importlib.util.spec_from_file_location('review_readiness', READINESS)
+readiness = importlib.util.module_from_spec(_rspec)
+_rspec.loader.exec_module(readiness)
+
+
+class ReviewReadinessTests(unittest.TestCase):
+    def files(self, n, size=10):
+        return {'files': [{'filename': f'f{i}', 'patch': 'x' * size} for i in range(n)]}
+
+    def test_payload_mirrors_the_reviewer_limits(self):
+        self.assertTrue(readiness.payload(self.files(3))['reviewable'])
+        self.assertFalse(readiness.payload({'files': []})['reviewable'])
+        self.assertTrue(readiness.payload(self.files(249))['reviewable'])
+        self.assertFalse(readiness.payload(self.files(250))['reviewable'])
+        self.assertTrue(readiness.payload(self.files(1, 100_000))['reviewable'])
+        self.assertFalse(readiness.payload(self.files(1, 100_001))['reviewable'])
+
+    def test_a_missing_patch_is_refused_not_counted_as_zero(self):
+        compare = self.files(2)
+        compare['files'].append({'filename': 'logo.png'})
+        result = readiness.payload(compare)
+        self.assertFalse(result['reviewable'])
+        self.assertIn('logo.png', result['reason'])
+
+    def test_payload_cli_exits_nonzero_when_unreviewable(self):
+        for compare, code in ((self.files(1), 0), (self.files(1, 100_001), 1)):
+            run = subprocess.run([sys.executable, '-I', str(READINESS), 'payload'], input=json.dumps(compare),
+                                 capture_output=True, text=True)
+            self.assertEqual(code, run.returncode)
+            self.assertEqual(code == 0, json.loads(run.stdout)['reviewable'])
+
+    def test_route_sends_each_result_to_its_owner(self):
+        head = 'a' * 40
+        cases = [
+            (('b' * 40, 'completed', 'failure', 'REQUEST_CHANGES by codex'), 'stale'),
+            ((head, 'in_progress', '', ''), 'wait'),
+            ((head, 'completed', 'success', 'APPROVE by codex'), 'none'),
+            ((head, 'completed', 'failure', 'Founder approval required'), 'founder'),
+            ((head, 'completed', 'failure', 'Not reviewable'), 'builder-split'),
+            ((head, 'completed', 'failure', 'REQUEST_CHANGES by codex'), 'builder-fix'),
+        ]
+        for (run_head, status, conclusion, title), action in cases:
+            with self.subTest(action=action):
+                self.assertEqual(action, readiness.route(head, run_head, status, conclusion, title)['action'])
+
+    def test_skill_routes_review_results_before_forwarding_ci_failures(self):
+        text = SKILL.read_text()
+        self.assertLess(text.index('Classify `independent-review` first'), text.index('Other failed checks (CI)'))
+        self.assertIn('never send it to the builder', text)
+        self.assertIn('never local ref names', text)
