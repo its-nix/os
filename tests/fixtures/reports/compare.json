@@ -1,0 +1,115 @@
+{
+  "html_url": "https://github.com/example-org/example-repo/compare/main...feature",
+  "status": "ahead",
+  "ahead_by": 3,
+  "commits": [
+    {
+      "sha": "1111111111111111111111111111111111111111"
+    },
+    {
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    {
+      "sha": "3333333333333333333333333333333333333333"
+    }
+  ],
+  "files": [
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "automation/reports/common.py",
+      "status": "added",
+      "additions": 210,
+      "deletions": 0,
+      "changes": 210
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "automation/reports/change_map.py",
+      "status": "added",
+      "additions": 320,
+      "deletions": 0,
+      "changes": 320
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "skills/company-ops/scripts/digest.py",
+      "status": "modified",
+      "additions": 41,
+      "deletions": 6,
+      "changes": 47
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "skills/company-ops/SKILL.md",
+      "status": "modified",
+      "additions": 8,
+      "deletions": 1,
+      "changes": 9
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "tests/test_reports.py",
+      "status": "added",
+      "additions": 190,
+      "deletions": 0,
+      "changes": 190
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "tests/fixtures/reports/compare.json",
+      "status": "added",
+      "additions": 80,
+      "deletions": 0,
+      "changes": 80
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "docs/FACTORY-INFRA.md",
+      "status": "modified",
+      "additions": 55,
+      "deletions": 2,
+      "changes": 57
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "deploy/reviewer/config.json",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 2,
+      "changes": 4
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "scripts/old_name.sh",
+      "status": "renamed",
+      "additions": 3,
+      "deletions": 3,
+      "changes": 6,
+      "previous_filename": "scripts/legacy.sh"
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": ".github/workflows/ci.yml",
+      "status": "modified",
+      "additions": 4,
+      "deletions": 0,
+      "changes": 4
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "README.md",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1,
+      "changes": 2
+    },
+    {
+      "sha": "0000000000000000000000000000000000000000",
+      "filename": "nix-os.yaml",
+      "status": "removed",
+      "additions": 0,
+      "deletions": 12,
+      "changes": 12
+    }
+  ]
+}

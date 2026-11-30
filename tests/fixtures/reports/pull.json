@@ -1,0 +1,24 @@
+{
+  "number": 151,
+  "title": "feat(reports): visual Show Me reports",
+  "html_url": "https://github.com/example-org/example-repo/pull/151",
+  "user": {
+    "login": "example-author"
+  },
+  "base": {
+    "ref": "main"
+  },
+  "head": {
+    "ref": "factory/show-me-reports",
+    "sha": "abcdef0123456789abcdef0123456789abcdef01"
+  },
+  "labels": [
+    {
+      "name": "risk:medium"
+    },
+    {
+      "name": "factory"
+    }
+  ],
+  "body": "Builder: claude\n\nRisk tier: low\n"
+}

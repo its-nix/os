@@ -345,13 +345,17 @@ echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pul
 **Talk rule:** humans review faster from visual summaries than from walls of agent text (talk segment
 [10:57–11:21]).
 
-**What exists.** `automation/reports/` renders the daily founder digest as a static, self-contained HTML page
-(stdlib only, inline CSS and SVG, no scripts or external loads, light/dark, phone width, deterministic output):
-the same facts `skills/company-ops/scripts/digest.py` already computes, as sections with status chips and
-inline-SVG bars and sparklines, plus an optional "factory activity" block for the future session/outcome ledger.
-All input text is escaped and every page carries a restrictive CSP. Input contract, safety model and adapter
-notes: [automation/reports/README.md](../automation/reports/README.md). A stacked follow-up adds the per-PR change
-map (files by area with +/- bars, risk tier, tests-versus-code, CI/review status) from `gh api` JSON.
+**What exists.** `automation/reports/` renders two static, self-contained HTML pages (stdlib only, inline CSS,
+no scripts or external loads, light/dark, phone width, deterministic output):
+
+* the daily founder digest: the same facts `skills/company-ops/scripts/digest.py` already computes, as sections
+  with status chips and inline-SVG bars/sparklines, plus an optional "factory activity" block for the future
+  session/outcome ledger;
+* a per-PR change map from `gh api` compare and check-runs JSON: files grouped by area with +/- bars, risk tier
+  when present, tests-versus-code, and CI/review status.
+
+All input text (PR titles, file names, check output) is escaped and every page carries a restrictive CSP. Input
+contracts, safety model and adapter notes: [automation/reports/README.md](../automation/reports/README.md).
 
 **State: shipped disabled.** Nothing runs on a schedule. The Discord digest text and the `nix-founder-digest`
 cron are unchanged; `digest.py` gains an opt-in `--html PATH` that writes the page after the text is printed.
@@ -368,14 +372,15 @@ Always pass `--preview`: without it the run would advance the digest snapshot th
 then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
 attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
 credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as
-"unavailable", never as zero.
+"unavailable", never as zero. For a PR, a CI step or the reviewer host can run
+`python3 -m automation.reports pr --compare ... --checks ... --out change-map.html` and attach the file.
 
-**Verification.** `tests/test_reports.py`: a snapshot fixture, an escaping test with malicious input, a
+**Verification.** `tests/test_reports.py`: snapshot fixtures for both pages, a malicious-title escaping test, a
 tag/attribute allowlist audit, determinism, malformed-input tolerance, CLI behaviour and the `digest.py --html`
 wiring (stdout identical with and without the flag, snapshot not advanced, failure leaves the text intact).
 
 **Follow-ups.** Adapt the ledger report to `factory.series`/`factory.bars` once it merges; publish the page from a
-host job; the stacked change-map PR.
+host job; attach the change map to PRs.
 
 ## 9. Factory control plane
 
