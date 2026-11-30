@@ -313,6 +313,24 @@ def build(home, now, previous, report=None):
     return '\n'.join(lines), {'at': now.isoformat(), 'ventures': snapshots, 'health': {'incidents': incidents}}
 
 
+def html_target_error(path, state):
+    """Why --html may not write here, or None. Checked before the digest runs, so nothing is advanced."""
+    if path == '-':
+        return '--html needs a file path, not stdout'
+    target = Path(path)
+    protected = {state.resolve(strict=False), state.with_suffix('.lock').resolve(strict=False)}
+    if target.resolve(strict=False) in protected:
+        return '--html must not point at the digest snapshot or its lock'
+    try:
+        if target.is_dir():
+            return '--html must be a file path'
+        if target.exists() and not target.read_bytes()[:15].lower() == b'<!doctype html>':
+            return '--html would overwrite a file that is not a Show Me report'
+    except OSError:
+        return '--html path is not readable'
+    return None
+
+
 def write_html(report, path):
     """Render the optional Show Me page. Needs a repository checkout; the installed cron copy has no renderer."""
     directory = Path(__file__).resolve().parent
@@ -349,6 +367,8 @@ def main(argv=None):
     now = now.astimezone(timezone.utc)
     home = Path(os.environ.get('HERMES_HOME', '/opt/data'))
     state = home / STATE
+    if args.html and (problem := html_target_error(args.html, state)):
+        parser.error(problem)
     if args.preview:
         print(build(home, now, read_state(state) or {}, report)[0])
         return emit_html(report, args.html)

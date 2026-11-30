@@ -185,7 +185,8 @@ def page(title, body, *, subtitle=''):
 def read_json_file(path, limit=8_000_000):
     """Load a JSON input file; the error never echoes file contents."""
     import json
-    data = Path(path).read_bytes()
+    with open(path, 'rb') as source:
+        data = source.read(limit + 1)  # never allocate more than the limit plus one byte
     if len(data) > limit:
         raise ValueError(f'{path}: input exceeds {limit} bytes')
     try:
@@ -195,7 +196,11 @@ def read_json_file(path, limit=8_000_000):
 
 
 def write_atomic(path, text):
-    """Write a report atomically (readable by the publishing job); `-` means stdout."""
+    """Write a report atomically with private (0600) permissions; `-` means stdout.
+
+    Reports carry founder decisions and revenue figures, so the file is never widened here: the
+    publishing job reads it as the same user or chooses its own mode when it copies the file out.
+    """
     if str(path) == '-':
         import sys
         sys.stdout.write(text)
@@ -208,7 +213,6 @@ def write_atomic(path, text):
         try:
             temp.write(text)
             temp.flush()
-            os.chmod(temporary, 0o644)
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)

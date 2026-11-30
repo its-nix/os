@@ -107,7 +107,7 @@ HERMES_HOME="$NIX_CLEAN_ROOT/hermes" python3 "$RELEASE/skills/company-ops/script
   --preview --html "$OUT/digest.html" > /dev/null
 ```
 
-Always pass `--preview`: without it the run would advance the digest snapshot the cron relies on. The host job
+Always pass `--preview`: without it the run would advance the digest snapshot the cron relies on. The page is written with private (0600) permissions because it holds founder decisions and revenue figures; the host job reads it as the same user. `--html` refuses `-`, the digest snapshot, its lock, directories and any existing file that is not a Show Me page, before anything runs. The host job
 then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
 attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
 credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as

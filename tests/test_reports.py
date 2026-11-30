@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -97,7 +98,7 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
 
     def test_content_and_status_chips(self):
         html = digest_report.render_digest(load('digest-report.json'))
-        self.assertIn('Needs attention · 5', html)
+        self.assertIn('Needs attention · 6', html)
         self.assertIn('Revenue blocker', html)
         self.assertIn('Action needed', html)  # health flag + revenue blocker carry a label, not only a colour
         self.assertIn('CRM disabled', html)
@@ -106,10 +107,18 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
         self.assertEqual(3, html.count('class="spark"'))  # revenue history + two factory series
         self.assertIn('<polyline', html)
 
-    def test_all_clear_and_empty_report(self):
-        html = digest_report.render_digest({'schema': digest_report.SCHEMA})
-        self.assertIn('All clear', html)
-        self.assertIn('No venture manifests found.', html)
+    def test_all_clear_needs_verified_health(self):
+        empty = digest_report.render_digest({'schema': digest_report.SCHEMA})
+        self.assertNotIn('All clear', empty)  # no data is not a clean bill of health
+        self.assertIn('Not enough data to say', empty)
+        self.assertIn('No venture manifests found.', empty)
+        verified = {'schema': digest_report.SCHEMA, 'health': {'incidents': 0}}
+        self.assertIn('All clear', digest_report.render_digest(verified))
+        broken = {'schema': digest_report.SCHEMA, 'health': {'incidents': 2}}  # incidents without any flag text
+        html = digest_report.render_digest(broken)
+        self.assertNotIn('All clear', html)
+        self.assertIn('Needs attention · 1', html)
+        self.assertIn('Company health incidents = 2', html)
 
     def test_rejects_unknown_schema(self):
         with self.assertRaises(ValueError):
@@ -123,6 +132,24 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
                                                                                        {'value': 'high', 'history': 'no'}]}],
                   'decisions': [None, {'age_hours': 'old'}], 'health': {'flags': 3}, 'factory': {'series': [{'values': ['x']}]}}
         self.assertIn('</html>', digest_report.render_digest(report))
+
+    def test_unhashable_keys_and_fuzzed_input_never_raise(self):
+        for key in ([], {}, ['blocked'], {'a': 1}, 7, None):
+            report = {'schema': digest_report.SCHEMA, 'ventures': [{'metrics': [{'key': key, 'value': 5, 'previous': 1}]}]}
+            self.assertIn('</html>', digest_report.render_digest(report))
+        rng = random.Random(7)
+        scalars = [None, True, 0, 3, -2.5, float('inf'), 'x', '', EVIL, [], {}, [1, 2, 3], {'a': 1}]
+
+        def mutate(node):
+            if isinstance(node, dict):
+                return {key: mutate(value) if rng.random() < .7 else rng.choice(scalars) for key, value in node.items()}
+            if isinstance(node, list):
+                return [mutate(value) if rng.random() < .7 else rng.choice(scalars) for value in node]
+            return node
+        base = load('digest-report.json')
+        for _ in range(300):
+            html = digest_report.render_digest({**mutate(base), 'schema': digest_report.SCHEMA})
+            self.assertNotIn('<script>', html)
 
     def test_escapes_untrusted_text_everywhere(self):
         report = copy.deepcopy(load('digest-report.json'))
@@ -156,7 +183,24 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual((FIXTURES / 'digest.body.html').read_text(), body_of(out.read_text()))
             self.assertEqual([out.name], [path.name for path in out.parent.iterdir()])
-            self.assertEqual(0o644, out.stat().st_mode & 0o777)
+            self.assertEqual(0o600, out.stat().st_mode & 0o777)  # founder data stays private
+
+    def test_write_keeps_private_mode_and_reads_are_bounded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / 'report.html'
+            target.write_text('old')
+            os.chmod(target, 0o600)
+            previous = os.umask(0)  # a permissive umask must not widen the report
+            try:
+                common.write_atomic(target, 'new')
+            finally:
+                os.umask(previous)
+            self.assertEqual(('new', 0o600), (target.read_text(), target.stat().st_mode & 0o777))
+            big = Path(directory) / 'big.json'
+            big.write_text('[' + '0,' * 50 + '0]')
+            with self.assertRaisesRegex(ValueError, 'exceeds'):
+                common.read_json_file(big, limit=20)
+            self.assertEqual(51, len(common.read_json_file(big)))
 
     def test_bad_inputs_fail_without_echoing_contents(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,6 +253,30 @@ class DigestHtmlWiringTests(SafetyMixin, unittest.TestCase):
             self.assertIn(expected, html)
         self.assertFalse((self.home / 'out/.report-').exists())
         self.assertEqual(plain.stdout, self.digest('--preview').stdout)
+
+    def test_html_refuses_to_clobber_state_lock_stdout_or_other_files(self):
+        state = self.home / 'founder-digest.json'
+        lock = self.home / 'founder-digest.lock'
+        lock.write_text('lock')
+        other = self.home / 'nix/health.json'
+        link = self.home / 'link.html'
+        link.symlink_to(state)
+        before = {path: path.read_bytes() for path in (state, lock, other)}
+        plain = self.digest('--preview')
+        for target in (state, lock, other, link, self.home / 'nix', '-'):
+            for flags in (('--preview',), ()):
+                result = self.digest(*flags, '--html', str(target))
+                self.assertEqual(2, result.returncode, (target, result.stderr))
+                self.assertIn('--html', result.stderr)
+                self.assertEqual('', result.stdout)  # refused before anything ran or printed
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        self.assertEqual(plain.stdout, self.digest('--preview').stdout)
+        # an earlier report may be replaced; the page never lands on stdout
+        report = self.home / 'out.html'
+        self.assertEqual(0, self.digest('--preview', '--html', str(report)).returncode)
+        again = self.digest('--preview', '--html', str(report))
+        self.assertEqual((0, plain.stdout), (again.returncode, again.stdout))
+        self.assertNotIn('<!doctype', again.stdout)
 
     def test_report_matches_renderer_contract(self):
         self.assertEqual(digest_report.SCHEMA, load_digest_module().REPORT_SCHEMA)

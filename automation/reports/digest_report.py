@@ -43,6 +43,7 @@ def _num(value):
 def metric_state(metric):
     """ok/warn/bad/unknown for one metric; unavailable values are 'unknown', never 'ok'."""
     key, value = metric.get('key'), _num(metric.get('value'))
+    key = key if isinstance(key, str) else None  # an unhashable key must not reach the dict lookup
     if value is None:
         return 'unknown'
     if key in WATCH and value > 0:
@@ -132,6 +133,9 @@ def _attention(report):
         text = f'{clip(decision.get("venture"), 48)} · {age_text} · {clip(decision.get("step"), 60)}'
         items.append(('bad' if revenue else 'warn', text, 'Revenue blocker' if revenue else 'Decision'))
     health = _obj(report.get('health'))
+    incidents = _num(health.get('incidents'))
+    if incidents and incidents > 0:
+        items.append(('bad', f'Company health incidents = {fmt(incidents)}', 'Health'))
     for flag in _list(health.get('flags')):
         items.append(('bad', clip(flag, 120), 'Health'))
     for venture in map(_obj, _list(report.get('ventures'))):
@@ -212,7 +216,10 @@ def render_digest(report):
         summary = (f'<section class="card"><div class="row between"><h2>Needs attention · {len(attention)}</h2>'
                    f'{chip(state)}</div><ul class="plain">{rows}</ul></section>')
     else:
-        summary = f'<section class="card"><div class="row between"><h2>Needs attention</h2>{chip("ok", "All clear")}</div></section>'
+        # "All clear" needs a verified company health reading; otherwise say the data is missing.
+        verified = _num(_obj(report.get('health')).get('incidents')) is not None
+        verdict = chip('ok', 'All clear') if verified else chip('unknown', 'Not enough data to say')
+        summary = f'<section class="card"><div class="row between"><h2>Needs attention</h2>{verdict}</div></section>'
     ventures = [_venture(venture) for venture in _list(report.get('ventures'))]
     previous = (f' · previous snapshot {esc(when(report.get("previous_at")))}' if report.get('previous_at') else '')
     subtitle = (f'{esc(when(report.get("generated_at")))} · window since {esc(when(report.get("window_start")))}'
