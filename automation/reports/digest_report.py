@@ -40,6 +40,11 @@ def _num(value):
     return value if is_num(value) else None
 
 
+def _count(value):
+    """A non-negative count, else None (shown as unavailable, never as a healthy zero)."""
+    return value if is_num(value) and value >= 0 else None
+
+
 def metric_state(metric):
     """ok/warn/bad/unknown for one metric; unavailable values are 'unknown', never 'ok'."""
     key, value = metric.get('key'), _num(metric.get('value'))
@@ -133,7 +138,7 @@ def _attention(report):
         text = f'{clip(decision.get("venture"), 48)} · {age_text} · {clip(decision.get("step"), 60)}'
         items.append(('bad' if revenue else 'warn', text, 'Revenue blocker' if revenue else 'Decision'))
     health = _obj(report.get('health'))
-    incidents = _num(health.get('incidents'))
+    incidents = _count(health.get('incidents'))
     if incidents and incidents > 0:
         items.append(('bad', f'Company health incidents = {fmt(incidents)}', 'Health'))
     for flag in _list(health.get('flags')):
@@ -166,8 +171,9 @@ def _decisions(report):
 
 def _health(report):
     health = _obj(report.get('health'))
-    incidents = _num(health.get('incidents'))
-    state = 'unknown' if incidents is None else 'ok' if incidents == 0 and not _list(health.get('flags')) else 'bad'
+    incidents = _count(health.get('incidents'))
+    flagged = bool(_list(health.get('flags'))) or bool(incidents)
+    state = 'bad' if flagged else 'ok' if incidents == 0 else 'unknown'
     tile = _tile({'key': 'incidents', 'label': 'Health incidents', 'value': incidents,
                   'previous': health.get('previous')})
     flags = ''.join(f'<li>{chip("bad", "Flag")} {esc(clip(flag, 160))}</li>' for flag in _list(health.get('flags')))
@@ -217,7 +223,7 @@ def render_digest(report):
                    f'{chip(state)}</div><ul class="plain">{rows}</ul></section>')
     else:
         # "All clear" needs a verified company health reading; otherwise say the data is missing.
-        verified = _num(_obj(report.get('health')).get('incidents')) is not None
+        verified = _count(_obj(report.get('health')).get('incidents')) is not None
         verdict = chip('ok', 'All clear') if verified else chip('unknown', 'Not enough data to say')
         summary = f'<section class="card"><div class="row between"><h2>Needs attention</h2>{verdict}</div></section>'
     ventures = [_venture(venture) for venture in _list(report.get('ventures'))]

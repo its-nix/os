@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 from statistics import median
 import subprocess
 import sys
@@ -322,10 +323,13 @@ def html_target_error(path, state):
     if target.resolve(strict=False) in protected:
         return '--html must not point at the digest snapshot or its lock'
     try:
-        if target.is_dir():
-            return '--html must be a file path'
-        if target.exists() and not target.read_bytes()[:15].lower() == b'<!doctype html>':
-            return '--html would overwrite a file that is not a Show Me report'
+        if target.exists():
+            # Only a regular file (never a FIFO or device: opening one could block) that this renderer wrote.
+            if not stat.S_ISREG(target.stat().st_mode):
+                return '--html must be a regular file path'
+            with target.open('rb') as existing:
+                if b'nix-show-me-report' not in existing.read(2048):  # generator marker of automation/reports
+                    return '--html would overwrite a file that is not a Show Me report'
     except OSError:
         return '--html path is not readable'
     return None

@@ -16,6 +16,8 @@ import tempfile
 # C0/C1 controls (except tab/newline) and bidi overrides/isolates that can spoof visible text.
 _INVISIBLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f]')
 
+MARKER = 'nix-show-me-report'  # lets digest.py recognise its own earlier output before replacing it
+
 # state -> (glyph, label); glyphs and labels travel with the colour, never colour alone
 STATES = {'ok': ('✓', 'OK'), 'warn': ('!', 'Attention'), 'bad': ('✕', 'Action needed'),
           'unknown': ('?', 'Unknown'), 'pending': ('…', 'Pending')}
@@ -103,11 +105,11 @@ def when(value):
     text = clean(value)
     try:
         stamp = datetime.fromisoformat(text.replace('Z', '+00:00'))
-    except ValueError:
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(timezone.utc)
+        return f'{stamp:%Y-%m-%d %H:%M} UTC'
+    except (ValueError, OverflowError):  # unparsable, or outside the range UTC conversion supports
         return clip(text, 40)
-    if stamp.tzinfo is not None:
-        stamp = stamp.astimezone(timezone.utc)
-    return f'{stamp:%Y-%m-%d %H:%M} UTC'
 
 
 def worst(states):
@@ -173,6 +175,7 @@ def page(title, body, *, subtitle=''):
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '<meta name="color-scheme" content="light dark">\n'
         '<meta name="robots" content="noindex, nofollow">\n'
+        f'<meta name="generator" content="{MARKER}">\n'
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
         'style-src \'unsafe-inline\'; img-src data:; base-uri \'none\'; form-action \'none\'">\n'
         f'<title>{esc(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<main>\n'

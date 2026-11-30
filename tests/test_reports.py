@@ -114,6 +114,13 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
         self.assertIn('No venture manifests found.', empty)
         verified = {'schema': digest_report.SCHEMA, 'health': {'incidents': 0}}
         self.assertIn('All clear', digest_report.render_digest(verified))
+        for invalid in (-1, True, 'none', float('nan')):  # an invalid count is unavailable, never a clean zero
+            html = digest_report.render_digest({'schema': digest_report.SCHEMA, 'health': {'incidents': invalid}})
+            self.assertNotIn('All clear', html)
+            self.assertNotIn('Action needed', html)
+            self.assertIn('Not enough data to say', html)
+        flags_only = digest_report.render_digest({'schema': digest_report.SCHEMA, 'health': {'incidents': -1, 'flags': ['x']}})
+        self.assertIn('Action needed', flags_only)
         broken = {'schema': digest_report.SCHEMA, 'health': {'incidents': 2}}  # incidents without any flag text
         html = digest_report.render_digest(broken)
         self.assertNotIn('All clear', html)
@@ -166,6 +173,12 @@ class DigestReportTests(SafetyMixin, unittest.TestCase):
         self.assert_escaped(html)
         self.assert_self_contained(html)
 
+    def test_timestamps_outside_the_utc_range_do_not_raise(self):
+        for stamp in ('0001-01-01T00:00:00+01:00', '9999-12-31T23:59:59-05:00', '2026-13-45', '', None, 5):
+            self.assertIsInstance(common.when(stamp), str)
+        html = digest_report.render_digest({'schema': digest_report.SCHEMA, 'generated_at': '0001-01-01T00:00:00+01:00'})
+        self.assertIn('0001-01-01T00:00:00+01:00', html)
+
     def test_deterministic(self):
         report = load('digest-report.json')
         self.assertEqual(digest_report.render_digest(report), digest_report.render_digest(copy.deepcopy(report)))
@@ -184,6 +197,18 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual((FIXTURES / 'digest.body.html').read_text(), body_of(out.read_text()))
             self.assertEqual([out.name], [path.name for path in out.parent.iterdir()])
             self.assertEqual(0o600, out.stat().st_mode & 0o777)  # founder data stays private
+
+    def test_out_may_not_overwrite_the_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'report.json'
+            source.write_bytes((FIXTURES / 'digest-report.json').read_bytes())
+            alias = Path(directory) / 'alias.json'
+            alias.symlink_to(source)
+            for out in (source, alias):
+                result = self.run_cli('digest', '--report', str(source), '--out', str(out))
+                self.assertEqual(2, result.returncode)
+                self.assertIn('must not be the --report input', result.stderr)
+            self.assertEqual((FIXTURES / 'digest-report.json').read_bytes(), source.read_bytes())
 
     def test_write_keeps_private_mode_and_reads_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -271,6 +296,19 @@ class DigestHtmlWiringTests(SafetyMixin, unittest.TestCase):
                 self.assertEqual('', result.stdout)  # refused before anything ran or printed
         self.assertEqual(before, {path: path.read_bytes() for path in before})
         self.assertEqual(plain.stdout, self.digest('--preview').stdout)
+        unrelated = self.home / 'unrelated.html'
+        unrelated.write_text('<!DOCTYPE html><html><body>somebody else</body></html>')
+        result = self.digest('--preview', '--html', str(unrelated))
+        self.assertEqual((2, '<!DOCTYPE html><html><body>somebody else</body></html>'),
+                         (result.returncode, unrelated.read_text()))
+        if hasattr(os, 'mkfifo'):  # must be refused without ever opening (and blocking on) it
+            fifo = self.home / 'pipe.html'
+            os.mkfifo(fifo)
+            result = subprocess.run([sys.executable, str(DIGEST_SCRIPT), '--at', NOW.isoformat(), '--preview',
+                                     '--html', str(fifo)], env=dict(os.environ, HERMES_HOME=str(self.home)),
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(2, result.returncode)
+            self.assertIn('regular file', result.stderr)
         # an earlier report may be replaced; the page never lands on stdout
         report = self.home / 'out.html'
         self.assertEqual(0, self.digest('--preview', '--html', str(report)).returncode)
