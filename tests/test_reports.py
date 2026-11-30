@@ -2,7 +2,7 @@
 
 import copy
 from html.parser import HTMLParser
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ from automation.reports import change_map, common, digest_report
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/fixtures/reports'
 DIGEST_SCRIPT = ROOT / 'skills/company-ops/scripts/digest.py'
-NOW = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 24, 8, tzinfo=UTC)
 EVIL = '<script>alert(1)</script><img src=x onerror=alert(2)>"\'&'
 
 

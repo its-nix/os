@@ -5,7 +5,7 @@ so the output is stable enough for snapshot tests. Every piece of text that reac
 page goes through `esc()`; URLs only become links when they are plain https GitHub URLs.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from html import escape
 import os
 from pathlib import Path
@@ -109,10 +109,10 @@ def when(value):
     try:
         stamp = datetime.fromisoformat(text.replace('Z', '+00:00'))
         if stamp.tzinfo is not None:
-            stamp = stamp.astimezone(timezone.utc)
-        return f'{stamp:%Y-%m-%d %H:%M} UTC'
+            stamp = stamp.astimezone(UTC)
     except (ValueError, OverflowError):  # unparsable, or outside the range UTC conversion supports
         return clip(text, 40)
+    return f'{stamp:%Y-%m-%d %H:%M} UTC'
 
 
 def link(url, text):

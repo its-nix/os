@@ -16,6 +16,14 @@ from .common import read_json_file, write_atomic
 from .digest_report import render_digest
 
 
+def protect_inputs(output, **sources):
+    if output != '-':
+        target = Path(output).resolve()
+        for name, source in sources.items():
+            if source and target == Path(source).resolve():
+                raise ValueError(f'--out must not be the --{name} input file')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python3 -m automation.reports', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -32,16 +40,11 @@ def main(argv=None):
     change.add_argument('--out', required=True)
     args = parser.parse_args(argv)
     try:
-        if args.out != '-':
-            sources = {'report': args.report} if args.command == 'digest' else {
-                'compare': args.compare, 'checks': args.checks, 'pr': args.pr}
-            target = Path(args.out).resolve()
-            for name, source in sources.items():
-                if source and target == Path(source).resolve():
-                    raise ValueError(f'--out must not be the --{name} input file')
         if args.command == 'digest':
+            protect_inputs(args.out, report=args.report)
             html = render_digest(read_json_file(args.report))
         else:
+            protect_inputs(args.out, compare=args.compare, checks=args.checks, pr=args.pr)
             required = tuple(name for name in args.required.split(',') if name)
             html = build_change_map(read_json_file(args.compare), read_json_file(args.checks),
                                     read_json_file(args.pr) if args.pr else None, risk=args.risk, required=required)
