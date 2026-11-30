@@ -95,6 +95,55 @@ def merged_pr_count(repo, since, now):
     return sum(in_period(at, since, now) for at in dates) if all(dates) else None
 
 
+# The `high-stakes` CI job runs only when automation/risk rates a PR high (see docs/FACTORY-INFRA.md).
+HIGH_STAKES_CHECK = 'high-stakes'
+
+
+def risk_tier(row):
+    """A merged PR's risk tier from an explicit field or its CI rollup; None when unknown."""
+    row = object_(row)
+    if row.get('risk_tier') in ('low', 'medium', 'high'):
+        return row['risk_tier']
+    rollup = row.get('statusCheckRollup')
+    if not isinstance(rollup, list):
+        return None
+    marked = any(object_(check).get('name') == HIGH_STAKES_CHECK and object_(check).get('conclusion') == 'SUCCESS'
+                 for check in rollup)
+    return 'high' if marked else None
+
+
+def high_stakes_merges(prs, since, now):
+    """Numbers of high-tier PRs merged in [since, now), oldest merge first; None if a row is unreadable."""
+    if not isinstance(prs, list):
+        return None
+    picked = []
+    for row in prs:
+        row = object_(row)
+        merged, pr_number = parse(row.get('mergedAt')), row.get('number')
+        if merged is None or type(pr_number) is not int:
+            return None
+        if in_period(merged, since, now) and risk_tier(row) == 'high':
+            picked.append((merged, pr_number))
+    return [pr_number for _, pr_number in sorted(picked)]
+
+
+def high_stakes_line(numbers):
+    """The founder's post-merge sampling prompt; None (no line) when there is nothing to sample or no data."""
+    return 'High-stakes merges to sample · ' + ', '.join(f'#{n}' for n in numbers) if numbers else None
+
+
+def high_stakes_prs(repo, since, now):
+    if not isinstance(repo, str) or not re.fullmatch(r'[\w.-]+/[\w.-]+', repo, re.ASCII):
+        return None
+    limit = 100
+    rows = command_json(['gh', 'pr', 'list', '--repo', repo, '--state', 'merged',
+                         '--search', f'merged:>={since.date()}', '--limit', str(limit),
+                         '--json', 'number,mergedAt,statusCheckRollup'], timeout=15)
+    if not isinstance(rows, list) or len(rows) >= limit:
+        return None
+    return high_stakes_merges(rows, since, now)
+
+
 def receipt_status(row, venture):
     key = row.get('status_key')
     if isinstance(key, str) and re.fullmatch(r'[0-9a-f]{32}', key):
@@ -267,6 +316,8 @@ def build(home, now, previous, report=None):
         labels = {**ECONOMICS, **custom, **OPERATIONS}
         snapshots[venture] = values
         lines.extend(table(labels, values, object_(object_(previous.get('ventures')).get(venture))))
+        if values['merged_prs'] and (sample := high_stakes_line(high_stakes_prs(integrations.get('github_repo'), since, now))):
+            lines.append(sample)
         if report is not None:
             report['ventures'].append(venture_report(venture, lifecycle, labels, custom, values,
                                                      object_(object_(previous.get('ventures')).get(venture)), crm))
