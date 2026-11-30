@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "description": "Risk tiers for pull requests (talk rule: expected cost = probability x cost). A file hits a rule when no exclude glob matches it and either its path matches one of the rule's globs or one of its added or removed diff lines matches the rule's patch regex. A change takes the highest tier of every rule it hits; no hit is low. Globs: ** spans directories, * and ? stay inside one path segment. Patch regexes use the common Python/JavaScript subset (no inline flags; set ignore_case instead). CI and the reviewer read this file from the base commit, so a pull request cannot lower its own tier.",
+  "rules": [
+    {
+      "id": "schema-files",
+      "tier": "high",
+      "migration_plan": true,
+      "reason": "Schema, migration or SQL file: data written under the old shape must still load after the change and after a rollback.",
+      "paths": [
+        "**/migrations/**",
+        "**/*.sql",
+        "**/*.schema.json",
+        "**/schema.json"
+      ]
+    },
+    {
+      "id": "state-format",
+      "tier": "high",
+      "migration_plan": true,
+      "reason": "Changes a persisted format marker or a table definition: existing state on disk may stop loading.",
+      "patch": "\\b(?:schema_version|SCHEMA_VERSION|STATE_VERSION|FORMAT_VERSION|STATE_SCHEMA)\\b|\\b(?:CREATE|ALTER|DROP)\\s+(?:TABLE|INDEX|VIEW|COLUMN)\\b",
+      "exclude": [
+        "tests/**",
+        "docs/**",
+        "**/*.md",
+        "**/*.test.*",
+        "**/test_*",
+        "automation/risk/**"
+      ]
+    },
+    {
+      "id": "credentials",
+      "tier": "high",
+      "reason": "Authentication or credential handling: a defect leaks a secret or locks the operator out.",
+      "paths": [
+        "**/*token*",
+        "**/*secret*",
+        "**/*credential*",
+        "**/*oauth*",
+        "**/auth/**"
+      ],
+      "patch": "\\b(?:api[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|bearer|authorization|webhook[_-]?secret)\\b",
+      "ignore_case": true,
+      "exclude": [
+        "tests/**",
+        "docs/**",
+        "**/*.md",
+        "**/*.test.*",
+        "**/test_*",
+        "automation/risk/**"
+      ]
+    },
+    {
+      "id": "deploy-recovery",
+      "tier": "high",
+      "reason": "Deployment entry point, container, image pin, service unit, backup or recovery path: merging auto-deploys to the VPS and a defect can lose state or a restore point.",
+      "paths": [
+        "deploy/versions.json",
+        "automation/recovery/**",
+        "scripts/deploy-os.*",
+        "scripts/bootstrap.sh",
+        "**/Dockerfile*",
+        "**/compose*.yaml",
+        "**/compose*.yml",
+        "**/*.service",
+        "**/*.timer",
+        "**/*backup*",
+        "**/*restore*",
+        "**/*recovery*"
+      ],
+      "exclude": [
+        "tests/**",
+        "docs/**",
+        "**/*.md",
+        "**/*.test.*",
+        "**/test_*"
+      ]
+    },
+    {
+      "id": "public-contract",
+      "tier": "high",
+      "reason": "Webhook receiver or network-facing contract: callers outside this repository depend on its shape and signature checks.",
+      "paths": [
+        "**/*webhook*"
+      ],
+      "patch": "X-Hub-Signature|\\bcreateServer\\(|\\bHTTPServer\\(|@app\\.(?:route|get|post|put|delete)\\b",
+      "exclude": [
+        "tests/**",
+        "docs/**",
+        "**/*.md",
+        "**/*.test.*",
+        "**/test_*",
+        "automation/risk/**"
+      ]
+    },
+    {
+      "id": "ci-ruleset",
+      "tier": "high",
+      "reason": "CI, required checks, repository verifier, ownership rules or this risk gate: a defect silently weakens every later review.",
+      "paths": [
+        ".github/**",
+        "scripts/verify.py",
+        "automation/risk/**"
+      ]
+    },
+    {
+      "id": "reviewer",
+      "tier": "high",
+      "reason": "The independent reviewer itself: a defect can approve every later change.",
+      "paths": [
+        "deploy/reviewer/**",
+        "deploy/roles/reviewer.md"
+      ],
+      "exclude": [
+        "**/*.test.*"
+      ]
+    },
+    {
+      "id": "deploy-config",
+      "tier": "medium",
+      "reason": "Other files under deploy/: mounted or installed on the VPS by the next deploy.",
+      "paths": [
+        "deploy/**"
+      ],
+      "exclude": [
+        "**/*.md"
+      ]
+    },
+    {
+      "id": "runtime-code",
+      "tier": "medium",
+      "reason": "Code that runs on the VPS or in agents.",
+      "paths": [
+        "**/*.py",
+        "**/*.mjs",
+        "**/*.js",
+        "**/*.ts",
+        "**/*.sh"
+      ],
+      "exclude": [
+        "tests/**"
+      ]
+    },
+    {
+      "id": "runtime-config",
+      "tier": "medium",
+      "reason": "Configuration, manifests, roles or skills that agents load at runtime.",
+      "paths": [
+        "**/*.json",
+        "**/*.yaml",
+        "**/*.yml",
+        "**/*.toml",
+        "skills/**",
+        "profiles/**",
+        "config/**",
+        "deploy/roles/**"
+      ],
+      "exclude": [
+        "tests/**",
+        "docs/**"
+      ]
+    }
+  ]
+}

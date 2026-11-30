@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REREVIEW, acceptedRisk, ensureAutoMerge, keepUpToDate, authorsOf, reviewerOrder, parseVerdict, decide, appJwt, reviewOne, buildPrompt, redact,
   hasFounderApproval, parseProtectedPaths, loadCooldowns, parseLimitReset, usageLimit, listInstallationRepositories, loadRepoPolicy,
-  isProtectedChange, mergePrivate, reviewRepository, listenWebhook, loadWebhookSecret, reconcileInterval, reviewerWork, webhookHints } from './reviewer.mjs';
+  isProtectedChange, mergePrivate, reviewRepository, listenWebhook, loadWebhookSecret, reconcileInterval, reviewerWork, webhookHints,
+  changedLines, classifyRisk, compileRiskRules, riskGlob } from './reviewer.mjs';
 
 const POOL = ['claude', 'codex', 'opencode', 'grok', 'antigravity'];
 
@@ -1485,3 +1486,104 @@ for (const resumed of [false, true]) {
     assert.equal(verdicts.at(-1).conclusion, 'success');
   });
 }
+
+// ---------- Risk tier (automation/risk/rules.json) ----------
+const RISK_RULES_TEXT = readFileSync(new URL('../../automation/risk/rules.json', import.meta.url), 'utf8');
+const RISK_CASES = JSON.parse(readFileSync(new URL('../../tests/fixtures/risk/cases.json', import.meta.url), 'utf8'));
+const LIVE_RISK = { rules: compileRiskRules(RISK_RULES_TEXT) };
+const asCompareFiles = (files) => files.map((f) => ({ filename: f.path, previous_filename: f.previous_path, patch: f.patch }));
+const HIGH_RISK = { tier: 'high', migrationPlan: false, hits: [{ id: 'reviewer', tier: 'high', reason: 'Reviewer <itself> & co.' }] };
+
+test('risk matcher agrees with the Python classifier on the shared fixture and live rules', () => {
+  for (const { glob, path, match } of RISK_CASES.globs) assert.equal(riskGlob(glob).test(path), match, `${glob} ${path}`);
+  for (const c of RISK_CASES.cases) {
+    const got = classifyRisk(LIVE_RISK, asCompareFiles(c.files));
+    assert.equal(got.tier, c.tier, c.name);
+    assert.equal(got.migrationPlan, c.migration_plan, c.name);
+    assert.deepEqual(got.hits.map((hit) => hit.id), c.rules, c.name);
+  }
+  assert.deepEqual(changedLines('@@ -1,2 +1,2 @@\n keep\n-old\n+new'), ['old', 'new']);
+  assert.equal(classifyRisk(null, []), null);
+  assert.equal(classifyRisk({ invalid: true }, []).tier, 'high');
+});
+
+test('risk rules reject entries the Python classifier also rejects', () => {
+  const base = { id: 'x', tier: 'high', reason: 'r', paths: ['a/**'] };
+  for (const bad of [{ ...base, patch: '(?i)secret' }, { ...base, patch: '(?<=a)b' }, { ...base, tier: 'low' },
+    { ...base, reason: ' ' }, { ...base, typo: 1 }, { id: 'x', tier: 'high', reason: 'r' }, { ...base, paths: [''] },
+    { ...base, patch: '(' }, { ...base, id: 'Bad Id' }, { ...base, migration_plan: 'yes' }]) {
+    assert.throws(() => compileRiskRules(JSON.stringify({ version: 1, rules: [bad] })), undefined, JSON.stringify(bad));
+  }
+  assert.throws(() => compileRiskRules(JSON.stringify({ version: 1, rules: [base, base] })));
+  assert.throws(() => compileRiskRules(JSON.stringify({ version: 2, rules: [base] })));
+});
+
+test('only a high tier adds the stricter, escaped review instructions to the prompt', () => {
+  const pr = { title: 't', body: 'b' };
+  const high = buildPrompt(pr, '+x', '', '', '', HIGH_RISK);
+  assert.match(high, /HIGH-STAKES CHANGE \(trusted: classified from the default branch's automation\/risk\/rules\.json/);
+  assert.match(high, /- reviewer: Reviewer &lt;itself&gt; &amp; co\./);
+  for (const focus of [/loses, corrupts or orphans existing data/, /"Rollback plan" section is correct for this exact diff/,
+    /backward compatible/, /"Migration plan"/, /cannot be undone, name it/]) assert.match(high, focus);
+  assert.ok(high.indexOf('HIGH-STAKES') < high.indexOf('\n<pull_request>\n<title>'));
+  for (const risk of [null, { tier: 'medium', hits: [] }, { tier: 'low', hits: [] }]) {
+    assert.doesNotMatch(buildPrompt(pr, '+x', '', '', '', risk), /HIGH-STAKES/);
+  }
+  assert.equal(buildPrompt(pr, '+x', '', '', '', null), buildPrompt(pr, '+x'));
+});
+
+test('os policy reads risk rules from the exact default-branch base and degrades to the strictest tier', async () => {
+  const base = 'c'.repeat(40);
+  const policyFor = (rules) => loadRepoPolicy({ ...CFG, osPolicy: CFG.policy }, 't', base, async (path) => {
+    const [pathname, search] = path.split('?');
+    assert.equal(search, `ref=${base}`);
+    if (pathname.endsWith('/contents/automation/risk/rules.json')) return rules();
+    return missing();
+  });
+  const absent = await policyFor(missing);
+  assert.equal(absent.risk, undefined);
+  assert.equal(absent.version, CFG.policy.version);
+  const live = await policyFor(() => content(RISK_RULES_TEXT));
+  assert.equal(classifyRisk(live.risk, [{ filename: 'deploy/reviewer/reviewer.mjs', patch: '' }]).tier, 'high');
+  assert.match(live.version, new RegExp(`^${CFG.policy.version}:risk:[0-9a-f]{64}$`));
+  for (const broken of [() => content('{not json'), () => content(JSON.stringify({ version: 1, rules: [{ id: 'x' }] })),
+    () => ({}), () => ({ type: 'dir' }), () => content(' '.repeat(70_000))]) {
+    const policy = await policyFor(broken);
+    assert.equal(policy.risk.invalid, true);
+    assert.equal(classifyRisk(policy.risk, []).hits[0].id, 'rules-unreadable');
+  }
+  await assert.rejects(policyFor(() => { throw Object.assign(new Error('forbidden'), { status: 403 }); }), /forbidden/);
+});
+
+test('a high-tier review gets the stricter prompt and prints the tier where carried findings ignore it', async () => {
+  const state = { calls: [], headAfter: PR.head.sha, files: [{ filename: 'deploy/reviewer/reviewer.mjs', status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }] };
+  let prompt;
+  await reviewOne({ ...CFG, policy: { ...CFG.policy, risk: LIVE_RISK }, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), approved: () => true,
+    run: async (_cmd, args) => { [, prompt] = args; return { ok: true, out: '{"verdict":"REQUEST_CHANGES","summary":"Rollback loses state.","findings":[]}' }; } });
+  assert.match(prompt, /HIGH-STAKES CHANGE/);
+  assert.match(prompt, /- reviewer: The independent reviewer itself/);
+  const summary = state.calls.find(([method]) => method === 'PATCH')[2].output.summary;
+  assert.match(summary, /^Reviewer: \*\*grok\*\* \(excluded builder: codex\) · risk tier: \*\*high\*\* \(reviewer\)\n\nRollback loses state\./);
+
+  const next = { calls: [], headAfter: PR.head.sha, history: { null: { nodes: [], pageInfo: {} } },
+    existing: [{ id: 3, app: { id: 1 }, status: 'completed', conclusion: 'failure', output: { title: 'REQUEST_CHANGES by grok', summary },
+      external_id: `${CFG.policy.version}:ordinary:${'0'.repeat(40)}:pr:${PR.number}` }] };
+  await reviewOne({ ...CFG, pool: ['claude'] }, 't', PR, { gh: fakeApi(next), collect: async () => ({ diff: '+x', commits: [] }),
+    run: async (_cmd, args) => { [, prompt] = args; return { ok: true, out: '{"verdict":"APPROVE","summary":"ok","findings":[]}' }; } });
+  assert.match(prompt, /<prior_blocking_findings>\nRollback loses state\.\n<\/prior_blocking_findings>/);
+  assert.doesNotMatch(prompt, /risk tier/);
+  const plain = next.calls.find(([method]) => method === 'PATCH')[2].output.summary;
+  assert.match(plain, /^Reviewer: \*\*claude\*\* \(excluded builder: codex\)\n\n/);
+});
+
+test('medium and low tiers are printed without the stricter prompt', async () => {
+  for (const [filename, tier] of [['skills/company-ops/scripts/digest.py', 'medium'], ['docs/x.md', 'low']]) {
+    const state = { calls: [], headAfter: PR.head.sha, files: [{ filename, status: 'modified', patch: '@@ -1 +1 @@\n-a\n+b' }] };
+    let prompt;
+    await reviewOne({ ...CFG, policy: { ...CFG.policy, risk: LIVE_RISK }, pool: ['grok'] }, 't', PR, { gh: fakeApi(state),
+      run: async (_cmd, args) => { [, prompt] = args; return { ok: true, out: '{"verdict":"APPROVE","summary":"fine","findings":[]}' }; } });
+    assert.doesNotMatch(prompt, /HIGH-STAKES/);
+    const summary = state.calls.find(([method]) => method === 'PATCH')[2].output.summary;
+    assert.match(summary, new RegExp(`^Reviewer: \\*\\*grok\\*\\* \\(excluded builder: codex\\) · risk tier: \\*\\*${tier}\\*\\*\\n\\n`));
+  }
+});

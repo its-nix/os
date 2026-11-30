@@ -26,6 +26,81 @@ The default JSON Lines file is `${NIX_CLEAN_ROOT:-/srv/nix-clean}/hermes/nix/cod
 
 The collector compares the latest sample against the oldest of the last five samples for the repo. A strictly greater than 20% relative rise in P90 or the complex-function share emits a local JSON refactor-card proposal. Any rise from zero triggers the proposal once the window is full. Use `--window` and `--percent` to tune the comparison. The proposal uses the monitoring card fields, including a stable idempotency key, and is printed to stdout for an internal consumer to route. Collection itself performs no Kanban writes.
 
+## 4. Risk-tiered change gate
+
+**Talk rule.** At [09:33–10:57], the talk says that expected cost = probability × cost. Changes that are hard to undo, such as schemas and persisted formats, deserve more rigor up front. At [18:19–18:45], it adds that agent reviewers alone are not enough, and that human attention should grow with the stakes. In this repository:
+
+- Every PR gets a tier.
+- A high-tier PR must explain how to undo it.
+- The independent reviewer applies a stricter bar to high-tier PRs.
+- The founder samples high-tier merges after the fact. This sampling is non-blocking. Decision D18 removed per-PR founder approval, and this gate does not bring it back.
+
+### Parts
+
+| Part | File | What it does |
+| --- | --- | --- |
+| Rules | `automation/risk/rules.json` | Versioned rules, each with path globs and/or a patch regex, a tier, and a reason. |
+| Classifier | `automation/risk/classify.py` | Pure stdlib functions: `parse_diff`, `classify`, `section` and `body_problems`. It also has a small CLI for CI. |
+| CI job | `risk` in `.github/workflows/ci.yml` | Listed in `verify`'s `needs`. It fails a high-tier PR whose description lacks the required plans. |
+| Sampling marker | `high-stakes` in `ci.yml` | Runs only for high-tier PRs and never blocks a merge. |
+| Reviewer | `deploy/reviewer/reviewer.mjs` | A JavaScript copy of the matcher. It adds a stricter prompt block for `high` and shows the tier on the check's `Reviewer:` line. |
+| Digest | `skills/company-ops/scripts/digest.py` | Adds `High-stakes merges to sample · #a, #b` for merged PRs where `high-stakes` succeeded. |
+
+### Tiers
+
+A file matches a rule when no `exclude` glob matches it and either its path matches one of the rule's `paths` globs or one of its added or removed lines matches the rule's `patch` regex. A PR's tier is the highest tier among the rules it matches. A PR that matches no rule is `low`.
+
+- **high**: The `schema-files` and `state-format` rules cover schemas, migrations, SQL, and persisted format or version markers. Matching either one also requires a migration plan.
+  - `credentials`: authentication and credential handling.
+  - `deploy-recovery`: deployment entry points, compose files, Dockerfiles, image pins, service units, backup and recovery.
+  - `public-contract`: webhooks and network servers.
+  - `ci-ruleset`: CI, the repository verifier and this gate.
+  - `reviewer`: the reviewer itself.
+- **medium**: Runtime code, configuration, skills, profiles and other files under `deploy/`.
+- **low**: Documentation and tests only.
+
+### What a high-tier PR needs
+
+The PR description must contain a `## Rollback plan` section. If a `schema-files` or `state-format` rule matched, it must also contain a `## Migration plan` section. Each section needs at least eight real words: how to undo the change, what happens to data already written, and how to confirm the rollback worked. A placeholder such as `N/A`, `TBD` or a bare "revert" fails. When the job fails, its message lists the rules that triggered it.
+
+CI reads the description from the `pull_request` event payload through an environment variable, never through shell interpolation. The workflow now also runs on `edited`, so adding the section re-runs the check. A plain job re-run replays the old payload.
+
+### Trust boundaries
+
+- **Rules come from the base commit.** CI reads `rules.json` from the PR's base commit when the file exists there. The reviewer reads it from the exact default-branch commit through the API. A PR therefore cannot lower its own tier by editing the rules.
+- **The classifier code comes from the PR head.** A PR that edits `classify.py` changes the CI check for itself. Such a PR is `high` under `ci-ruleset`, and the reviewer classifies it on its own from the base rules.
+- **Unreadable rules fail toward strict.** The reviewer treats an unreadable or invalid `rules.json` on main as `high`, so a broken rules file cannot block the PR that fixes it.
+- **The plan is written by the builder.** The high-tier prompt tells the reviewer to check that the rollback plan is correct for this diff. The founder's post-merge sample is the human check.
+
+### Calibration
+
+On 2026-11-30, the rules were run over the last 60 first-parent commits on `main`:
+
+| Tier | Commits | Share |
+| --- | --- | --- |
+| high | 37 | 62% |
+| medium | 9 | 15% |
+| low | 14 | 23% |
+
+Six of the high commits would also have needed a migration plan.
+
+That history was mostly the reviewer and recovery build-out. Those commits are high stakes by this definition, so a high share is expected for now. The first draft also rated all of `deploy/**` as high, which covered packs, Hindsight files and reviewer tests. Those now sit in `medium` under `deploy-config`, and test files are excluded from the high rules.
+
+To repeat the measurement, run `classify.py` over `git diff --no-renames <sha>~1 <sha>`. If high-tier PRs start getting boilerplate plans, narrow the noisiest rule in `rules.json`. Changing `rules.json` is itself a high-tier change.
+
+### Enable and operate
+
+- **CI (`risk`, `high-stakes`)**: live as soon as this merges. `verify` requires `risk`, which always succeeds on push, schedule and dispatch, so main deploys are unaffected.
+- **Reviewer**: takes effect after the reviewer container is recreated (`docker compose … up -d reviewer`, see `deploy/reviewer/README.md`). Recreation re-reviews open `its-nix/os` PRs once, because the policy version now includes a hash of the rules.
+- **Digest**: no setup. The digest calls `gh` for the sampling line only when the venture's `merged_prs` count is above zero. It adds the line only when at least one high-tier merge is known. If `gh` is missing, fails, or returns 100 or more rows, the digest output is unchanged.
+
+**Rollback.** Revert the squash commit.
+
+- `verify` goes back to requiring only `evaluate`, and the `risk` and `high-stakes` jobs disappear.
+- The reviewer drops the tier after its container is recreated.
+- The digest loses the sampling line.
+- No state is written anywhere, so there is nothing to migrate or restore.
+
 ## 6. Agent self-verification sandbox
 
 Dex Horthy’s [12 Rules for a Software Factory That Doesn't Ship Slop, 11:21–11:39](https://youtu.be/-NFMsM2y0Vk?t=681) calls for agents to run and see what they build. T3 builders can verify a running UI and leave browser evidence for review.

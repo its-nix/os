@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # `edited` re-runs the risk gate when the description gains a rollback or migration plan.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   schedule:
     - cron: '17 5 * * *'
@@ -119,16 +121,68 @@ jobs:
           path: ${{ runner.temp }}/code-drift.json
           if-no-files-found: error
 
+  risk:
+    # Risk-tiered change gate (docs/FACTORY-INFRA.md): high-tier PRs must carry a rollback plan, and a
+    # migration plan when a schema or persisted-format rule matched. Always runs, so pushes to main pass.
+    runs-on: ubuntu-latest
+    outputs:
+      tier: ${{ steps.classify.outputs.tier }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Classify change risk and check the PR description
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Untrusted text: passed only through the environment, never into the script.
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != pull_request ]]; then
+            echo 'Risk gate: not a pull request event, nothing to classify.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          rules=automation/risk/rules.json
+          # Rules come from the base commit when it has them, so a PR cannot lower its own tier.
+          if git cat-file -e "$BASE_SHA:automation/risk/rules.json" 2>/dev/null; then
+            git show "$BASE_SHA:automation/risk/rules.json" > "$RUNNER_TEMP/risk-rules.json"
+            rules="$RUNNER_TEMP/risk-rules.json"
+          fi
+          git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
+          python3 -I automation/risk/classify.py --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body
+
+  high-stakes:
+    # Marker for post-merge sampling: runs only for high-tier PRs, and the founder digest lists merged
+    # PRs where it succeeded. Not required by verify; it never blocks a merge.
+    needs: risk
+    if: needs.risk.outputs.tier == 'high'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Mark for post-merge sampling
+        run: echo 'High-tier change. The founder samples it after merge.' >> "$GITHUB_STEP_SUMMARY"
+
   verify:
     runs-on: ubuntu-latest
-    needs: evaluate
+    needs: [evaluate, risk]
     if: always()
     permissions: {}
     steps:
       - name: Require every evaluation to pass
         env:
-          RESULT: ${{ needs.evaluate.result }}
-        run: test "$RESULT" = success
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS")" = true
 
   deploy:
     needs: verify
