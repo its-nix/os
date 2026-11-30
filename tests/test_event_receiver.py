@@ -86,13 +86,29 @@ class ReceiverTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 receiver.read_secret(None)
 
-    def test_compose_service_is_separate_profiled_and_loopback(self):
+    def test_apply_mode_only_spools_and_never_runs_hermes(self):
+        handler = receiver.make_handler(SECRET, router.load_config(), state_dir=Path(self.tmp.name), apply=True,
+                                        path="/events/github", max_body=10_000, spool=Path(self.tmp.name) / "q")
+        handler.log_message = lambda *args: None
+        self.server.RequestHandlerClass = handler
+        body = json.dumps(PAYLOAD).encode()
+        self.assertEqual(self.post(body)[1]["result"], "queued")
+        self.assertEqual(self.post(body)[1]["result"], "already queued")
+        self.assertEqual(len(list((Path(self.tmp.name) / "q").glob("*.json"))), 1)
+
+    def test_compose_splits_tunnel_facing_receiver_from_networkless_applier(self):
         compose = (ROOT / "deploy/events/compose.yaml").read_text()
-        self.assertIn("profiles: [events]", compose)
-        self.assertIn("NIX_EVENTS_BIND: 127.0.0.1", compose)
-        self.assertIn("NIX_EVENTS_MODE: ${NIX_EVENTS_MODE:-dry-run}", compose)
+        receiver_part, _, applier_part = compose.partition("  event-applier:")
+        self.assertIn("profiles: [events]", receiver_part)
+        self.assertIn("- 127.0.0.1:18650:18650", receiver_part)
+        self.assertIn("NIX_EVENTS_MODE: ${NIX_EVENTS_MODE:-dry-run}", receiver_part)
+        self.assertNotIn("first}/hermes", receiver_part)  # no Hermes state or credentials
+        self.assertNotIn("/opt/data", receiver_part)
+        self.assertIn("first}/hermes", applier_part)
+        self.assertNotIn("network_mode: host", compose)
+        self.assertIn("profiles: [events-apply]", applier_part)
+        self.assertIn("network_mode: none", applier_part)
         self.assertIn("image: ${HERMES_IMAGE:?", compose)
-        self.assertNotIn("ports:", compose)
         self.assertNotIn("deploy/events", (ROOT / "scripts/deploy-os.py").read_text())
         self.assertNotIn("event-router", (ROOT / "deploy/compose.yaml").read_text())
 

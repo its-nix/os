@@ -1,10 +1,10 @@
-# Event router webhook receiver (docs/FACTORY-INFRA.md, "1. Event to work router").
-# Ships disabled: deploy-os.py only passes deploy/compose.yaml, so this file is never started by a
-# deploy, and the service also sits behind the `events` profile. Start it by hand only after the
-# enable procedure, e.g.:
-#   docker compose --env-file <pinned env> -f deploy/events/compose.yaml --profile events up -d
-# It reuses the pinned Hermes image (for the `hermes kanban` CLI) and must run as the uid:gid that
-# owns ${NIX_CLEAN_ROOT}/hermes, or Kanban writes fail or leave foreign-owned files.
+# Event router (docs/FACTORY-INFRA.md, "1. Event to work router"). Ships disabled.
+# deploy-os.py only passes deploy/compose.yaml, so a deploy never starts these services, and each
+# sits behind its own profile. Start them by hand only after the enable procedure:
+#   receiver (dry-run):  docker compose --env-file <pinned env> -f deploy/events/compose.yaml --profile events up -d
+#   applier  (apply):    ... --profile events --profile events-apply up -d   (with NIX_EVENTS_MODE=apply)
+# Trust split: the tunnel-facing receiver holds only its own state, the spool and the webhook
+# secret. The applier holds Hermes state (for `hermes kanban create`) but has no network at all.
 name: nixos-events
 services:
   event-router:
@@ -13,21 +13,65 @@ services:
     image: ${HERMES_IMAGE:?Prepare the pinned deployment environment first}
     pull_policy: never
     user: ${NIX_EVENTS_USER:?Set to the uid:gid that owns the Hermes state directory}
-    network_mode: host
+    networks: [events]
+    ports:
+      - 127.0.0.1:18650:18650
     restart: unless-stopped
     mem_limit: 256m
-    pids_limit: 128
+    pids_limit: 64
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    read_only: true
     entrypoint: [/opt/hermes/.venv/bin/python, -I, /srv/nix-os/automation/events/receiver.py]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      NIX_EVENTS_MODE: ${NIX_EVENTS_MODE:-dry-run}
+      NIX_EVENTS_BIND: 0.0.0.0  # inside its own network namespace; published on host loopback only
+      NIX_EVENTS_STATE_DIR: /var/lib/nix-events
+      NIX_EVENTS_SPOOL_DIR: /var/lib/nix-events-spool
+      NIX_EVENTS_WEBHOOK_SECRET_FILE: /run/nix-events/webhook-secret
+    volumes:
+      - type: bind
+        source: ${NIX_EVENTS_RELEASE:?Set to the deployed release checkout}
+        target: /srv/nix-os
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/receiver
+        target: /var/lib/nix-events
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/spool
+        target: /var/lib/nix-events-spool
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/webhook-secret
+        target: /run/nix-events/webhook-secret
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, /opt/hermes/.venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18650/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  event-applier:
+    profiles: [events-apply]
+    container_name: nixos-event-applier
+    image: ${HERMES_IMAGE:?Prepare the pinned deployment environment first}
+    pull_policy: never
+    user: ${NIX_EVENTS_USER:?Set to the uid:gid that owns the Hermes state directory}
+    network_mode: none
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/opt/hermes/.venv/bin/python, -I, /srv/nix-os/automation/events/executor.py, drain,
+                 --spool, /var/lib/nix-events-spool, --state-dir, /var/lib/nix-events, --watch, '30', --apply]
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       PATH: /opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin
       HERMES_HOME: /opt/data
-      NIX_EVENTS_MODE: ${NIX_EVENTS_MODE:-dry-run}
-      NIX_EVENTS_BIND: 127.0.0.1
-      NIX_EVENTS_STATE_DIR: /opt/data/events
-      NIX_EVENTS_WEBHOOK_SECRET_FILE: /run/nix-events/webhook-secret
     volumes:
       - type: bind
         source: ${NIX_EVENTS_RELEASE:?Set to the deployed release checkout}
@@ -39,12 +83,12 @@ services:
         target: /opt/data
         bind: {create_host_path: false}
       - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/webhook-secret
-        target: /run/nix-events/webhook-secret
-        read_only: true
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/applier
+        target: /var/lib/nix-events
         bind: {create_host_path: false}
-    healthcheck:
-      test: [CMD, /opt/hermes/.venv/bin/python, -c, "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('NIX_EVENTS_PORT', '18650') + '/healthz', timeout=3)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/spool
+        target: /var/lib/nix-events-spool
+        bind: {create_host_path: false}
+networks:
+  events: {}

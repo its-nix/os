@@ -4,9 +4,14 @@
 Environment:
   NIX_EVENTS_WEBHOOK_SECRET_FILE  file holding the webhook secret (required; one trailing newline is
                                   stripped; the value is never logged or echoed)
-  NIX_EVENTS_MODE                 dry-run (default) | apply. apply also needs
-                                  event_router.activation == "enabled" in the routes file.
-  NIX_EVENTS_STATE_DIR            ledger and launch-request outbox (default /opt/data/events)
+  NIX_EVENTS_MODE                 dry-run (default): plan against the receiver's own dry-run ledger.
+                                  apply: spool verified events for the network-less applier
+                                  (`executor.py drain --apply`); needs event_router.activation ==
+                                  "enabled" in the routes file.
+  NIX_EVENTS_STATE_DIR            the receiver's own state (default /var/lib/nix-events)
+  NIX_EVENTS_SPOOL_DIR            spool shared with the applier (default <state>/spool)
+
+The receiver never holds Hermes state or credentials; it cannot write Kanban itself.
   NIX_EVENTS_BIND / NIX_EVENTS_PORT   listen address (default 127.0.0.1 and the routes file port)
 
 Only POSTs to the configured path with a valid X-Hub-Signature-256 over the raw body are routed.
@@ -51,7 +56,7 @@ def valid_signature(secret: bytes, body: bytes, header: str | None) -> bool:
 
 
 def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, path: str, max_body: int,
-                 runner=None):
+                 spool: Path | None = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "nix-event-router"
         sys_version = ""
@@ -93,8 +98,11 @@ def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, p
                 event = router.from_github(name, payload, config)
                 if event is None:
                     return self._reply(202, {"result": "ignored"})
-                kwargs = {"runner": runner} if runner else {}
-                receipt = executor.execute(event, config, state_dir=state_dir, apply=apply, **kwargs)
+                if apply:
+                    fresh = executor.enqueue(event, spool or Path(state_dir) / "spool")
+                    return self._reply(202, {"result": "queued" if fresh else "already queued",
+                                             "event_key": event.event_key})
+                receipt = executor.execute(event, config, state_dir=state_dir, apply=False)
             except (router.Refusal, ValueError, TypeError) as exc:
                 return self._reply(422, {"error": str(exc)[:200]})
             except Exception as exc:  # nothing was recorded; redeliver by hand from the webhook settings
@@ -117,8 +125,9 @@ def main() -> int:
     path = receiver.get("path", "/events/github")
     port = int(os.environ.get("NIX_EVENTS_PORT") or receiver.get("port", 18650))
     bind = os.environ.get("NIX_EVENTS_BIND", "127.0.0.1")
+    spool = Path(os.environ.get("NIX_EVENTS_SPOOL_DIR") or executor.DEFAULT_STATE / "spool")
     handler = make_handler(secret, config, state_dir=executor.DEFAULT_STATE, apply=mode == "apply", path=path,
-                           max_body=int(receiver.get("max_body_bytes", DEFAULT_MAX_BODY)))
+                           max_body=int(receiver.get("max_body_bytes", DEFAULT_MAX_BODY)), spool=spool)
     server = HTTPServer((bind, port), handler)
     sys.stderr.write(f"event-router listening on {bind}:{port}{path} mode={mode}\n")
     server.serve_forever()
