@@ -25,7 +25,7 @@ AUTOMATIC = ('No reviewer available', 'Base moved', 'Head moved', 'Re-review req
 
 def units(text):
     """JavaScript string length (UTF-16 code units), which is what the App's limit counts."""
-    return len(text.encode('utf-16-le')) // 2
+    return len(text.encode('utf-16-le', 'surrogatepass')) // 2
 
 
 def payload(compare):
@@ -33,12 +33,12 @@ def payload(compare):
     result = {'files': len(files), 'patch_chars': 0, 'limit': MAX_PATCH_CHARS}
     if not files or len(files) >= MAX_FILES:
         return {**result, 'reviewable': False, 'reason': f'empty or {MAX_FILES}+ files; split the PR'}
-    if any(not f.get('filename') or (f.get('status') == 'renamed' and not f.get('previous_filename')) for f in files):
-        return {**result, 'reviewable': False, 'reason': 'incomplete file metadata'}
-    missing = [f.get('filename') for f in files if not f.get('patch')]
-    if missing:
-        return {**result, 'reviewable': False, 'reason': f'no text patch for {", ".join(missing)}'}
-    result['patch_chars'] = sum(units(f['patch']) for f in files)
+    for f in files:  # same order as collect(): metadata, then patch, file by file
+        if not f.get('filename') or (f.get('status') == 'renamed' and not f.get('previous_filename')):
+            return {**result, 'reviewable': False, 'reason': 'incomplete file metadata'}
+        if not f.get('patch'):
+            return {**result, 'reviewable': False, 'reason': f"no text patch for {f['filename']}"}
+        result['patch_chars'] += units(f['patch'])
     if result['patch_chars'] > MAX_PATCH_CHARS:
         return {**result, 'reviewable': False, 'reason': 'over the patch limit; split by testable behavior'}
     return {**result, 'reviewable': True, 'reason': 'ok'}
@@ -58,7 +58,7 @@ def route(pr_head, run_head, status, conclusion='', title=''):
         return {'action': 'wait', 'reason': f'{title}: the App re-runs this review itself'}
     if title.startswith('Not reviewable'):
         return {'action': 'builder-split', 'reason': 'the reviewer refused the diff; send its reason to the builder'}
-    if title.startswith('REQUEST_CHANGES'):
+    if title.startswith(('REQUEST_CHANGES by ', 'APPROVE by ')):  # a failed APPROVE carries a blocking finding
         return {'action': 'builder-fix', 'reason': 'send the findings to the builder; ask for a test or rebuttal per finding'}
     return {'action': 'read', 'reason': 'unrecognized result; read its summary before acting'}
 

@@ -585,6 +585,12 @@ class ReviewReadinessTests(unittest.TestCase):
         renamed = {'filename': 'new.txt', 'previous_filename': 'old.txt', 'status': 'renamed', 'patch': '+line'}
         self.assertTrue(readiness.payload({'files': [renamed]})['reviewable'])
 
+    def test_payload_reports_the_first_defect_like_the_app_and_never_crashes(self):
+        first = readiness.payload({'files': [{'filename': 'logo.png'}, {'status': 'modified', 'patch': '+x'}]})
+        self.assertIn('logo.png', first['reason'])
+        lone = readiness.payload({'files': [{'filename': 'a', 'status': 'modified', 'patch': '+\ud800'}]})
+        self.assertEqual((True, 2), (lone['reviewable'], lone['patch_chars']))
+
     def test_payload_cli_exits_nonzero_when_unreviewable(self):
         for compare, code in ((self.files(1), 0), (self.files(1, 100_001), 1)):
             run = subprocess.run([sys.executable, '-I', str(READINESS), 'payload'], input=json.dumps(compare),
@@ -604,6 +610,7 @@ class ReviewReadinessTests(unittest.TestCase):
             ((head, 'completed', 'failure', 'No reviewer available'), 'wait'),
             ((head, 'completed', 'failure', 'Head moved'), 'wait'),
             ((head, 'completed', 'failure', 'Base moved'), 'wait'),
+            ((head, 'completed', 'failure', 'APPROVE by codex'), 'builder-fix'),
             ((head, 'completed', 'failure', 'Something new'), 'read'),
         ]
         for (run_head, status, conclusion, title), action in cases:
