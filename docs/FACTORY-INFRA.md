@@ -25,3 +25,60 @@ Repeat that command manually or schedule it locally after the checkout fetches m
 The default JSON Lines file is `${NIX_CLEAN_ROOT:-/srv/nix-clean}/hermes/nix/code-drift.jsonl` on the host and `$HERMES_HOME/nix/code-drift.jsonl` in the digest. `NIX_DRIFT_HISTORY` overrides the path. For a custom location, configure the corresponding host and container paths so the digest can read the same file. Keep the file in host state outside the checkout. Each repo and commit pair is recorded once. The existing digest includes a one-line comparison once it can read two samples for `its-nix/os`.
 
 The collector compares the latest sample against the oldest of the last five samples for the repo. A strictly greater than 20% relative rise in P90 or the complex-function share emits a local JSON refactor-card proposal. Any rise from zero triggers the proposal once the window is full. Use `--window` and `--percent` to tune the comparison. The proposal uses the monitoring card fields, including a stable idempotency key, and is printed to stdout for an internal consumer to route. Collection itself performs no Kanban writes.
+
+## 6. Agent self-verification sandbox
+
+Dex Horthy’s [12 Rules for a Software Factory That Doesn't Ship Slop, 11:21–11:39](https://youtu.be/-NFMsM2y0Vk?t=681) calls for agents to run and see what they build. T3 builders can verify a running UI and leave browser evidence for review.
+
+### Enable the browser
+
+An operator can start the separate Compose project from an OS checkout on the Docker host while T3 is running.
+
+```sh
+docker compose -f deploy/verify/compose.yaml --profile verify up -d --build
+```
+
+The profile is off by default and the normal OS deploy never invokes this file. The sidecar uses the pinned Playwright image and listens on T3’s existing coding bridge at `ws://verify-browser:3000/`. It publishes no host port and runs without host mounts or credentials. The sidecar is shared by trusted T3 builders. Use trusted test fixtures and disposable data because Chromium runs inside the container without its own sandbox. Stop the browser independently with `docker compose -f deploy/verify/compose.yaml --profile verify stop browser`.
+
+### Capture and report UI evidence
+
+Start the app normally, then run the capture client from an OS checkout inside T3.
+
+```sh
+evidence_root=$(mktemp -d)
+node scripts/verify_ui.mjs --local --out "$evidence_root/evidence" http://localhost:8000/
+node scripts/verify_evidence.mjs "$evidence_root/evidence"
+```
+
+The first capture installs the lockfile-pinned client into the user’s cache. Node and npm are already present in T3. `--local` forwards only the requested loopback ports from the client to the remote browser. Omit it for URLs the sidecar can resolve directly, including previews. Pass up to ten URLs in one run. An optional `--steps steps.json` applies the same list of up to 12 steps to each URL, in order. Each step uses a Playwright selector.
+
+```json
+[
+  {"action": "fill", "selector": "#search", "value": "sample"},
+  {"action": "click", "selector": "button[type=submit]"},
+  {"action": "waitFor", "selector": "#results"}
+]
+```
+
+Each target gets a numbered PNG, a Playwright trace ZIP, and a row in `report.json` containing the main navigation’s final HTTP status, browser errors, and capture failures. The CLI exits nonzero for an unavailable or 4xx/5xx navigation status or failed steps or capture. Browser errors are counted separately. Successful files are retained on partial failures.
+
+Review captures before sharing. Screenshots, traces, and the raw report can contain URLs, rendered data and network payloads. Keep the evidence directory outside Git. Paste the rendered Markdown into the PR body or comment through `gh`. The summary omits raw browser data and uses the input order to identify targets. If a workflow uploaded the reviewed files, pass `--artifact ARTIFACT_NAME` and include the run link in the PR.
+
+### Start and reap per-PR previews
+
+The preview contract runs one stateless service in a separate Compose project. The operator supplies an existing venture image built from the PR’s full commit SHA, pinned by exact tag and digest and labeled with `org.opencontainers.image.revision` matching that commit. The image must serve on a nonprivileged container port and support a read-only root with temporary writes under `/tmp`.
+
+```sh
+python3 deploy/verify/preview.py up --pr "$PR_NUMBER" --ref "$HEAD_SHA" \
+  --image "$IMAGE_WITH_TAG_AND_DIGEST" --port 8000 --ttl-minutes 60
+```
+
+Run this on the Docker host after enabling the browser. The command returns the run’s unique internal URL for the capture client. The preview has no published ports, volumes or runtime credentials. Previews share an internal bridge and can reach one another. The browser listens for Playwright clients on the coding bridge only. Supply operator-reviewed images and synthetic data to this shared environment.
+
+An expired preview stays up until reaped. Run cleanup from the Docker host.
+
+```sh
+python3 deploy/verify/preview.py reap
+```
+
+The reaper removes only expired containers bearing the preview owner, Compose service and matching project identity labels. It keeps images, networks and volumes. Preview creation and reaping are manual by default. An operator can schedule `reap` after enabling previews if unattended expiry is needed.

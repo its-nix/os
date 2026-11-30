@@ -50,6 +50,23 @@ jobs:
                   (crm / name).write_text('')
               subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', '--profile', 'crm', 'config', '--quiet'], env=env, check=True)
           PYTHON
+      - name: Verification sandbox Compose contract
+        run: |
+          python3 -I - <<'PYTHON'
+          import os, subprocess, sys
+          sys.path.append(".")
+          from deploy.verify.preview import preview_env
+
+          browser = ['docker', 'compose', '-f', 'deploy/verify/compose.yaml']
+          subprocess.run([*browser, 'config', '--quiet'], check=True)
+          subprocess.run([*browser, '--profile', 'verify', 'config', '--quiet'], check=True)
+          env = dict(os.environ, **preview_env(1, 'a' * 40,
+                     'registry.example/venture/web:ci@sha256:' + 'b' * 64, 60, 1800000000, 'c' * 12))
+          subprocess.run(['docker', 'compose', '-f', 'deploy/verify/compose.preview.yaml',
+                          '--profile', 'preview', 'config', '--quiet'], env=env, check=True)
+          PYTHON
+      - name: UI verification tooling tests
+        run: node --test tests/verify_ui.test.mjs
       - name: Reviewer service tests
         run: node --test deploy/reviewer/reviewer.test.mjs
       - name: Repository verifier
