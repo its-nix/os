@@ -344,7 +344,7 @@ export function riskGlob(pattern) {
   let out = '';
   for (let i = 0; i < pattern.length;) {
     if (pattern.startsWith('**/', i)) { out += '(?:[^/]+/)*'; i += 3; continue; }
-    if (pattern.startsWith('**', i)) { out += '.*'; i += 2; continue; }
+    if (pattern.startsWith('**', i)) { out += '[\\s\\S]*'; i += 2; continue; }  // spans newlines Git allows in names
     const c = pattern[i++];
     out += c === '*' ? '[^/]*' : c === '?' ? '[^/]' : '.^$+{}()|[]\\'.includes(c) ? `\\${c}` : c;
   }

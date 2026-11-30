@@ -68,8 +68,9 @@ The job exits with 3 when a plan is missing. CI reads the description from the `
 ### Trust boundaries
 
 - **Rules and classifier come from the base commit.** CI reads `rules.json` and `classify.py` from the PR's base commit when they exist there. The reviewer reads `rules.json` from the exact default-branch commit through the API. A PR therefore cannot lower its own tier by editing either file. A change to the classifier's command line must land in two steps: first a version that accepts both forms, then the workflow change.
-- **Broken rules or a broken classifier fail toward strict, not closed.** An unreadable or invalid `rules.json` makes the CI job and the reviewer treat the PR as `high`. The PR then passes with a rollback plan, so a broken rules file cannot block the PR that fixes it. If the base classifier itself crashes (any exit other than 0 or 3), CI reruns the PR's own `classify.py` with `--strict`, which skips classification and requires the high-tier plans.
-- **Unusual file names are decoded.** Git's C-style quoted paths (tabs, newlines, quotes, backslashes, octal bytes) are decoded, not rejected.
+- **Broken rules or a broken classifier fail toward strict, not closed.** An unreadable or invalid `rules.json` makes the CI job and the reviewer treat the PR as `high`. The PR then passes with a rollback plan, so a broken rules file cannot block the PR that fixes it. If the trusted classifier itself fails (any exit other than 0 or 3), CI reruns the same classifier with `--strict`. That mode skips the diff, rates the change `high`, and requires both plans. It never runs the PR's copy of the classifier. If `--strict` also fails, the job fails.
+- **PR attributes cannot hide lines.** The diff is generated with `--text --no-textconv`, so a `.gitattributes` entry such as `-diff` added by the PR cannot turn changed lines into a binary stub.
+- **Unusual file names are decoded.** Git's C-style quoted paths (tabs, newlines, quotes, backslashes, octal bytes) are decoded, not rejected. `**` also matches across newlines in a name.
 - **The plan is written by the builder.** The high-tier prompt tells the reviewer to check that the rollback plan is correct for this diff. The founder's post-merge sample is the human check.
 
 ### Calibration

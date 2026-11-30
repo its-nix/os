@@ -162,15 +162,18 @@ jobs:
             git show "$BASE_SHA:$classifier" > "$RUNNER_TEMP/risk-classify.py"
             classifier="$RUNNER_TEMP/risk-classify.py"
           fi
-          git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
+          # --text and --no-textconv: PR-controlled .gitattributes cannot hide changed lines as binary.
+          git -c core.quotePath=false diff --text --no-textconv --no-renames --no-color --no-ext-diff \
+            "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
           status=0
           python3 -I "$classifier" --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body || status=$?
-          # Exit 3 means a required plan is missing. Any other failure of the base classifier must not block the
-          # PR that repairs it: rerun with this PR's classifier, forced to the strictest tier.
-          if [[ "$status" -ne 0 && "$status" -ne 3 && "$classifier" != automation/risk/classify.py ]]; then
-            echo "::warning::Base classifier failed (exit $status); using this PR's classifier at the high tier."
+          # Exit 3 means a required plan is missing. Any other failure must not block the PR that repairs the
+          # classifier, so the same classifier reruns with --strict: it skips the diff, rates the change high
+          # and requires both plans. If that fails too, the job fails.
+          if [[ "$status" -ne 0 && "$status" -ne 3 ]]; then
+            echo "::warning::Risk classifier failed (exit $status); requiring both plans at the high tier."
             status=0
-            python3 -I automation/risk/classify.py --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body --strict || status=$?
+            python3 -I "$classifier" --strict --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body || status=$?
           fi
           exit "$status"
 

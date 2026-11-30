@@ -14,7 +14,12 @@
     {"glob": "**/*token*", "path": "tokens/readme", "match": false},
     {"glob": "?.md", "path": "a.md", "match": true},
     {"glob": "?.md", "path": "ab.md", "match": false},
-    {"glob": "*.md", "path": "docs/x.md", "match": false}
+    {"glob": "*.md", "path": "docs/x.md", "match": false},
+    {"glob": ".github/**", "path": ".github/workflows/archive\nnotes.md", "match": true},
+    {"glob": "deploy/**", "path": "deploy/a\nb/c.yaml", "match": true},
+    {"glob": "**/*.sql", "path": "x\ny/z.sql", "match": true},
+    {"glob": "*.md", "path": "a.md\n", "match": false},
+    {"glob": "deploy/*", "path": "deploy/x\n", "match": true}
   ],
   "cases": [
     {"name": "docs only", "files": [{"path": "docs/MONITORING.md", "patch": "@@ -1 +1 @@\n-old\n+new password rotation notes"}],
@@ -51,6 +56,8 @@
      "tier": "high", "migration_plan": false, "rules": ["public-contract"]},
     {"name": "server in any code", "files": [{"path": "skills/x/scripts/serve.py", "patch": "@@ -1 +1 @@\n-x\n+server = HTTPServer(('127.0.0.1', 0), Handler)"}],
      "tier": "high", "migration_plan": false, "rules": ["public-contract"]},
+    {"name": "newline in a protected path", "files": [{"path": ".github/workflows/archive\nnotes.md", "patch": "@@ -0,0 +1 @@\n+x"}],
+     "tier": "high", "migration_plan": false, "rules": ["ci-ruleset"]},
     {"name": "ci workflow", "files": [{"path": ".github/workflows/ci.yml", "patch": "@@ -1 +1 @@\n-a\n+b"}],
      "tier": "high", "migration_plan": false, "rules": ["ci-ruleset"]},
     {"name": "risk rules do not match their own regexes", "files": [{"path": "automation/risk/rules.json", "patch": "@@ -1 +1 @@\n-a\n+\"patch\": \"SCHEMA_VERSION|password|X-Hub-Signature\""}],

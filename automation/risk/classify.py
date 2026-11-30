@@ -11,8 +11,9 @@ copy of the matcher; tests/fixtures/risk/cases.json pins both to the same answer
 CLI (used by the `risk` CI job):
   classify.py --rules rules.json --diff pr.diff [--check-body]
 The PR body is read from the PR_BODY environment variable, never from argv or the shell.
-Exit codes: 0 pass, 3 a required plan is missing, anything else a broken classifier or input (CI then
-falls back to the PR's own copy with --strict, which treats the change as high).
+Exit codes: 0 pass, 3 a required plan is missing, anything else a broken classifier or input. CI then
+reruns the same trusted copy with --strict, which skips the diff, treats the change as high and requires
+both plans.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def glob_regex(pattern: str) -> str:
             i += 3
             continue
         if pattern.startswith('**', i):
-            out.append('.*')
+            out.append('[\\s\\S]*')  # spans directories and the newlines Git allows in names
             i += 2
             continue
         char = pattern[i]
@@ -196,10 +197,10 @@ def classify(files: list[dict], rules: list[dict]) -> dict:
         matched = []
         for item in files:
             names = [name for name in (item.get('path'), item.get('previous_path')) if name]
-            names = [name for name in names if not any(glob.match(name) for glob in rule['exclude'])]
+            names = [name for name in names if not any(glob.fullmatch(name) for glob in rule['exclude'])]
             if not names:
                 continue
-            by_path = any(glob.match(name) for glob in rule['paths'] for name in names)
+            by_path = any(glob.fullmatch(name) for glob in rule['paths'] for name in names)
             by_patch = rule['patch'] is not None and any(
                 rule['patch'].search(line) for line in changed_lines(item.get('patch') or ''))
             if by_path or by_patch:
@@ -212,9 +213,9 @@ def classify(files: list[dict], rules: list[dict]) -> dict:
             'migration_plan': tier == 'high' and any(hit['migration_plan'] for hit in hits if hit['tier'] == 'high')}
 
 
-def strict_result(rule_id: str, reason: str) -> dict:
-    return {'tier': 'high', 'migration_plan': False,
-            'hits': [{'id': rule_id, 'tier': 'high', 'reason': reason, 'migration_plan': False, 'files': []}]}
+def strict_result(rule_id: str, reason: str, migration_plan: bool = False) -> dict:
+    return {'tier': 'high', 'migration_plan': migration_plan,
+            'hits': [{'id': rule_id, 'tier': 'high', 'reason': reason, 'migration_plan': migration_plan, 'files': []}]}
 
 
 def section(body: str | None, title: str) -> str | None:
@@ -287,21 +288,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--check-body', action='store_true', help='require plans in PR_BODY for high tier')
     parser.add_argument('--strict', action='store_true', help='skip classification and treat the change as high')
     args = parser.parse_args(argv)
-    files = parse_diff(args.diff.read_text(encoding='utf-8', errors='replace'))
-    try:
-        rules = compile_rules(json.loads(args.rules.read_text(encoding='utf-8')))
-    except (OSError, ValueError, RecursionError) as error:
-        # Broken rules must not block the PR that repairs them: review that PR at the strictest tier instead.
-        print(f'Risk rules unreadable ({type(error).__name__}); classifying as high.', file=sys.stderr)
-        rules = None
     if args.strict:
-        result = strict_result('classifier-fallback', "The base branch's classifier failed on this PR, so the PR's "
-                               'own classifier runs at the strictest tier.')
-    elif rules is None:
-        result = strict_result('rules-unreadable', f'{args.rules.name} could not be read, so this PR is held to '
-                               'the strictest tier.')
+        # Fallback after this classifier failed on the PR: read neither the diff nor the rules, and require
+        # every plan, because nothing about the change is known.
+        result = strict_result('classifier-fallback', 'The risk classifier failed on this PR, so it is held to the '
+                               'high tier and needs both a rollback and a migration plan.', migration_plan=True)
     else:
-        result = classify(files, rules)
+        files = parse_diff(args.diff.read_text(encoding='utf-8', errors='replace'))
+        try:
+            result = classify(files, compile_rules(json.loads(args.rules.read_text(encoding='utf-8'))))
+        except (OSError, ValueError, RecursionError) as error:
+            # Broken rules must not block the PR that repairs them: review that PR at the strictest tier instead.
+            print(f'Risk rules unreadable ({type(error).__name__}); classifying as high.', file=sys.stderr)
+            result = strict_result('rules-unreadable', f'{args.rules.name} could not be read, so this PR is held '
+                                   'to the strictest tier.')
     problems = body_problems(os.environ.get('PR_BODY', ''), result) if args.check_body else []
     text = report(result, problems)
     print(text, end='')

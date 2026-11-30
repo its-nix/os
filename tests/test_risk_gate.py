@@ -40,7 +40,7 @@ class ClassifierTests(unittest.TestCase):
     def test_shared_glob_cases(self):
         for case in FIXTURES['globs']:
             with self.subTest(case):
-                matched = bool(classify.re.match(classify.glob_regex(case['glob']), case['path']))
+                matched = bool(classify.re.fullmatch(classify.glob_regex(case["glob"]), case["path"]))
                 self.assertEqual(case['match'], matched)
 
     def test_shared_classification_cases_against_live_rules(self):
@@ -98,7 +98,7 @@ class ClassifierTests(unittest.TestCase):
 
     def test_parse_diff_reads_unusual_names_from_real_git(self):
         names = ['deploy/tab\there.yaml', 'docs/quote"d.md', 'docs/back\\slash.md', 'docs/new\nline.md',
-                 'docs/space name.md', 'docs/caf\u00e9.md']
+                 'docs/space name.md', 'docs/caf\u00e9.md', '.github/workflows/archive\nnotes.md']
         with tempfile.TemporaryDirectory() as directory:
             git = ['git', '-C', directory, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
                    '-c', 'commit.gpgsign=false']
@@ -107,7 +107,7 @@ class ClassifierTests(unittest.TestCase):
             subprocess.run([*git, 'add', '.'], check=True)
             subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
             for name in names:
-                Path(directory, name).parent.mkdir(exist_ok=True)
+                Path(directory, name).parent.mkdir(parents=True, exist_ok=True)
                 Path(directory, name).write_text('x\n')
             subprocess.run([*git, 'add', '.'], check=True)
             subprocess.run([*git, 'commit', '-qm', 'head'], check=True)
@@ -115,6 +115,8 @@ class ClassifierTests(unittest.TestCase):
                                    '--no-ext-diff', 'HEAD~1...HEAD'], capture_output=True, text=True, check=True).stdout
         files = classify.parse_diff(diff)
         self.assertEqual(sorted(names), sorted(f['path'] for f in files))
+        protected = [f for f in files if f['path'] == '.github/workflows/archive\nnotes.md']
+        self.assertEqual(['ci-ruleset'], [hit['id'] for hit in classify.classify(protected, RULES)['hits']])
         self.assertEqual(['x'], classify.changed_lines(files[0]['patch']))
 
     def test_parse_diff_from_real_git(self):
@@ -209,7 +211,9 @@ class CliTests(unittest.TestCase):
         run, summary, output = self.run_cli(docs, '', '--strict')
         self.assertEqual((classify.GATE_FAILED, 'tier=high\n'), (run.returncode, output))
         self.assertIn('`classifier-fallback` (high)', summary)
-        self.assertEqual(0, self.run_cli(docs, f'## Rollback plan\n{GOOD_ROLLBACK}', '--strict')[0].returncode)
+        self.assertEqual(classify.GATE_FAILED, self.run_cli(docs, f'## Rollback plan\n{GOOD_ROLLBACK}', '--strict')[0].returncode)
+        both = f'## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
+        self.assertEqual(0, self.run_cli('not a diff at all', both, '--strict')[0].returncode)  # never reads the diff
         crash = self.run_cli('diff --git broken header\n', '')[0]
         self.assertNotIn(crash.returncode, (0, classify.GATE_FAILED))
         self.assertEqual(2, self.run_cli(docs, '', '--no-such-flag')[0].returncode)
@@ -219,6 +223,82 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual('tier=low\n', output)
         self.assertIn('Risk tier: low', summary)
+
+
+def classify_step_script():
+    """The `run:` script of the CI risk job's classify step, exactly as GitHub Actions runs it."""
+    lines = (ROOT / '.github/workflows/ci.yml').read_text(encoding='utf-8').split('\n')
+    start = lines.index('        id: classify')
+    start = next(i for i in range(start, len(lines)) if lines[i] == '        run: |') + 1
+    body = []
+    for line in lines[start:]:
+        if line and not line.startswith(' ' * 10):
+            break
+        body.append(line[10:])
+    return '\n'.join(body)
+
+
+class WorkflowStepTests(unittest.TestCase):
+    """Run the real CI step against a scratch repository with a chosen base and head."""
+
+    def run_step(self, base_files, head_files, body):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, temp = Path(directory, 'repo'), Path(directory, 'runner')
+            repo.mkdir()
+            temp.mkdir()
+            git = ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                   '-c', 'commit.gpgsign=false']
+            subprocess.run([*git, 'init', '-q'], check=True)
+            shas = []
+            for files in (base_files, head_files):
+                for name, text in files.items():
+                    Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
+                    Path(repo, name).write_text(text)
+                subprocess.run([*git, 'add', '-A'], check=True)
+                subprocess.run([*git, 'commit', '-qm', 'step'], check=True)
+                shas.append(subprocess.run([*git, 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                                           check=True).stdout.strip())
+            summary, output = temp / 'summary', temp / 'output'
+            env = {**os.environ, 'EVENT_NAME': 'pull_request', 'BASE_SHA': shas[0], 'HEAD_SHA': shas[1],
+                   'PR_BODY': body, 'RUNNER_TEMP': str(temp), 'GITHUB_STEP_SUMMARY': str(summary),
+                   'GITHUB_OUTPUT': str(output), 'PATH': f'{Path(sys.executable).parent}{os.pathsep}{os.environ["PATH"]}'}
+            run = subprocess.run(['bash', '-c', classify_step_script()], cwd=repo, env=env, capture_output=True, text=True)
+            read = lambda path: path.read_text() if path.exists() else ''
+            return run, read(summary), read(output)
+
+    def trusted_base(self, classifier=None):
+        return {'automation/risk/classify.py': classifier or (RISK / 'classify.py').read_text(),
+                'automation/risk/rules.json': (RISK / 'rules.json').read_text(), 'docs/x.md': 'a\n'}
+
+    def test_a_crashing_base_classifier_still_runs_trusted_code_and_needs_both_plans(self):
+        broken = (RISK / 'classify.py').read_text().replace(
+            "\nif __name__ == '__main__':", "\ndef parse_diff(text):\n    raise RuntimeError('broken')\n\n\nif __name__ == '__main__':")
+        # The PR swaps in a classifier that always passes; the step must never run it.
+        head = {'automation/risk/classify.py': "import sys\nprint('tier=low')\nsys.exit(0)\n", 'docs/x.md': 'b\n'}
+        run, summary, output = self.run_step(self.trusted_base(broken), head, f'## Rollback plan\n{GOOD_ROLLBACK}')
+        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stdout + run.stderr)
+        self.assertEqual('tier=high\n', output)
+        self.assertIn('`classifier-fallback` (high)', summary)
+        self.assertIn('missing a `## Migration plan` section', summary)
+        both = f'## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
+        run, _, output = self.run_step(self.trusted_base(broken), head, both)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertEqual('tier=high\n', output)
+
+    def test_gitattributes_cannot_hide_a_schema_change(self):
+        head = {'.gitattributes': '*.py -diff\n', 'skills/x/scripts/db.py': "SQL = 'create table t (id int)'\n"}
+        run, summary, output = self.run_step(self.trusted_base(), head, f'## Rollback plan\n{GOOD_ROLLBACK}')
+        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stdout + run.stderr)
+        self.assertEqual('tier=high\n', output)
+        self.assertIn('`state-format` (high)', summary)
+        self.assertIn('missing a `## Migration plan` section', summary)
+
+    def test_head_rules_cannot_lower_the_tier(self):
+        lowered = json.dumps({'version': 1, 'rules': [{'id': 'nothing', 'tier': 'medium', 'reason': 'r', 'paths': ['none/**']}]})
+        head = {'automation/risk/rules.json': lowered, 'deploy/compose.yaml': 'services: {}\n'}
+        run, summary, output = self.run_step(self.trusted_base(), head, '')
+        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stdout + run.stderr)
+        self.assertIn('`deploy-recovery` (high)', summary)
 
 
 class SamplingTests(unittest.TestCase):
