@@ -1,3 +1,7 @@
+# Factory infrastructure
+
+Infrastructure that turns Dex Horthy's talk [12 Rules for a Software Factory That Doesn't Ship Slop](https://youtu.be/-NFMsM2y0Vk) into running code. Each section is one builder's item. Anything that runs on the VPS ships disabled until an operator enables it.
+
 ## 3. Codebase drift tracker
 
 Rule 2, **Know your enemy** (06:27–08:49), uses SlopCodeBench to show why code quality needs to be measured across successive changes. The drift job puts the change in each PR's Actions step summary and uploads a SHA-keyed JSON snapshot on pushes to main and on the nightly run. It runs independently of the required checks. [Dex Horthy's talk](https://ai.engineer/talks/-NFMsM2y0Vk-12-rules-software-factory-that-doesnt-ship)
@@ -245,3 +249,13 @@ echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pul
 6. To act: merge a PR that sets `event_router.activation` to `"enabled"`, then restart with `NIX_EVENTS_MODE=apply` and `--profile events --profile events-apply`. Confirm that `/opt/hermes/.venv/bin/hermes` exists in the image (the applier's `PATH` points there). Disable by stopping the applier or setting the mode back to `dry-run`. The ledger and request files are state; never delete them to force a replay.
 
 **Follow-ups.** Collector-snapshot adapter (blocked or stale tasks are already covered by `recovery.py`'s approval-gated planner). A scheduled job that pipes `watchdog.py` issues into `--source watchdog`. Lead-side automation that consumes `t3-launch-requests/` without a dispatcher run.
+
+## 9. Factory control plane
+
+Talk [13:33–13:52]: one place to see incoming events, running sessions, plans, PRs in review, blocked work and the schedule.
+
+- **Built:** a read-only aggregator plus a static page renderer in [`automation/control/`](../automation/control/README.md). It reads founder approval receipts, GitHub open PRs with their latest check runs, Kanban cards by status, Hermes cron jobs and the host health snapshot. It produces one normalized `snapshot.json` (documented schema) and a self-contained `index.html`: needs-founder (revenue-blocking first), blocked cards, PRs by review state, running sessions, incoming events, recent incidents and the schedule.
+- **Placeholders:** the event-router queue and session-ledger report are consumed through JSON contracts in `automation/control/contracts.py`, with fixtures. Until those modules land, their sections show as unavailable.
+- **Safety:** every source is optional and fails to `unavailable`. There are no Hermes CLI calls, Kanban SQLite is opened immutable, and private fields (approval previews and effects, card bodies, cron errors) are never copied. All HTML is escaped, with no scripts and a CSP that forbids external loads.
+- **Enable:** a host systemd timer (`automation/control/systemd/`), not installed by deploy and a no-op without `/etc/nixos/control-plane.json`. It writes `/srv/nix-clean/control`. No server is included. The README lists the private viewing options for a later approved step.
+- **Tests:** `tests/test_control_plane.py`.
