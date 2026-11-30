@@ -4,8 +4,8 @@
 Usage: python3 tests/health_eval.py --target skills/company-ops/scripts/health.py [--json]
 
 The target is any copy of health.py, so the same fixtures score the repository file, a revert branch
-or the bytes of the deployed copy. The scorer is a protected path: a change to it needs founder
-approval, so a PR that improves health.py cannot also change the metric that judges it.
+or the bytes of the deployed copy. A PR that improves health.py must not also change the metric that
+judges it; a scorer change goes in its own PR, which the independent reviewer judges.
 
 Metric: cases handled / total cases in tests/fixtures/health-eval/cases.json. A case is handled when
 check() completes, findings match expectations one-to-one, and no malformed file marker appears in

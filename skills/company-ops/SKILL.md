@@ -52,7 +52,7 @@ Every loop states all eleven fields. Defaults are bounds, not targets; tighten p
 | Reporting | one line on the card; founder only for exceptions | card with before and after | card with before and after, one digest line; say "inconclusive" when it is | Discord on exception only |
 
 ## Deterministic-first distillation
-When the same correction or rejection recurs (at least 2 sanitized examples, e.g. `repeated_corrections` in the bundle), first propose a script, CI check, lint or API constraint that makes the mistake impossible. Fall back to skill prose only when a deterministic check is not possible, and say why on the card. Every change goes through a T3 PR; nothing is auto-applied. A PR may add a new check but must not edit or delete the existing tests, evaluator, metric, CI workflow or CODEOWNERS entries that judge it. Those changes go in a separate PR with founder review.
+When the same correction or rejection recurs (at least 2 sanitized examples, e.g. `repeated_corrections` in the bundle), first propose a script, CI check, lint or API constraint that makes the mistake impossible. Fall back to skill prose only when a deterministic check is not possible, and say why on the card. Every change goes through a T3 PR; nothing is auto-applied. A PR may add a new check but must not edit or delete the existing tests, evaluator, metric, CI workflow or CODEOWNERS entries that judge it. Those changes go in a separate PR that states why; the independent reviewer judges it.
 
 ## Company health
 
