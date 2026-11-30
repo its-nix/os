@@ -1,0 +1,94 @@
+# Event router (docs/FACTORY-INFRA.md, "1. Event to work router"). Ships disabled.
+# deploy-os.py only passes deploy/compose.yaml, so a deploy never starts these services, and each
+# sits behind its own profile. Start them by hand only after the enable procedure:
+#   receiver (dry-run):  docker compose --env-file <pinned env> -f deploy/events/compose.yaml --profile events up -d
+#   applier  (apply):    ... --profile events --profile events-apply up -d   (with NIX_EVENTS_MODE=apply)
+# Trust split: the tunnel-facing receiver holds only its own state, the spool and the webhook
+# secret. The applier holds Hermes state (for `hermes kanban create`) but has no network at all.
+name: nixos-events
+services:
+  event-router:
+    profiles: [events]
+    container_name: nixos-event-router
+    image: ${HERMES_IMAGE:?Prepare the pinned deployment environment first}
+    pull_policy: never
+    user: ${NIX_EVENTS_USER:?Set to the uid:gid that owns the Hermes state directory}
+    networks: [events]
+    ports:
+      - 127.0.0.1:18650:18650
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    entrypoint: [/opt/hermes/.venv/bin/python, -I, /srv/nix-os/automation/events/receiver.py]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      NIX_EVENTS_MODE: ${NIX_EVENTS_MODE:-dry-run}
+      NIX_EVENTS_BIND: 0.0.0.0  # inside its own network namespace; published on host loopback only
+      NIX_EVENTS_STATE_DIR: /var/lib/nix-events
+      NIX_EVENTS_SPOOL_DIR: /var/lib/nix-events-spool
+      NIX_EVENTS_WEBHOOK_SECRET_FILE: /run/nix-events/webhook-secret
+    volumes:
+      - type: bind
+        source: ${NIX_EVENTS_RELEASE:?Set to the deployed release checkout}
+        target: /srv/nix-os
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/receiver
+        target: /var/lib/nix-events
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/spool
+        target: /var/lib/nix-events-spool
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/webhook-secret
+        target: /run/nix-events/webhook-secret
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, /opt/hermes/.venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18650/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  event-applier:
+    profiles: [events-apply]
+    container_name: nixos-event-applier
+    image: ${HERMES_IMAGE:?Prepare the pinned deployment environment first}
+    pull_policy: never
+    user: ${NIX_EVENTS_USER:?Set to the uid:gid that owns the Hermes state directory}
+    network_mode: none
+    restart: unless-stopped
+    mem_limit: 256m
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/opt/hermes/.venv/bin/python, -I, /srv/nix-os/automation/events/executor.py, drain,
+                 --spool, /var/lib/nix-events-spool, --state-dir, /var/lib/nix-events, --watch, '30', --apply]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PATH: /opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin
+      HERMES_HOME: /opt/data
+    volumes:
+      - type: bind
+        source: ${NIX_EVENTS_RELEASE:?Set to the deployed release checkout}
+        target: /srv/nix-os
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/hermes
+        target: /opt/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/applier
+        target: /var/lib/nix-events
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/events/spool
+        target: /var/lib/nix-events-spool
+        bind: {create_host_path: false}
+networks:
+  events: {}

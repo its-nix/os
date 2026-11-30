@@ -215,6 +215,55 @@ For evaluation counts, connect the authorized server-side application to the pri
 
 `stale` prints one Kanban card proposal per managed flag whose UTC expiry has passed or whose most recent Unleash audit event is at least the requested number of days old. The card targets the venture board and includes a stable deduplication key. Review SDK callers and metrics before running `archive`. The archive command rechecks staleness and refuses flags with enablement outside the policy's verified internal audience.
 
+## 1. Event to work router
+
+**Rule: forward pressure** (talk [04:03–04:24]). Incidents and requests should arrive as proposed fixes, not stack traces.
+
+**What it does.** `automation/events/` turns events into planned work:
+
+| Source | Normalized kind | Card | T3 fix launch |
+| --- | --- | --- | --- |
+| GitHub `check_run` / `workflow_run` failure on the default branch (`push`, `schedule`, `workflow_dispatch`, same-repo head only) | `ci_failure_main` | yes | yes |
+| GitHub `deployment_status` `failure`/`error`, or a deploy record on stdin | `deploy_failure` | yes | yes |
+| Health incident on stdin (generic contract below) or `watchdog.py` issue strings | `health_incident` | yes | only when it names a repository |
+| GitHub `issues` `labeled`/`opened` with a configured label (`bug`, `feature`), from an owner, member or collaborator, or labeled by someone other than the author | `issue_bug` / `issue_feature` | yes | no (card only) |
+
+- `router.py` is pure. It holds the `Event` model, the normalizers and `plan()`. The event key is a SHA-256 over kind, repository, project and timestamp-free identity fields. CI and deploy failures are keyed by repository and commit. The `check_run`, `workflow_run` and `deployment_status` that one failed VPS deploy emits therefore share one card and one launch. A health incident is keyed by check and optional `incident_id`. Action keys reuse `recovery.stable_key(event_key, action)`.
+- Routing extends `automation/monitoring/github-webhook-routes.json` with an `event_router` section. The existing `routes[]` and `events` stay unchanged, so the native Hermes subscriptions they describe are unaffected. A repository maps to its project's board (`nix-os.yaml`) and its Lead's `hermes_profile`. `extra_routes` sends `its-nix/os`, which owns watchdog and VPS deploy incidents, to LNX's board `default`.
+- **Card plan.** `hermes -p <profile> kanban --board <board> create "[event] <title>" --body-file - --assignee <profile> --idempotency-key <key> --json`. The body travels on stdin. Only validated fields (kind, repository, commit, event key) appear as plain text. Every event-controlled string goes into one JSON-encoded `BEGIN EVENT DATA` / `END EVENT DATA` block: title, evidence excerpt, links and labels. JSON encoding means no value can contain a raw newline or the end marker. The excerpt is bounded to 2,000 characters, and tokens, bearer values and `password=`-style values are redacted. Links must be GitHub run, job, issue, pull request or commit URLs without userinfo, query or fragment, and must not match a secret pattern. Issue bodies are never copied.
+- **T3 fix-launch plan.** A non-LLM process cannot call `t3_thread_launch`, and `launch_guard.py begin` must remain the Lead's single go-ahead. So the existing t3-delegate mechanism is used unchanged. The card body carries a `## T3 fix launch` section with the full brief and tells the assigned Lead to delegate it with the t3-delegate skill. The executor also records the request once as `t3-launch-requests/<venture>/<card id>.json` in its state directory. The record is written to a temp file, fsynced and hard-linked into place, so it is never partial. The record holds the card id, repository, suggested branch, a `launch_guard.py begin` template and the brief. The brief follows the t3-delegate template: requirement, acceptance checks, verification oracle and expected size. It requires a **draft** PR with a `Builder:` line and says never to merge, because a non-draft PR to `main` auto-merges and auto-deploys. Its instructions contain no event text; the event data block comes last.
+- **Dedupe and rate limit.** The ledger (`<state>/apply/ledger.json`, or `<state>/dry-run/` in dry-run) records seen keys for `dedupe_window_hours` (72) and the request records charged against the cap. Per-repository daily counts are derived from those records. Over `max_fix_launches_per_repo_per_day` (3), the card is still planned, and its body says the automatic launch was skipped. Kanban's `--idempotency-key` is the authoritative card dedupe. A recurrence after the window gets the open card back, if there is one. Each request record is charged once. A pending charge records the original quota day before publication. After a crash, the next event reconciles it against the published request before planning, and a recurrence onto the same open card charges nothing. If the old card was archived, a new card and launch are created.
+- **Executor** (`executor.py`, dry-run by default). `plan` reads one event from stdin. `drain` applies events the receiver spooled. Apply order: card, then launch request, then ledger, all under one `flock`. A failed create records nothing, so a retry works. A crash after create replays to the same card and request file. Spooled events are re-validated and re-sanitized. A malformed one is renamed `.rejected`, and a failed one stays for the next cycle.
+- **Receiver** (`receiver.py`). Accepts `POST /events/github` only. In dry-run it plans against its own ledger. In apply mode it only spools the normalized event (`<event key>.json`, atomic, exclusive). It verifies `X-Hub-Signature-256` (HMAC-SHA256 over the raw body, constant-time compare) and requires `application/json`, a Content-Length of at most 1 MB and a 10 s socket timeout. It answers `ping`, logs only the request line and status, and never logs headers, bodies or the secret. `GET /healthz` is the container health check.
+
+**Health incident contract** (stdin, `--source health`): `{"check": "<id>", "summary": "...", "repository": "<owner/name>" | "project": "<id>", "incident_id": "<optional episode id>", "links": ["https://..."], "log_excerpt": "..."}`. Watchdog output is accepted as a JSON list of issue strings with `--source watchdog`. A deploy record (`--source deploy`) is `{"repository", "environment", "sha", "summary", "links", "log_excerpt"}`.
+
+**Trust boundary.** Two containers in `deploy/events/compose.yaml`:
+- `event-router` faces the tunnel. It has a read-only root filesystem, its own bridge network published on host loopback only, its own state directory, the spool and the secret. It has no Hermes state and no credentials, so it cannot write Kanban.
+- `event-applier` holds Hermes state because `hermes kanban create` needs it. That state includes credentials such as the D17 Drive grant. The applier has `network_mode: none` and reads only re-validated spooled events.
+
+The signature is checked before the JSON is parsed, and evidence reaches agents only inside the JSON data block.
+
+**Ships disabled.** `event_router.activation` is `"disabled"`. `--apply` and `NIX_EVENTS_MODE=apply` are refused while it is. `deploy/events/compose.yaml` is a separate compose project. The receiver sits behind the `events` profile and the applier behind `events-apply`. `deploy-os.py` only uses `deploy/compose.yaml`, so no deploy starts it.
+
+**Try it (no effects):**
+
+```bash
+echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pulse"}' \
+  | python3 -I automation/events/executor.py plan --source health --state-dir "$(mktemp -d)" --show-plan
+```
+
+**Enable procedure (orchestrator, after merge):**
+
+1. Check that every routed board and Lead profile exists in the running stack (`hermes kanban boards list --json --all`, `hermes profile list`). The routes come from `nix-os.yaml`, the previous-deployment manifest, so fix `routes[]` / `extra_routes` by PR first if any are missing.
+2. Create the secret file on the host as root, mode 0400, owned by the receiver uid: `$NIX_CLEAN_ROOT/events/webhook-secret` (random, at least 16 bytes, one trailing newline allowed). Create `$NIX_CLEAN_ROOT/events/{receiver,applier,spool}/` owned by the Hermes uid.
+3. Start the receiver in dry-run: `docker compose --env-file <pinned deployment env> -f deploy/events/compose.yaml --profile events up -d`. Set `NIX_EVENTS_USER` to the uid:gid that owns `$NIX_CLEAN_ROOT/hermes` and `NIX_EVENTS_RELEASE` to the deployed release checkout. It is published on `127.0.0.1:18650`.
+4. Expose only the path `/events/github` through the existing tunnel to `127.0.0.1:18650`. Keep it separate from the reviewer's `/github` route, and leave the reviewer's ports untouched. Then add a repository webhook on each routed repository: content type `application/json`, the same secret, and events Check runs, Workflow runs, Deployment statuses and Issues.
+5. Watch dry-run receipts (`docker logs nixos-event-router`, `$NIX_CLEAN_ROOT/events/receiver/dry-run/ledger.json`) for a day. GitHub does not retry failed deliveries on its own. After a 5xx, redeliver by hand from the webhook's Recent Deliveries page.
+6. To act: merge a PR that sets `event_router.activation` to `"enabled"`, then restart with `NIX_EVENTS_MODE=apply` and `--profile events --profile events-apply`. Confirm that `/opt/hermes/.venv/bin/hermes` exists in the image (the applier's `PATH` points there). Disable by stopping the applier or setting the mode back to `dry-run`. The ledger and request files are state; never delete them to force a replay.
+
+**Follow-ups.** Collector-snapshot adapter (blocked or stale tasks are already covered by `recovery.py`'s approval-gated planner). A scheduled job that pipes `watchdog.py` issues into `--source watchdog`. Lead-side automation that consumes `t3-launch-requests/` without a dispatcher run.
+
 ## 8. Visual "Show Me" reports
 
 **Talk rule:** humans review faster from visual summaries than from walls of agent text (talk segment
