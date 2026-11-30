@@ -1,0 +1,6 @@
+{
+  "hermes_home": "/srv/nix-clean/hermes",
+  "github": {"repos": ["its-nix/os"], "gh": "gh", "max_prs": 50},
+  "events": {"module": "automation.events", "argv": ["queue", "--json"]},
+  "ledger": {"module": "automation.ledger", "argv": ["report", "--json"]}
+}
