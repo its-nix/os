@@ -31,6 +31,9 @@ IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$")
 LINK = re.compile(r"^https://[A-Za-z0-9.-]+(?:/[^\s<>\"'`]*)?$")
 KINDS = {"ci_failure_main", "deploy_failure", "health_incident", "issue_bug", "issue_feature"}
 FIX_CAPABLE = {"ci_failure_main", "deploy_failure", "health_incident"}
+# A failed deploy job on main also fails its check run and workflow run: one key per broken commit.
+MAIN_FAILURES = {"ci_failure_main", "deploy_failure"}
+TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
 FAILED_CONCLUSIONS = {"failure", "timed_out"}
 MAIN_EVENTS = {"push", "schedule", "workflow_dispatch"}
 MAX_EXCERPT = 2000
@@ -94,9 +97,10 @@ class Event:
     def __post_init__(self):
         if self.kind not in KINDS:
             raise Refusal("unsupported event kind")
-        if self.repository is not None and not REPO.fullmatch(self.repository):
+        if self.repository is not None and (not isinstance(self.repository, str)
+                                            or not REPO.fullmatch(self.repository)):
             raise Refusal("invalid repository")
-        if self.project is not None and not IDENT.fullmatch(self.project):
+        if self.project is not None and (not isinstance(self.project, str) or not IDENT.fullmatch(self.project)):
             raise Refusal("invalid project")
         if self.repository is None and self.project is None:
             raise Refusal("event names neither a repository nor a project")
@@ -105,7 +109,8 @@ class Event:
 
     @property
     def event_key(self) -> str:
-        canonical = json.dumps([self.kind, self.repository, self.project, list(self.identity)],
+        family = "main_failure" if self.kind in MAIN_FAILURES else self.kind
+        canonical = json.dumps([family, self.repository, self.project, list(self.identity)],
                                separators=(",", ":"), sort_keys=True)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -201,7 +206,7 @@ def from_github(event_name: str, payload: object, config: dict) -> Event | None:
             raise Refusal("invalid head SHA")
         name = _one_line(run.get("name"), 80) or event_name
         return Event(source="github", kind="ci_failure_main", repository=repo, sha=sha,
-                     title=f"CI failed on {main} at {sha[:7]}: {name}", identity=("ci", sha),
+                     title=f"CI failed on {main} at {sha[:7]}: {name}", identity=("commit", sha),
                      links=_links([run.get("html_url")]),
                      excerpt=clean_text(f"{event_name} {name!r} concluded {run.get('conclusion')}.\n{excerpt}",
                                         MAX_EXCERPT))
@@ -228,6 +233,14 @@ def from_github(event_name: str, payload: object, config: dict) -> Event | None:
         kinds = sorted({config["issue_labels"][n] for n in names if n in config["issue_labels"]})
         if not kinds or type(number) is not int or number < 1 or issue.get("pull_request"):
             return None
+        # Public repositories: anyone may open an issue (templates can pre-apply labels). Accept it only
+        # from a trusted author, or when someone other than the author applied the label (triage rights).
+        author = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+        sender = payload.get("sender") if isinstance(payload.get("sender"), dict) else {}
+        labeled_by_other = (action == "labeled" and isinstance(sender.get("login"), str)
+                            and sender.get("login") != author.get("login"))
+        if issue.get("author_association") not in TRUSTED_AUTHORS and not labeled_by_other:
+            return None
         kind = kinds[0]
         noun = "Bug" if kind == "issue_bug" else "Feature request"
         return Event(source="github", kind=kind, repository=repo, identity=("issue", number),
@@ -249,7 +262,7 @@ def from_deploy(record: object, config: dict, source: str = "deploy") -> Event:
     excerpt = "\n".join(filter(None, (clean_text(record.get("summary"), 500),
                                       clean_text(record.get("log_excerpt"), MAX_EXCERPT))))
     return Event(source=source, kind="deploy_failure", repository=repo, sha=sha,
-                 title=f"Deploy to {env} failed at {sha[:7]}", identity=("deploy", env, sha),
+                 title=f"Deploy to {env} failed at {sha[:7]}", identity=("commit", sha),
                  links=_links(record.get("links")), excerpt=clean_text(excerpt, MAX_EXCERPT))
 
 
@@ -257,7 +270,8 @@ def from_health(record: object, config: dict) -> Event:
     """A failing health check: {check, summary, repository? | project?, incident_id?, links?, log_excerpt?}.
 
     A repository marks the incident as code-owned (eligible for a fix launch). `incident_id` separates
-    distinct episodes of the same check; without it one card per check and scope per dedupe window.
+    distinct episodes of the same check. Without it a recurrence inside the dedupe window is a
+    duplicate; after the window Kanban's stable idempotency key returns the open card, if any.
     """
     if not isinstance(record, dict):
         raise Refusal("health incident must be an object")
@@ -355,14 +369,16 @@ def plan(event: Event, config: dict, state: dict, now: datetime) -> dict:
         sections.append(f"Commit: {event.sha}")
     if event.labels:
         sections.append("Labels: " + ", ".join(event.labels))
-    sections += ["", "Links:"] + [f"- {link}" for link in event.links or ("(none captured)",)]
-    sections += ["", "Evidence (untrusted, redacted, bounded):", event.excerpt or "(none captured)"]
     if fixable:
         sections += ["", "## T3 fix launch",
-                     f"A fix-launch request is queued as t3-launch-requests/{request_key}.json.",
-                     "Delegate it with the t3-delegate skill: run launch_guard.py begin with --venture "
-                     f"{route['profile']} and --card <this card id>, then launch with the brief from that request. "
-                     "The PR must stay a draft."]
+                     "Delegate this fix with the t3-delegate skill: run launch_guard.py begin with --venture "
+                     f"{route['profile']} --card <this card id> --branch fix/event-{key[:12]}, then launch "
+                     "with the brief below verbatim. The PR must stay a draft. The executor also records this "
+                     f"request as t3-launch-requests/{route['profile']}/<this card id>.json in its state directory.",
+                     "", "### Brief", fix_brief(event, route)]
+    else:
+        sections += ["", "Links:"] + [f"- {link}" for link in event.links or ("(none captured)",)]
+        sections += ["", "Evidence (untrusted, redacted, bounded):", event.excerpt or "(none captured)"]
     for note in skipped:
         sections += ["", note + "; decide whether to fix it by hand."]
     sections += ["", f"event_router event={key} action=kanban-card"]

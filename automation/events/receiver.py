@@ -95,9 +95,9 @@ def make_handler(secret: bytes, config: dict, *, state_dir: Path, apply: bool, p
                     return self._reply(202, {"result": "ignored"})
                 kwargs = {"runner": runner} if runner else {}
                 receipt = executor.execute(event, config, state_dir=state_dir, apply=apply, **kwargs)
-            except (router.Refusal, ValueError) as exc:
+            except (router.Refusal, ValueError, TypeError) as exc:
                 return self._reply(422, {"error": str(exc)[:200]})
-            except Exception as exc:  # executor failure: GitHub may redeliver; nothing was recorded
+            except Exception as exc:  # nothing was recorded; redeliver by hand from the webhook settings
                 sys.stderr.write(f"event-router execution failed: {type(exc).__name__}\n")
                 return self._reply(500, {"error": "execution failed"})
             return self._reply(202, executor.summary(receipt))

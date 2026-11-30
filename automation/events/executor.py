@@ -8,8 +8,10 @@ no outbox write, so a replay shows the same dedupe a live run would. --apply add
 `event_router.activation == "enabled"` in the routes file; otherwise it is refused.
 
 Apply order (crash-safe): Kanban create with a stable --idempotency-key (a replay returns the same
-card), then the T3 fix-launch request written exclusively under a deterministic name, then the
-ledger. A failed create records nothing, so a later replay retries it.
+card), then the T3 fix-launch request written exclusively as t3-launch-requests/<venture>/<card>.json,
+then the ledger. A failed create records nothing, so a later replay retries it. A launch counts
+against the daily cap only when its request file is new, so a replay onto an existing card (for
+example after the dedupe window) neither re-launches nor consumes the cap.
 """
 from __future__ import annotations
 
@@ -82,7 +84,7 @@ class StateStore:
 def _record(state: dict, receipt: dict, now: datetime) -> None:
     state["seen"][receipt["event_key"]] = now.isoformat()
     for action in receipt["actions"]:
-        if action["kind"] == "t3_fix_launch":
+        if action["kind"] == "t3_fix_launch" and action.get("launch_request") != "existing":
             days = state["launches"].setdefault(action["repository"], {})
             days[action["day"]] = days.get(action["day"], 0) + 1
 
@@ -102,10 +104,13 @@ def create_card(action: dict, runner=subprocess.run) -> str:
     return card
 
 
-def write_launch_request(outbox: Path, action: dict, card: str) -> Path:
-    """Write the fix-launch request once (O_EXCL). The Lead launches it through t3-delegate."""
-    outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = outbox / f"{action['request_key']}.json"
+def write_launch_request(outbox: Path, action: dict, card: str) -> tuple[Path, bool]:
+    """Write the card's fix-launch request once (O_EXCL); return (path, created).
+
+    The Lead launches it through t3-delegate from the card, which carries the same brief."""
+    directory = outbox / action["venture"]
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / f"{card}.json"
     request = {
         "schema": "nix.t3-fix-launch-request/v1", "request_key": action["request_key"],
         "venture": action["venture"], "board": action["board"], "card": card,
@@ -119,11 +124,11 @@ def write_launch_request(outbox: Path, action: dict, card: str) -> Path:
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        return path
+        return path, False
     with os.fdopen(fd, "w") as handle:
         json.dump(request, handle, indent=2, sort_keys=True)
         handle.write("\n")
-    return path
+    return path, True
 
 
 def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STATE, apply: bool = False,
@@ -143,8 +148,9 @@ def execute(event: router.Event, config: dict, *, state_dir: Path = DEFAULT_STAT
             card = create_card(receipt["actions"][0], runner)
             receipt["card"] = card
             for action in receipt["actions"][1:]:
-                path = write_launch_request(Path(state_dir) / "t3-launch-requests", action, card)
-                action["request_file"] = path.name
+                path, created = write_launch_request(Path(state_dir) / "t3-launch-requests", action, card)
+                action["request_file"] = f"{action['venture']}/{path.name}"
+                action["launch_request"] = "new" if created else "existing"
         _record(state, receipt, now)
         store.save(state, now, config["dedupe_window_hours"])
     return receipt
@@ -166,7 +172,7 @@ def normalize(source: str, data: object, config: dict, github_event: str | None 
 def summary(receipt: dict) -> dict:
     """Receipt without bodies/briefs, safe for stdout and service logs."""
     return {k: v for k, v in receipt.items() if k != "actions"} | {
-        "actions": [{k: v for k, v in a.items() if k in {"kind", "board", "repository", "request_file",
+        "actions": [{k: v for k, v in a.items() if k in {"kind", "board", "repository", "request_file", "launch_request",
                                                          "idempotency_key", "request_key"}}
                     for a in receipt.get("actions", [])]}
 
@@ -188,7 +194,7 @@ def main(argv=None) -> int:
         receipts = [execute(e, config, state_dir=args.state_dir, apply=args.apply) for e in events]
         print(json.dumps(receipts if args.show_plan else [summary(r) for r in receipts], indent=2))
         return 0
-    except (router.Refusal, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (router.Refusal, ValueError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(json.dumps({"result": "refused", "reason": str(exc)}))
         return 2
 

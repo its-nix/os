@@ -35,14 +35,17 @@ def workflow_run(event="push", head_repo="its-nix/pulse", branch="main"):
 
 class FakeHermes:
     def __init__(self, fail=False):
-        self.calls, self.fail, self.cards = [], fail, {}
+        self.calls, self.fail, self.cards, self.created = [], fail, {}, 0
 
     def __call__(self, argv, input=None, **kwargs):
         self.calls.append((argv, input))
         if self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "boom")
         key = argv[argv.index("--idempotency-key") + 1]
-        card = self.cards.setdefault(key, f"t_{len(self.cards) + 1:04d}")
+        if key not in self.cards:  # Kanban returns the open card for a known idempotency key
+            self.created += 1
+            self.cards[key] = f"t_{self.created:04d}"
+        card = self.cards[key]
         return subprocess.CompletedProcess(argv, 0, json.dumps({"id": card, "status": "running"}), "")
 
 
@@ -80,6 +83,7 @@ class EventRouterTest(unittest.TestCase):
         self.assertEqual((card["board"], card["profile"]), ("pulse", "pulse"))
         self.assertEqual(card["idempotency_key"], stable_key(event.event_key, "kanban-card"))
         self.assertIn("## T3 fix launch", card["body"])
+        self.assertIn(fix["brief"], card["body"])  # the Lead launches from the card itself
         self.assertIn("DATABASE_URL", card["body"])
         self.assertIn("DRAFT pull request", fix["brief"])
         self.assertIn("--draft", fix["brief"])
@@ -143,6 +147,7 @@ class EventRouterTest(unittest.TestCase):
         self.assertEqual(receipt["actions"][0]["board"], "default")
         issue = {"action": "labeled", "label": {"name": "bug"}, "repository": {"full_name": "its-nix/algua"},
                  "issue": {"number": 12, "title": "--crash on login", "body": "secret stuff",
+                           "author_association": "MEMBER", "user": {"login": "member"},
                            "html_url": "https://github.com/its-nix/algua/issues/12"}}
         event = router.from_github("issues", issue, self.config)
         receipt = executor.execute(event, self.config, state_dir=self.state, now=NOW)
@@ -153,6 +158,32 @@ class EventRouterTest(unittest.TestCase):
         self.assertNotIn(card["body"], card["argv"])  # body travels on stdin
         issue["label"]["name"] = "question"
         self.assertIsNone(router.from_github("issues", issue, self.config))
+
+    def test_public_issue_authors_need_a_triager_to_label(self):
+        def issue(action, association, sender):
+            return {"action": action, "label": {"name": "bug"}, "sender": {"login": sender},
+                    "repository": {"full_name": "its-nix/os"},
+                    "issue": {"number": 7, "title": "x", "author_association": association,
+                              "user": {"login": "stranger"}, "labels": [{"name": "bug"}]}}
+        self.assertIsNone(router.from_github("issues", issue("opened", "NONE", "stranger"), self.config))
+        self.assertIsNone(router.from_github("issues", issue("labeled", "NONE", "stranger"), self.config))
+        self.assertIsNotNone(router.from_github("issues", issue("labeled", "NONE", "maintainer"), self.config))
+        self.assertIsNotNone(router.from_github("issues", issue("opened", "COLLABORATOR", "stranger"), self.config))
+
+    def test_failed_deploy_job_is_one_card_across_check_and_deployment_events(self):
+        run = check_run(repo="its-nix/os")
+        deploy = {"repository": {"full_name": "its-nix/os"}, "deployment": {"environment": "vps", "sha": SHA},
+                  "deployment_status": {"state": "failure"}}
+        first = executor.execute(router.from_github("check_run", run, self.config), self.config,
+                                 state_dir=self.state, now=NOW)
+        second = executor.execute(router.from_github("deployment_status", deploy, self.config), self.config,
+                                  state_dir=self.state, now=NOW)
+        self.assertEqual((first["result"], second["result"]), ("planned", "duplicate"))
+
+    def test_malformed_scope_types_are_refused_not_crashing(self):
+        for bad in ({"repository": 123}, {"repository": None, "project": ["pulse"]}):
+            with self.assertRaises(router.Refusal):
+                router.from_health(dict(HEALTH, **bad), self.config)
 
     def test_watchdog_issues_are_owned_by_the_os_repository(self):
         events = router.from_watchdog_issues(["gateway service is not active", "monitor job stale"], self.config)
@@ -172,6 +203,7 @@ class EventRouterTest(unittest.TestCase):
         argv, body = hermes.calls[0]
         self.assertEqual(argv[:7], ["hermes", "-p", "pulse", "kanban", "--board", "pulse", "create"])
         self.assertIn("Event key:", body)
+        self.assertEqual(receipt["actions"][1]["request_file"], "pulse/t_0001.json")
         request = json.loads((self.state / "t3-launch-requests" / receipt["actions"][1]["request_file"]).read_text())
         self.assertEqual((request["card"], request["venture"], request["draft_pr_required"]), ("t_0001", "pulse", True))
         self.assertIn("--card", request["launch_guard_begin"])
@@ -179,6 +211,20 @@ class EventRouterTest(unittest.TestCase):
         replay = executor.execute(event, config, state_dir=self.state, apply=True, now=NOW, runner=hermes)
         self.assertEqual(replay["result"], "duplicate")
         self.assertEqual(len(hermes.calls), 1)
+
+    def test_recurrence_after_window_reuses_open_card_without_a_new_launch(self):
+        hermes, config = FakeHermes(), self.enabled()
+        event = router.from_health(HEALTH, config)
+        executor.execute(event, config, state_dir=self.state, apply=True, now=NOW, runner=hermes)
+        later = NOW + timedelta(hours=config["dedupe_window_hours"] + 1)
+        same = executor.execute(event, config, state_dir=self.state, apply=True, now=later, runner=hermes)
+        self.assertEqual((same["card"], same["actions"][1]["launch_request"]), ("t_0001", "existing"))
+        hermes.cards.clear()  # the first card was archived, so Kanban creates a new one
+        much_later = later + timedelta(hours=config["dedupe_window_hours"] + 1)
+        fresh = executor.execute(event, config, state_dir=self.state, apply=True, now=much_later, runner=hermes)
+        self.assertEqual((fresh["card"], fresh["actions"][1]["launch_request"]), ("t_0002", "new"))
+        ledger = json.loads((self.state / "apply" / "ledger.json").read_text())
+        self.assertEqual(sum(ledger["launches"]["its-nix/pulse"].values()), 2)
 
     def test_failed_create_records_nothing_and_retry_succeeds(self):
         config, event = self.enabled(), router.from_health(HEALTH, self.enabled())
