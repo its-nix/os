@@ -1327,6 +1327,13 @@ export function reconcileInterval(webhook, env = process.env) {
 
 const hintKey = ({ repo, number, sha }) => `${repo}#${number ?? sha}`;
 
+async function statusReplyExists(cfg, entry, api, marker) {
+  for await (const batch of pages(`/repos/${entry.repo}/issues/${entry.number}/comments`, null, api)) {
+    if (batch.some((comment) => comment.user?.login === botLogin(cfg) && comment.body?.includes(marker))) return true;
+  }
+  return false;
+}
+
 export function reviewerWork(cfg, api, { log = console.error, delay = 250, now = Date.now,
   later = setTimeout, cancel = clearTimeout, ...deps } = {}) {
   let repositories = new Map();
@@ -1420,11 +1427,13 @@ export function reviewerWork(cfg, api, { log = console.error, delay = 250, now =
         if (!scheduler.enqueue({ repo, number: entry.number }, { force: true })) throw new Error('Queue full');
       },
       status: async (entry, pr) => {
+        const marker = `<!-- nix-review-status:${entry.id} -->`;
+        if (await statusReplyExists(cfg, entry, api, marker)) return;
         const runs = await listReviewRuns({ ...cfg, repo }, null, pr.head.sha, api);
         const current = runs.find((run) => belongsToPR({ ...cfg, repo }, pr, run));
         const state = current?.status === 'completed' ? `completed (${current.conclusion})` : current?.status || 'queued or awaiting discovery';
         await api(`/repos/${repo}/issues/${pr.number}/comments`, { method: 'POST', body: {
-          body: `Independent review status for ${pr.head.sha.slice(0, 12)}: ${state}. This status message is not an approval.` } });
+          body: `Independent review status for ${pr.head.sha.slice(0, 12)}: ${state}. This status message is not an approval.\n\n${marker}` } });
       } });
     const result = controls.then(execute);
     controls = result.catch(() => {});

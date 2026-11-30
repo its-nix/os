@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reviewOne, reviewRepository, reviewerWork, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
@@ -222,4 +222,37 @@ test('long policy and stacked branch bindings fit GitHub limits and reuse their 
   assert.equal(completed.conclusion, 'success');
   await reviewOne(config, null, current, deps);
   assert.equal(attempts, 1, 'completed review must be recognized after GitHub stores its binding');
+});
+
+
+test('status replay completes ledger after finish failure without posting a second bot reply', async (t) => {
+  const dir = stateDir(t), disk = loadTriggerState(dir), time = clock(), f = fixture(pr, [approval]);
+  let finishes = 0;
+  const triggerState = { ...disk, finish(id) { if (++finishes === 1) throw new Error('temporary ledger failure'); disk.finish(id); } };
+  const comment = { id: 103, body: '/review status', user: { id: 7, type: 'User', login: 'owner' }, issue_url: `https://api.github.com/repos/${REPO}/issues/${pr.number}`, created_at: '2026-11-30T09:00:00Z', updated_at: '2026-11-30T09:00:00Z' };
+  const replies = [];
+  const api = async (path, options = {}) => {
+    if (path.includes('/pulls?')) return [];
+    if (path.endsWith('/issues/comments/103')) return comment;
+    if (path.endsWith('/collaborators/owner/permission')) return { permission: 'write', user: { id: 7 } };
+    if (path.includes(`/issues/${pr.number}/comments?`)) return replies;
+    if (path.endsWith(`/issues/${pr.number}/comments`) && options.method === 'POST') {
+      const reply = { id: 104 + replies.length, user: { type: 'Bot', login: 'nix-reviewer[bot]' }, ...options.body };
+      replies.push(reply); return reply;
+    }
+    return f.api(path, options);
+  };
+  const work = reviewerWork({ ...cfg, triggerState }, api, { ...time, log: assert.fail, run: () => assert.fail('status cannot invoke a reviewer') });
+  work.sweep(); await time.advance();
+  const hint = { repo: REPO, control: { action: 'created', repository: { full_name: REPO }, issue: { number: pr.number, pull_request: {} }, comment } };
+  const id = `${REPO}:comment:103`;
+  const persisted = () => JSON.parse(readFileSync(join(dir, 'review-requests.json'), 'utf8'))[id].state;
+  assert.equal(await work.addHint(hint), false, 'finish failure leaves the delivery retryable');
+  assert.equal(replies.length, 1);
+  assert.equal(persisted(), 'pending');
+  assert.equal(await work.addHint(hint), true);
+  assert.equal(replies.length, 1, 'replayed delivery must reuse the bot response');
+  assert.equal(persisted(), 'completed');
+  assert.match(replies[0].body, /completed \(success\)/);
+  assert.ok(replies[0].body.includes(`<!-- nix-review-status:${id} -->`));
 });
