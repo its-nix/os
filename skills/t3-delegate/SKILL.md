@@ -35,12 +35,19 @@ Put these in the launch `message`. Keep it short; a delegate that cannot fill a 
 - **Expensive to reverse?** Ask "what would be expensive to reverse?" Only when the answer is persisted state or an external contract (schema, migration, public API, outbound message), the PR body must include a migration and rollback sketch. Cosmetic or internal changes need none.
 - **No planning documents.** Do not commit plans, design notes or progress files. The plan, decisions and rollback live in the PR body.
 - **Expected diff size.** State it in lines and files. If the real diff is far larger, say so in the PR body and split or justify it; size alone is a review flag.
+- **Review payload.** Before asking for review, measure what the reviewer will receive: `gh api repos/<repo>/compare/origin/main...HEAD --jq '[.files[].patch|length]|add'` (a missing patch or 250+ files also counts). The reviewer refuses over 100,000 characters, so stay well under. Split by independently testable behavior, never by layer. When a PR depends on an already-merged one, name the merged path and symbol in the PR body and include a test that calls across the boundary; the reviewer sees only this diff.
+- **Risky transitions first.** When the change touches persisted state, recovery, queues or ordering, put the riskiest transitions in the acceptance checks up front (e.g. a restore of an older format, a record that changes between check and use, a request whose execution record is missing). Reuse existing regression tests as the model.
 - **Task packs.** List the task packs selected for this worktree (core packs are always present). Skills outside them are not available; do not tell the delegate to use one.
 
 ## Follow and verify
 - `t3_thread_wait` (bounded) or a later `t3_thread_read`. If T3 restarted, read the thread before resending anything.
 - Completion evidence is `pull_request_read` showing the PR, its head SHA and **green required checks**, plus the independent review result. The thread saying "done" is not evidence.
 - If checks fail, send the failure to the same thread with `t3_thread_send`, so one task maps to one thread and one PR.
+- **Read the `independent-review` result before acting**, and only for the PR's current head SHA (ignore results on superseded heads). Route it by its title:
+  - *Founder approval required*: protected paths need a founder approval for this exact head. Tell the founder once per head; do not send it to the builder.
+  - *Not reviewable*: the stated reason (usually size) goes to the builder to split or shrink.
+  - *REQUEST_CHANGES*: send the actual findings to the builder, ask for a test or rebuttal per finding, and expect a new head.
+  - An `in_progress` run means wait; a review takes about a minute. A "checks failed" notice is not a verdict until you have read the title.
 - Merging follows the repository's ruleset (independent review plus required checks, then auto-merge). Never merge by hand to bypass a red check, and never edit the files that define the checks or reviewer.
 
 ## Outcome receipt
