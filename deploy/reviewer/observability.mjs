@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Metadata only: never pass model output, prompt text, API responses or error messages here.
 const SHA = /^[0-9a-f]{40}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -61,9 +62,12 @@ function validBinding(cfg, pr) {
   return validRepo(cfg.repo) && Number.isSafeInteger(pr.number) && pr.number > 0 &&
     validSha(pr.head?.sha) && validSha(pr.base?.sha) && validRef(pr.base?.ref);
 }
+export function compactBindingPart(value, limit = 48) {
+  return value.length <= limit ? value : 'h-' + createHash('sha256').update(value).digest('hex').slice(0, 32);
+}
 export function visibilityBinding(cfg, pr) {
   if (!validBinding(cfg, pr)) throw new Error('Invalid visibility binding');
-  return `visibility:${pr.base.sha}:repo:${cfg.repo}:ref:${encodeURIComponent(pr.base.ref)}:pr:${pr.number}`;
+  return `visibility:${pr.base.sha}:repo:${compactBindingPart(cfg.repo, 60)}:ref:${compactBindingPart(encodeURIComponent(pr.base.ref))}:pr:${pr.number}`;
 }
 const STATES = {
   queued: ['queued', 'Queued for independent review', 'Independent review is queued. This is not an approval.'],

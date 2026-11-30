@@ -15,6 +15,11 @@ import { chmodSync, chownSync, lstatSync, mkdtempSync, readFileSync, renameSync,
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createScheduler, createProviderLimiter } from './scheduler.mjs';
+import { reviewEligibility, resolvePolicySource, planFileGroups, orchestrateGroupReviews } from './coverage.mjs';
+import { collectEvidence, renderEvidence, EVIDENCE_INSTRUCTIONS, renderFindings, renderResolutionStates } from './evidence.mjs';
+import { parseReviewCommand, handleReviewComment, loadTriggerState, loadUnavailableProviders, categorizeProviderOutcome, movementRetry } from './triggers.mjs';
+import { createLifecycleLogger, compactBindingPart, eligibilityReason, publishVisibility, logBacklogHealth, errorCategory } from './observability.mjs';
 
 export const CHECK = 'independent-review';
 const API = 'https://api.github.com';
@@ -308,9 +313,14 @@ export function parseVerdict(text) {
       for (const f of v.findings) {  // full schema: an unknown severity invalidates the whole verdict
         const severity = String(f?.severity ?? '').toLowerCase();
         if (!f || typeof f !== 'object' || !['blocking', 'non-blocking'].includes(severity)) return null;
-        findings.push({ severity, file: String(f.file ?? ''), issue: String(f.issue ?? '') });
+        findings.push({ severity, file: String(f.file ?? ''), issue: String(f.issue ?? ''),
+          ...(/^F-[a-f0-9]{16}$/.test(f.id || '') ? { id: f.id } : {}) });
       }
-      return { verdict: v.verdict, summary: String(v.summary ?? ''), findings };
+      if (Array.isArray(v.contracts) && (v.contracts.length > 20 || !v.contracts.every((c) => c && ['producer', 'consumer', 'before', 'after', 'evidence'].every((k) => typeof c[k] === 'string' && c[k].length <= 2000)))) return null;
+      return { verdict: v.verdict, summary: String(v.summary ?? ''), findings,
+        ...(Array.isArray(v.coveredGroupIds) ? { coveredGroupIds: v.coveredGroupIds } : {}),
+        ...(Array.isArray(v.contracts) ? { contracts: v.contracts } : {}),
+        ...(Array.isArray(v.resolutions) ? { resolutions: v.resolutions.filter((r) => /^F-[a-f0-9]{16}$/.test(r?.id || '') && ['resolved', 'unresolved', 'disproved'].includes(r.state) && typeof r.evidence === 'string') } : {}) };
     } catch { return null; }
   }
   return null;
@@ -490,7 +500,7 @@ finding as blocking and request changes.
 ${esc(priorFindings)}
 </prior_blocking_findings>
 
-` : ''}Reply with ONLY one JSON object, no prose:
+` : ''}Where prior findings have [F-...] IDs, preserve those references and include a resolutions array of {"id":"F-...","state":"resolved"|"unresolved"|"disproved","evidence":"concrete current-diff evidence"}.\nReply with ONLY one JSON object, no prose:
 {"verdict":"APPROVE"|"REQUEST_CHANGES","summary":"...","findings":[{"severity":"blocking"|"non-blocking","file":"...","issue":"..."}]}
 
 <pull_request>
@@ -602,12 +612,12 @@ function run(cmd, args, timeoutMs, extraEnv = {}) {
     try {
       const child = execFile(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, env,
         ...(process.getuid?.() === 0 ? { uid: CLI_UID, gid: CLI_UID } : {}) },
-      (err, stdout, stderr) => { cleanup(cwd); resolve({ ok: !err, out: stdout || '', stderr: stderr || '' }); });
+      (err, stdout, stderr) => { cleanup(cwd); resolve({ ok: !err, error: err ? { code: err.code, killed: err.killed } : null, out: stdout || '', stderr: stderr || '' }); });
       child.stdin?.end();  // codex exec (and others) read stdin until EOF when it is not a TTY
     } catch {
       // A synchronous spawn error can include argv, which contains the review prompt.
       cleanup(cwd);
-      resolve({ ok: false });
+      resolve({ ok: false, error: { code: 'SPAWN' } });
     }
   });
 }
@@ -639,8 +649,12 @@ async function collect(repo, token, pr, policy, api) {
     size += f.patch.length;
     parts.push(`--- ${f.previous_filename ? `${f.previous_filename} -> ` : ''}${f.filename} (${f.status})\n${f.patch}`);
   }
-  if (size > MAX_PATCH_CHARS) return { refuse: 'Diff too large to review reliably; split the PR.' };
-  return { diff: parts.join('\n\n'), commits: (cmp.commits || []).map((c) => c.commit.message), protectedPaths: [...protectedPaths],
+  let coverage;
+  if (size > MAX_PATCH_CHARS) {
+    coverage = planFileGroups(files, { maxGroupBytes: 16000, maxTotalBytes: 240000, maxGroups: 16, maxFiles: MAX_FILES - 1, isProtected: (file) => isProtectedChange(policy, file) });
+    if (!coverage.ok) return { refuse: coverage.reason };
+  }
+  return { coverage, diff: parts.join('\n\n'), commits: (cmp.commits || []).map((c) => c.commit.message), protectedPaths: [...protectedPaths],
     risk: classifyRisk(policy.risk, files) };
 }
 
@@ -668,14 +682,18 @@ async function listReviewRuns(cfg, token, sha, api) {
 const REPO_BINDING = /:repo:([^:]+):ref:([^:]+):pr:(\d+)$/;
 const PR_BINDING = /:pr:(\d+)$/;
 const RETRY_BINDING = /:retry-at:(\d+)$/;
-const prBinding = (cfg, pr) => `:repo:${cfg.repo}:ref:${encodeURIComponent(pr.base.ref)}:pr:${pr.number}`;
-const verdictId = (cfg, pr, scope) => `${cfg.policy.version}:${scope}:${pr.base.sha}`;
+const prBinding = (cfg, pr) => `:repo:${compactBindingPart(cfg.repo, 60)}:ref:${compactBindingPart(encodeURIComponent(pr.base.ref))}:pr:${pr.number}`;
+const verdictId = (cfg, pr, scope) => {
+  const plain = `${cfg.policy.version}:${scope}:${pr.base.sha}`;
+  if ((plain + prBinding(cfg, pr)).length <= 200) return plain;
+  return `policy-v2:${createHash('sha256').update(cfg.policy.version).digest('hex').slice(0, 24)}:${scope}:${pr.base.sha}`;
+};
 
 // Only os had runs before repository bindings. GitHub may stop associating old runs with a PR
 // once its head moves, so the PR timeline is still used for os blocking history.
 function belongsToPR(cfg, pr, run) {
   const binding = run.external_id?.match(REPO_BINDING);
-  if (binding) return binding[1] === cfg.repo && binding[3] === String(pr.number);
+  if (binding) return binding[1] === compactBindingPart(cfg.repo, 60) && binding[3] === String(pr.number);
   if (cfg.repo !== OS_REPO) return false;
   const bound = run.external_id?.match(PR_BINDING)?.[1];
   return bound ? bound === String(pr.number) :
@@ -787,7 +805,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   const clock = deps.now || Date.now;
   const cooldowns = cfg.cooldowns;
   const approved = () => (deps.approved || hasFounderApproval)(pr.head.sha);
-  if (!eligible(cfg, pr) || !SHA.test(pr.head.sha) || !SHA.test(pr.base.sha)) return null;
+  if (!eligibleForReview(cfg, pr) || !SHA.test(pr.head.sha) || !SHA.test(pr.base.sha)) return null;
   const staleMs = cfg.timeoutMs * cfg.pool.length + 10 * 60 * 1000;
   const runs = (await listReviewRuns(cfg, token, pr.head.sha, api))
     .filter((run) => belongsToPR(cfg, pr, run));
@@ -797,7 +815,10 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   const completedBinding = binding?.replace(RETRY_BINDING, '');
   const wasProtected = completedBinding === verdictId(cfg, pr, 'protected');
   // A pending 'Re-review requested' run newer than every verdict asks for a full fresh review now.
-  const rereview = runs[0] && runs[0].status !== 'completed' && runs[0].output?.title === REREVIEW;
+  const requests = cfg.triggerState?.pending(cfg.repo, pr.number) || [];
+  const request = requests.find((entry) => entry.head === pr.head.sha && entry.base === pr.base.sha);
+  for (const entry of requests) if (entry !== request) cfg.triggerState.finish(entry.id);
+  const rereview = Boolean(request) || runs[0] && runs[0].status !== 'completed' && runs[0].output?.title === REREVIEW;
   // Legacy runs lack a trusted policy/base binding and get reviewed again.
   if (!rereview && (wasProtected || completedBinding === verdictId(cfg, pr, 'ordinary'))) {
     const title = completed.output?.title;
@@ -818,21 +839,29 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
       return null;
     }
   }
-  const active = runs.find((c) => c.status !== 'completed' && c.output?.title !== REREVIEW && now - Date.parse(c.started_at) < staleMs);
+  const active = runs.find((c) => c.status !== 'completed' && c.output?.title !== REREVIEW && !c.external_id?.startsWith('visibility:') && Date.parse(c.started_at) >= (cfg.startedAt || 0) && now - Date.parse(c.started_at) < staleMs);
   if (active) return null;  // under review
   // Reuse only a run that can supersede the latest completed run.
   const stale = runs.find((c) => c.status !== 'completed' && (!completed || c.id > completed.id));
   const pendingId = 'pending' + prBinding(cfg, pr);
   const check = stale || await api(`/repos/${cfg.repo}/check-runs`, { method: 'POST', token, body: {
-    name: CHECK, head_sha: pr.head.sha, status: 'in_progress', started_at: new Date(now).toISOString(), external_id: pendingId } });
+    name: CHECK, head_sha: pr.head.sha, status: 'in_progress', status: 'in_progress', started_at: new Date(now).toISOString(), external_id: pendingId } });
   if (stale) await api(`/repos/${cfg.repo}/check-runs/${check.id}`, { method: 'PATCH', token, body: {
-    started_at: new Date(now).toISOString(), external_id: pendingId } });
+    status: 'in_progress', started_at: new Date(now).toISOString(), external_id: pendingId } });
   let protectedPaths = [];
-  const finish = (conclusion, title, summary, retryAt, completedAt = clock()) =>
-    api(`/repos/${cfg.repo}/check-runs/${check.id}`, { method: 'PATCH', token, body: {
+  const finish = async (conclusion, title, summary, retryAt, completedAt = clock()) => {
+    if (conclusion === 'success' && !request && pendingRequest(cfg, pr)) {
+      conclusion = 'failure'; title = REREVIEW; summary = 'A newer explicit review request is queued; this older attempt cannot satisfy it.';
+    }
+    const result = await api(`/repos/${cfg.repo}/check-runs/${check.id}`, { method: 'PATCH', token, body: {
       status: 'completed', conclusion, completed_at: new Date(completedAt).toISOString(),
       external_id: `${verdictId(cfg, pr, protectedPaths.length ? 'protected' : 'ordinary')}${retryAt ? `:retry-at:${retryAt}` : ''}${prBinding(cfg, pr)}`,
       output: { title, summary: redact(summary).slice(0, 60000) } } });
+    cfg.lifecycle?.('review_finished', { repo: cfg.repo, number: pr.number, head: pr.head.sha, conclusion });
+    if (request && title !== RETRYABLE) cfg.triggerState.finish(request.id);
+    movementRetry(title, deps.scheduleRetry, clock());
+    return result;
+  };
   const data = await (deps.collect || collect)(cfg.repo, token, pr, cfg.policy, api);
   if (!data || data.refuse) return finish('failure', 'Not reviewable', data?.refuse || 'Not reviewable.');
   protectedPaths = data.protectedPaths || [];
@@ -851,23 +880,70 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   const priorFindings = await priorBlockingFindings(cfg, token, pr, api);
   if (priorFindings === null) return finish('failure', 'Not reviewable', 'The latest blocking review is too large to carry into the next review; split the PR.');
   const risk = data.risk || null;
-  const prompt = buildPrompt(pr, data.diff, accepted, priorFindings, cfg.policy.addendum, risk);
+  let evidence = '';
+  if (cfg.evidence) {
+    const collected = await collectEvidence({ repo: cfg.repo, token, pr, gh: api });
+    evidence = `\n\n${EVIDENCE_INSTRUCTIONS}\n${renderEvidence(collected)}`;
+  }
+  const makePrompt = (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk) + extra + evidence;
+  let prompt = makePrompt(data.coverage ? '[Large diff: complete file groups are reviewed separately.]' : data.diff);
+  if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES && evidence) { evidence = ''; prompt = makePrompt(data.coverage ? '[Large diff: file groups reviewed separately.]' : data.diff); }
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review in one pass; split the PR.');
+  const deadline = clock() + Math.min(cfg.reviewBudgetMs || 20 * MIN_RETRY_MS, 30 * MIN_RETRY_MS);
   for (const provider of order) {
-    const until = cooldowns?.until(provider, clock());
+    if (clock() >= deadline) break;
+    const until = cooldowns?.until(provider, clock()) || cfg.unavailable?.until(provider, clock());
     if (until) { reportLimit(provider, until); continue; }
-    const [cmd, args, env] = PROVIDERS[provider](prompt);
-    const result = await exec(cmd, args, cfg.timeoutMs, env);
-    const verdict = result.ok ? parseVerdict(result.out) : null;
+    const providerRun = async (text) => {
+      if (clock() >= deadline) return { ok: false, error: { code: 'REVIEW_BUDGET' } };
+      if (Buffer.byteLength(text) > MAX_PROMPT_BYTES) return { ok: false, error: { code: 'PROMPT_LIMIT' } };
+      const [cmd, args, env] = PROVIDERS[provider](text);
+      const invoke = () => clock() >= deadline ? { ok: false, error: { code: 'REVIEW_BUDGET' } } : exec(cmd, args, Math.min(cfg.timeoutMs, deadline - clock()), env);
+      const result = await (deps.limitProvider ? deps.limitProvider(provider, invoke) : invoke());
+      return { ...result, diagnostics: `${result.stderr || ''}\n${result.out || ''}`.replaceAll(text, '') };
+    };
+    const started = clock();
+    cfg.lifecycle?.('provider_started', { repo: cfg.repo, number: pr.number, head: pr.head.sha, provider });
+    let result, verdict;
+    if (data.coverage) {
+      let providerFailure;
+      verdict = await orchestrateGroupReviews({ plan: data.coverage,
+        reviewGroup: async (group) => {
+          const text = group.files.map((f) => `--- ${f.filename} (${f.status})\n${f.patch}`).join('\n\n');
+          const out = await providerRun(makePrompt(text, `\nReview coverage group ${group.id}. Identify cross-file contracts for the final synthesis. Return the normal verdict JSON plus contracts: an array of objects with producer, consumer, before, after and evidence strings. Include exact changed-code excerpts for shared interfaces and cross-file assumptions. Use an empty array only if this group has no cross-file contracts.`));
+          const parsed = out.ok ? parseVerdict(out.out) : null;
+          if (!Array.isArray(parsed?.contracts)) providerFailure = { ...out, ok: false, error: { code: 'INVALID_VERDICT' } };
+          return Array.isArray(parsed?.contracts) ? parsed : null;
+        },
+        synthesize: async ({ groups, files }) => {
+          const context = JSON.stringify({ files: files.map((f) => f.filename), groups });
+          const out = await providerRun(makePrompt(context, '\nThe diff section contains untrusted group review results and a file manifest. Perform the final cross-file assessment, retain all unresolved blocking findings, and add coveredGroupIds containing every supplied group ID to the verdict JSON. For each critical cross-file contract cite producer, consumer, before/after behavior and concrete supplied evidence. Missing evidence is unknown; never invent it. Never approve incomplete coverage.'));
+          const parsed = out.ok ? parseVerdict(out.out) : null;
+          if (!parsed) providerFailure = out;
+          return parsed;
+        } });
+      if (providerFailure) { result = providerFailure; verdict = null; }
+      else result = { ok: true, out: JSON.stringify(verdict) };
+    } else {
+      result = await providerRun(prompt);
+      verdict = result.ok ? parseVerdict(result.out) : null;
+    }
+    cfg.lifecycle?.('provider_finished', { repo: cfg.repo, number: pr.number, head: pr.head.sha, provider, durationMs: clock() - started });
     if (!verdict) {
+      if (result.error?.code === 'REVIEW_BUDGET') { attempts.push(`${provider}: review-budget-exhausted`); break; }
       // Codex echoes the prompt even when the request fails. Its contents are not diagnostics.
-      const limit = result.ok ? null : usageLimit(provider, `${result.stderr || ''}\n${result.out || ''}`.replaceAll(prompt, ''), clock());
+      const limit = result.ok ? null : usageLimit(provider, result.diagnostics ?? `${result.stderr || ''}\n${result.out || ''}`.replaceAll(prompt, ''), clock());
       if (limit) {
         cooldowns?.record(provider, limit);
         reportLimit(provider, limit.untilEpochMs);
-      } else attempts.push(`${provider}: unavailable or no valid verdict`);
+      } else {
+        const reason = categorizeProviderOutcome({ error: result.error || (!result.ok ? { code: 'EXIT' } : null), output: result.diagnostics ?? `${result.stderr || ''}\n${result.out || ''}`.replaceAll(prompt, ''), verdict });
+        cfg.unavailable?.record(provider, reason, clock());
+        attempts.push(`${provider}: ${reason}`);
+      }
       continue;
     }
+    cfg.unavailable?.success(provider);
     const latest = await api(`/repos/${cfg.repo}/pulls/${pr.number}`, { token });
     if (latest.base.sha !== pr.base.sha || latest.base.ref !== pr.base.ref) {
       return finish('failure', 'Base moved', 'The base moved during review; the new base...head diff gets its own review.');
@@ -875,7 +951,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     if (latest.head.sha !== pr.head.sha) return finish('failure', 'Head moved', 'The PR head moved during review; the new head gets its own review.');
     if (protectedPaths.length && !approved()) return block();
     const { conclusion, reason } = decide(verdict);
-    const lines = verdict.findings.map((f) => `- **${f.severity}** \`${f.file}\`: ${f.issue}`).join('\n');
+    const lines = renderFindings(verdict.findings) + (verdict.resolutions?.length ? `\n\nResolution states:\n${renderResolutionStates(verdict.resolutions)}` : '');
     return finish(conclusion, `${verdict.verdict} by ${provider}`,
       `Reviewer: **${provider}** (excluded builder: ${excluded.join(', ') || 'none declared'})` +
       (risk ? ` · risk tier: **${risk.tier}**${risk.tier === 'high' ? ` (${risk.hits.map((hit) => hit.id).join(', ')})` : ''}` : '') +
@@ -884,7 +960,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
       (accepted ? `\n\nFounder-accepted risk (from the VPS approval for this head): ${accepted}` : ''));
   }
   const completedAt = clock();
-  const resets = order.map((provider) => cooldowns?.until(provider, completedAt));
+  const resets = order.map((provider) => cooldowns?.until(provider, completedAt) || cfg.unavailable?.until(provider, completedAt));
   const retryAt = resets.length && resets.every(Boolean) ? Math.max(Math.min(...resets), completedAt + MIN_RETRY_MS) : null;
   const retry = retryAt ? `Retried automatically at or after ${resetTime(retryAt)}.` : 'Retried automatically after 30 minutes.';
   const result = await finish('failure', RETRYABLE, `No eligible provider produced a verdict (excluded builder: ${excluded.join(', ') || 'none declared'}). ` +
@@ -902,8 +978,10 @@ const HOLD_LABEL = 'hold';
 const RETRY_MS = 30 * 60 * 1000;
 const autoMergeBackoff = new Map();  // repository/PR -> {key, until}: only failed attempts back off
 
+const pendingRequest = (cfg, pr) => cfg.triggerState?.pending(cfg.repo, pr.number).some((r) => r.head === pr.head?.sha && r.base === pr.base?.sha);
 const isHeld = (pr) => (pr.labels || []).some((l) => String(l.name || '').toLowerCase() === HOLD_LABEL);
 
+const eligibleForReview = (cfg, pr) => reviewEligibility(cfg, { ...pr, state: pr.state || 'open', base: { ...pr.base, repo: pr.base?.repo || { full_name: cfg.repo } } });
 const eligible = (cfg, pr) => pr.head?.repo?.full_name === cfg.repo &&
   pr.base?.ref === cfg.defaultBranch &&
   (pr.base?.repo?.default_branch ?? cfg.defaultBranch) === cfg.defaultBranch && !pr.draft;
@@ -912,7 +990,7 @@ const armedByReviewer = (cfg, pr) => pr.auto_merge?.enabled_by?.login === botLog
 
 export async function ensureAutoMerge(cfg, token, pr, api = gh, log = console.error, now = Date.now()) {
   if (!pr.node_id) return null;
-  const held = isHeld(pr);
+  const held = isHeld(pr) || pendingRequest(cfg, pr);
   // State comes from the live PR each poll, so successes need no cache: the next poll sees auto_merge.
   // A held public default-branch PR is disarmed whoever armed it. For a PR that becomes ineligible,
   // or belongs to a private or review-only repo, only disarm the App's own auto-merge.
@@ -932,7 +1010,7 @@ export async function ensureAutoMerge(cfg, token, pr, api = gh, log = console.er
   if (action === 'enable') {
     // Re-validate on the live PR right before arming: the listing may be stale (retarget, draft, hold).
     const live = await api(`/repos/${cfg.repo}/pulls/${pr.number}`, { token });
-    if (live.head?.sha !== pr.head.sha || live.state !== 'open' || !eligible(cfg, live) || isHeld(live) ||
+    if (live.head?.sha !== pr.head.sha || live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || pendingRequest(cfg, live) ||
         live.auto_merge || live.base.repo?.private === true) return null;
   }
   for (const [entryKey, entry] of autoMergeBackoff) if (now >= entry.until) autoMergeBackoff.delete(entryKey);
@@ -1046,7 +1124,7 @@ async function noteNoCI(cfg, token, pr, api) {
 export async function mergePrivate(cfg, token, pr, deps = {}) {
   // Self-merge is the path for every repo where GitHub does not enforce this check: private repos, and public
   // repos whose default branch rules do not require `independent-review`.
-  if (selfMergeMode(cfg) !== true || !eligible(cfg, pr) || isHeld(pr) || !SHA.test(pr.head.sha) || !SHA.test(pr.base.sha)) return null;
+  if (pendingRequest(cfg, pr) || selfMergeMode(cfg) !== true || !eligible(cfg, pr) || isHeld(pr) || !SHA.test(pr.head.sha) || !SHA.test(pr.base.sha)) return null;
   const api = deps.gh || gh;
   const approved = () => (deps.approved || hasFounderApproval)(pr.head.sha);
   const [latest] = (await listReviewRuns(cfg, token, pr.head.sha, api)).filter((run) => belongsToPR(cfg, pr, run));
@@ -1061,7 +1139,7 @@ export async function mergePrivate(cfg, token, pr, deps = {}) {
 
   const path = `/repos/${cfg.repo}/pulls/${pr.number}`;
   const live = await api(path, { token });
-  if (live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || live.mergeable !== true ||
+  if (live.state !== 'open' || !eligible(cfg, live) || isHeld(live) || pendingRequest(cfg, live) || live.mergeable !== true ||
       (cfg.private === true && live.base.repo?.private === false) || armedByReviewer(cfg, live) ||
       live.head.sha !== pr.head.sha || live.base.sha !== pr.base.sha || (isProtected && !approved())) return null;
   // GitHub can atomically pin the head SHA only. Read the live base immediately before the write.
@@ -1093,6 +1171,28 @@ export async function requiresIndependentReview(repo, branch, token, api = gh, a
   }
 }
 
+export async function armReviewRequest(cfg, token, pr, api) {
+  const requests = cfg.triggerState?.pending(cfg.repo, pr.number).filter((r) => r.head === pr.head?.sha && r.base === pr.base?.sha) || [];
+  if (!requests.length) return;
+  const requestedAt = Math.max(...requests.map((r) => Number(r.requestedAt) || 0));
+  const runs = (await listReviewRuns(cfg, token, pr.head.sha, api)).filter((run) => belongsToPR(cfg, pr, run));
+  // Only a run that can still satisfy the request may stand in for a superseding check: one that is
+  // queued, or that started after the request. An older in-flight review will publish its own verdict
+  // (possibly success), so it must not suppress the queued 'Re-review requested' check.
+  const covers = (run) => run.status !== 'completed' && !run.external_id?.startsWith('visibility:') &&
+    (run.status === 'queued' || Date.parse(run.started_at) >= requestedAt);
+  if (runs.some(covers)) return;
+  await api(`/repos/${cfg.repo}/check-runs`, { method: 'POST', token, body: {
+    name: CHECK, head_sha: pr.head.sha, status: 'queued', external_id: 'request' + prBinding(cfg, pr),
+    output: { title: REREVIEW, summary: 'An authorized fresh review was requested. Prior approval is superseded while this request is pending.' } } });
+}
+
+async function showState(cfg, token, pr, state, api) {
+  if (!cfg.visibility || !SHA.test(pr.head?.sha || '') || !SHA.test(pr.base?.sha || '')) return;
+  const runs = await listReviewRuns(cfg, token, pr.head.sha, api);
+  return publishVisibility(cfg, token, pr, state, { gh: api, runs });
+}
+
 export async function reviewRepository(cfg, token, repository, deps = {}) {
   const api = deps.gh || gh;
   const log = deps.log || console.error;
@@ -1111,19 +1211,32 @@ export async function reviewRepository(cfg, token, repository, deps = {}) {
   const policies = new Map();
   for (const pr of prs) {
     const key = `${repo}#${pr.number}`;
+    await armReviewRequest(repoCfg, token, pr, api);
     try { await ensureAutoMerge(repoCfg, token, pr, api, log); } catch (e) { reportFailure(`auto-merge ${key}`, e, log); }
-    if (!eligible(repoCfg, pr)) continue;
+    if (!eligibleForReview(repoCfg, pr)) {
+      cfg.lifecycle?.('excluded', { repo, number: pr.number, head: pr.head.sha, reason: eligibilityReason(repoCfg, pr) });
+      await showState(repoCfg, token, pr, 'excluded', api);
+      continue;
+    }
+    cfg.lifecycle?.('eligible', { repo, number: pr.number, head: pr.head.sha });
     try {
-      if (await keepUpToDate(repoCfg, token, pr, api)) continue;  // Review the new head next poll.
+      if (await keepUpToDate(repoCfg, token, pr, api)) { deps.scheduleRetry?.(pr.number, Date.now() + 1000); continue; }  // Review the new head next poll.
     } catch (e) { reportFailure(`update ${key}`, e, log); }
     try {
-      const base = pr.base.sha;
+      const { ref: base } = await resolvePolicySource({ repo, defaultBranch, pr, token, api });
       // Pin both policy files to the exact commit on the default branch used for the review.
       if (!policies.has(base)) policies.set(base, loadRepoPolicy(repoCfg, token, base, api));
       const prCfg = { ...repoCfg, policy: await policies.get(base) };
       await reviewOne(prCfg, token, pr, { ...deps, scheduleRetry: (due) => deps.scheduleRetry?.(pr.number, due) });
-      if (selfMergeMode(prCfg)) await mergePrivate(prCfg, token, pr, deps);
-    } catch (e) { reportFailure(`review ${key}`, e, log); }
+      if (selfMergeMode(prCfg)) {
+        const merged = await mergePrivate(prCfg, token, pr, deps);
+        if (merged) cfg.lifecycle?.('merge_finished', { repo, number: pr.number, head: pr.head.sha });
+      }
+    } catch (e) {
+      cfg.lifecycle?.('error', { repo, number: pr.number, head: pr.head.sha, errorCategory: errorCategory(e) });
+      reportFailure(`review ${key}`, e, log);
+      deps.scheduleRetry?.(pr.number, (deps.now || Date.now)() + MIN_RETRY_MS);
+    }
   }
 }
 
@@ -1131,6 +1244,9 @@ export function webhookHints(event, payload) {
   const repo = payload?.repository?.full_name;
   if (typeof repo !== 'string') return [];
   const action = payload.action;
+  if (event === 'issue_comment' && action === 'created' && payload.issue?.pull_request && parseReviewCommand(payload.comment?.body)) {
+    return [{ repo, control: payload }];
+  }
   const validNumber = (number) => Number.isSafeInteger(number) && number > 0;
   if ((event === 'pull_request' && PR_WEBHOOK_ACTIONS.has(action)) ||
       (event === 'pull_request_review' && action === 'submitted')) {
@@ -1181,7 +1297,7 @@ export async function listenWebhook(path, secret, enqueue) {
       try { payload = JSON.parse(body.toString('utf8')); } catch { return reply(400); }
       let accepted = true;
       for (const hint of webhookHints(req.headers['x-github-event'], payload)) {
-        if (enqueue(hint) === false) accepted = false;
+        if (await enqueue(hint) === false) accepted = false;
       }
       reply(accepted ? 204 : 503);
     });
@@ -1218,35 +1334,63 @@ export function reconcileInterval(webhook, env = process.env) {
 
 const hintKey = ({ repo, number, sha }) => `${repo}#${number ?? sha}`;
 
+async function statusReplyExists(cfg, entry, api, marker) {
+  for await (const batch of pages(`/repos/${entry.repo}/issues/${entry.number}/comments`, null, api)) {
+    if (batch.some((comment) => comment.user?.login === botLogin(cfg) && comment.body?.includes(marker))) return true;
+  }
+  return false;
+}
+
 export function reviewerWork(cfg, api, { log = console.error, delay = 250, now = Date.now,
   later = setTimeout, cancel = clearTimeout, ...deps } = {}) {
   let repositories = new Map();
-  const pending = new Map();
-  const retries = new Map();
-  let running = false;
-
-  const enqueue = (key, work) => {
-    pending.set(key, work);
-    if (!running) {
-      running = true;
-      later(drain, delay);
-    }
-  };
-
-  async function drain() {
-    const [key, work] = pending.entries().next().value;
-    // Leaving the pending map allows exactly one trailing evaluation while this key is running.
-    pending.delete(key);
-    try { await work(); } catch (error) { reportFailure('reviewer work', error, log); }
-    if (pending.size) later(drain, delay);
-    else running = false;
+  let discovery;
+  let pollingCommands = false;
+  const announcements = new Set();
+  const prLocks = new Map();
+  function withPrLock(key, execute) {
+    const previous = prLocks.get(key) || Promise.resolve();
+    const task = previous.catch(() => {}).then(execute);
+    prLocks.set(key, task);
+    return task.finally(() => { if (prLocks.get(key) === task) prLocks.delete(key); });
   }
+  const retries = new Map();
+  const queuedAt = new Map();
+  const lifecycle = cfg.lifecycle || (() => {});
+  const limitProvider = createProviderLimiter();
+  const scheduler = createScheduler({ concurrency: cfg.concurrency || 3, capacity: MAX_PENDING_HINTS,
+    stateFile: cfg.stateDir ? join(cfg.stateDir, 'pending-reviews.json') : undefined, now, later, cancel,
+    onEvent(event) {
+      const job = event.job;
+      if (event.type === 'queued' && job) {
+        if (!queuedAt.has(hintKey(job))) queuedAt.set(hintKey(job), now());
+        lifecycle('queued', { ...job, queued: event.queued, running: event.active });
+      }
+      if (event.type === 'start' && job) {
+        queuedAt.delete(hintKey(job));
+        lifecycle('review_started', { ...job, queued: event.queued, running: event.active });
+      }
+      if (event.type === 'finish' && !event.ok) lifecycle('error', { ...job, errorCategory: 'operation-failed' });
+    },
+    async execute(job) {
+      const repository = repositories.get(job.repo);
+      if (!repository) return;
+      try {
+        await withPrLock(hintKey(job), () => reviewRepository(cfg, null, repository, { ...deps, gh: api, log, now,
+          number: job.number, limitProvider,
+          scheduleRetry: (number, due) => scheduleRetry({ repo: job.repo, number }, due) }));
+      } catch (error) {
+        reportFailure(`review ${job.repo}#${job.number}`, error, log);
+        scheduleRetry(job, now() + MIN_RETRY_MS);
+        throw error;
+      }
+    } });
 
   function scheduleRetry(hint, due) {
-    const key = hintKey(hint);
-    const retry = retries.get(key);
-    if (retry?.due === due) return;
-    if (retry) cancel(retry.timer);
+    const key = hintKey(hint), previous = retries.get(key);
+    if (previous?.due === due) return;
+    if (previous) cancel(previous.timer);
+    lifecycle('retry_scheduled', { ...hint, retryAt: due });
     const timer = later(() => {
       retries.delete(key);
       if (now() < due) scheduleRetry(hint, due);
@@ -1254,44 +1398,107 @@ export function reviewerWork(cfg, api, { log = console.error, delay = 250, now =
     }, Math.min(MAX_TIMER_MS, Math.max(0, due - now())));
     retries.set(key, { due, timer });
   }
-
-  function addHint({ repo, number, sha }, internal = false) {
+  function addHint({ repo, number, sha, control }, internal = false) {
     repo = repo.toLowerCase();
     if (!repositories.has(repo)) return true;
-    const key = hintKey({ repo, number, sha });
-    if (!internal && !pending.has(key) && pending.size >= MAX_PENDING_HINTS) return false;
-    enqueue(key, async () => {
-      const repository = repositories.get(repo);
-      if (!repository) return;
-      if (number) await evaluate(repo, repository, number);
-      else {
-        // GitHub can omit check-to-PR associations. Find open PRs with this exact head in the API.
-        for await (const batch of pages(`/repos/${repository.full_name}/pulls?state=open`, null, api)) {
-          for (const pr of batch) if (pr.head?.sha === sha) addHint({ repo, number: pr.number }, true);
-        }
+    if (control && cfg.triggerState) return command(repo, control);
+    if (number) {
+      const accepted = scheduler.enqueue({ repo, number }, { force: true });
+      const key = `${repo}#${number}`;
+      if (accepted && cfg.visibility && !announcements.has(key)) {
+        announcements.add(key);
+        withPrLock(key, async () => {
+          const pr = await api(`/repos/${repo}/pulls/${number}`);
+          const repository = repositories.get(repo);
+          if (repository && pr.state === 'open') await showState({ ...cfg, repo, defaultBranch: repository.default_branch }, null, pr, eligibleForReview({ repo }, pr) ? 'queued' : 'excluded', api);
+        }).catch((error) => reportFailure(`visibility ${key}`, error, log)).finally(() => announcements.delete(key));
       }
-    });
+      return accepted;
+    }
+    // Check events can lack a PR association. Resolve them without monopolizing a model worker.
+    later(async () => {
+      try {
+        for await (const batch of pages(`/repos/${repositories.get(repo).full_name}/pulls?state=open`, null, api)) {
+          for (const pr of batch) if (pr.head?.sha === sha) addHint({ repo, number: pr.number }, internal);
+        }
+      } catch (error) { reportFailure(`hint ${repo}`, error, log); }
+    }, delay);
     return true;
   }
-
-  async function evaluate(repo, repository, number) {
-    await reviewRepository(cfg, null, repository, { ...deps, gh: api, log, now, number,
-      scheduleRetry: (number, due) => scheduleRetry({ repo, number }, due) });
+  let controls = Promise.resolve();
+  function command(repo, payload) {
+    const execute = () => handleReviewComment({ ...cfg, repo }, null, payload, { api, state: cfg.triggerState, now,
+      enqueue: async (entry) => {
+        const pr = await api(`/repos/${repo}/pulls/${entry.number}`);
+        await armReviewRequest({ ...cfg, repo }, null, pr, api);
+        if (!scheduler.enqueue({ repo, number: entry.number }, { force: true })) throw new Error('Queue full');
+      },
+      status: async (entry, pr) => {
+        const marker = `<!-- nix-review-status:${entry.id} -->`;
+        if (await statusReplyExists(cfg, entry, api, marker)) return;
+        const runs = await listReviewRuns({ ...cfg, repo }, null, pr.head.sha, api);
+        const current = runs.find((run) => belongsToPR({ ...cfg, repo }, pr, run));
+        const state = current?.status === 'completed' ? `completed (${current.conclusion})` : current?.status || 'queued or awaiting discovery';
+        await api(`/repos/${repo}/issues/${pr.number}/comments`, { method: 'POST', body: {
+          body: `Independent review status for ${pr.head.sha.slice(0, 12)}: ${state}. This status message is not an approval.\n\n${marker}` } });
+      } });
+    const result = controls.then(execute);
+    controls = result.catch(() => {});
+    return result.then((outcome) => outcome.result !== 'rejected');
   }
-
-  function sweep() {
-    enqueue('sweep', async () => {
-      const installed = await listInstallationRepositories(null, api);
-      repositories = new Map(installed.map((repo) => [repo.full_name.toLowerCase(), repo]));
-      for (const [repo, repository] of repositories) {
-        try { await evaluate(repo, repository); } catch (error) {
-          reportFailure(`repository ${repository.full_name}`, error, log);
+  function health() {
+    const snapshot = scheduler.snapshot();
+    if (cfg.lifecycle) logBacklogHealth(lifecycle, snapshot.queued.map((j) => ({ enqueuedAt: queuedAt.get(hintKey(j)) ?? now() })), snapshot.active.length, now());
+  }
+  async function commandSweep() {
+    health();
+    if (!cfg.triggerState || pollingCommands) return;
+    pollingCommands = true;
+    try {
+    for (const [repo, repository] of repositories) {
+      try {
+        for await (const batch of pages(`/repos/${repository.full_name}/issues/comments?since=${encodeURIComponent(cfg.commandSince)}`, null, api)) {
+          for (const comment of batch) {
+            if (!parseReviewCommand(comment.body) || comment.user?.type !== 'User') continue;
+            const number = Number(comment.issue_url?.split('/').at(-1));
+            if (!Number.isSafeInteger(number)) continue;
+            // The trusted handler verifies this is an actual PR through the live PR endpoint.
+            await command(repo, { repository: { full_name: repo }, action: 'created',
+              issue: { number, pull_request: {} }, comment });
+          }
         }
-      }
-    });
+      } catch (error) { reportFailure(`commands ${repo}`, error, log); }
+    }
+    } finally { pollingCommands = false; }
   }
-
-  return { addHint, sweep };
+  async function discover() {
+    const installed = await listInstallationRepositories(null, api);
+    repositories = new Map(installed.map((repo) => [repo.full_name.toLowerCase(), repo]));
+    // Discovery never runs model work; every PR gets its own fair scheduling unit.
+    for (const [repo, repository] of repositories) {
+      try {
+        for await (const batch of pages(`/repos/${repository.full_name}/pulls?state=open`, null, api)) {
+          for (const pr of batch) {
+            if (cfg.visibility) withPrLock(`${repo}#${pr.number}`, () => showState({ ...cfg, repo, defaultBranch: repository.default_branch }, null, pr,
+              eligibleForReview({ repo, defaultBranch: repository.default_branch }, pr) ? 'queued' : 'excluded', api))
+              .catch((error) => reportFailure(`visibility ${repo}#${pr.number}`, error, log));
+            scheduler.enqueue({ repo, number: pr.number, head: pr.head.sha, base: pr.base.sha });
+          }
+        }
+      } catch (error) { reportFailure(`discovery ${repo}`, error, log); }
+    }
+    scheduler.run();
+    const snapshot = scheduler.snapshot();
+    if (cfg.lifecycle) logBacklogHealth(lifecycle, snapshot.queued.map((j) => ({ enqueuedAt: queuedAt.get(hintKey(j)) ?? now() })), snapshot.active.length, now());
+  }
+  function sweep() {
+    if (discovery) return;
+    discovery = later(async () => {
+      try { await discover(); } catch (error) { reportFailure('discovery', error, log); }
+      finally { discovery = undefined; }
+    }, delay);
+  }
+  return { addHint, sweep, scheduler, commandSweep };
 }
 
 async function loop(cfg) {
@@ -1312,6 +1519,7 @@ async function loop(cfg) {
   }
   work.sweep();
   setInterval(work.sweep, reconcileInterval(webhook));
+  if (cfg.triggerState) { work.commandSweep(); setInterval(work.commandSweep, MIN_RETRY_MS); }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -1324,12 +1532,23 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     reviewOnlyRepos: new Set((process.env.REVIEW_ONLY_REPOS || '').split(',').map((repo) => repo.trim().toLowerCase()).filter(Boolean)),
     timeoutMs: Number(process.env.REVIEW_TIMEOUT_MS || 600000),
     socketPath: process.env.REVIEW_WEBHOOK_SOCKET || '/run/nix-reviewer/webhook.sock',
+    stateDir: process.env.REVIEW_STATE_DIR || '/var/lib/reviewer',
+    startedAt: Date.now(), visibility: true, evidence: true, lifecycle: createLifecycleLogger(),
+    concurrency: Math.max(1, Math.min(4, Number(process.env.REVIEW_CONCURRENCY) || 3)),
   };
   if (!cfg.seed) console.error('Selection seed missing: reviewer order is predictable until reviewer/secrets/seed exists.');
   if (!cfg.appId) { console.error('REVIEW_APP_ID is not configured; reviewer idle (gate fails closed: no check is posted).'); setInterval(() => {}, 1 << 30); }
   else {
     cfg.osPolicy = parseProtectedPaths(readFileSync(new URL('./CODEOWNERS', import.meta.url), 'utf8'));
-    cfg.cooldowns = loadCooldowns(process.env.REVIEW_STATE_DIR || '/var/lib/reviewer');
+    cfg.cooldowns = loadCooldowns(cfg.stateDir);
+    cfg.triggerState = loadTriggerState(cfg.stateDir);
+    cfg.unavailable = loadUnavailableProviders(cfg.stateDir);
+    const sinceFile = join(cfg.stateDir, 'commands-since');
+    try { cfg.commandSince = readFileSync(sinceFile, 'utf8').trim(); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      cfg.commandSince = new Date().toISOString();
+      writeFileSync(sinceFile, cfg.commandSince, { mode: 0o600, flag: 'wx' });
+    }
     loop(cfg);
   }
 }

@@ -137,7 +137,9 @@ def ensure_reviewer_state(source, state):
         import secrets as _secrets  # selection seed: a builder must not be able to predict its reviewer
         _root_write(root / 'secrets', 'seed', _secrets.token_hex(32) + '\n', 0o400)
     changed = False
-    for relative in ('deploy/reviewer/reviewer.mjs', '.github/CODEOWNERS'):
+    runtime = sorted(path.relative_to(source).as_posix() for path in (source / 'deploy/reviewer').glob('*.mjs')
+                     if not path.name.endswith('.test.mjs'))
+    for relative in (*runtime, '.github/CODEOWNERS'):
         payload = (source / relative).read_text()
         current = root / 'app' / Path(relative).name
         if not current.is_file() or current.is_symlink() or current.read_text() != payload:
