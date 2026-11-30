@@ -204,45 +204,56 @@ def _sync_pr(conn, client, repo, pr, now, counts, max_heads):
     counts['prs'] += 1
 
 
-def sync(conn, client, repo, now, lookback_days=14, max_pr_pages=10, max_heads=20):
+def sync(conn, client, repo, now, lookback_days=14, max_pages=10, max_heads=20):
     """Incrementally ingest one repository, resumable under rate limits.
 
-    PRs updated since the cursor are processed oldest first and committed one by one; the cursor
-    advances with them, so a run stopped by a rate limit resumes where it left off. PRs the ledger
-    still holds as open are refetched every run. Returns counts with `partial` set when it stopped early.
+    The search API lists PRs updated since the cursor, oldest first and filtered on the server, so a
+    backlog never hides older PRs. Each PR is committed on its own and the cursor advances with it
+    (never past the last 10 minutes, to allow for search indexing lag), so a run stopped by a rate
+    limit resumes where it left off. Open PRs are refetched every run. `partial` marks an early stop.
     """
     if not common.repo_name(repo):
         raise ValueError('invalid repository name')
     key, commits_key = f'github:{repo}:cursor', f'github:{repo}:commits_cursor'
     start = common.iso(now - timedelta(days=lookback_days))
-    cursor = store.get_state(conn, key) or start
+    settled = common.iso(now - timedelta(minutes=10))
     counts = {'prs': 0, 'check_runs': 0, 'review_rounds': 0, 'deploys': 0, 'revert_commits': 0,
               'partial': False}
+    done = set()
     try:
-        fresh, truncated = [], True
-        for page in range(1, max_pr_pages + 1):
-            pulls = client.get(f'/repos/{repo}/pulls', state='all', sort='updated', direction='desc',
-                               per_page=50, page=page)
-            fresh += [p for p in pulls if (common.iso(p.get('updated_at')) or '') >= cursor]
-            if len(fresh) < 50 * page or len(pulls) < 50:
-                truncated = False
+        for _ in range(max_pages):
+            cursor = store.get_state(conn, key) or start
+            found = client.get('/search/issues', q=f'repo:{repo} is:pr updated:>={cursor}', sort='updated',
+                               order='asc', per_page=50).get('items') or []
+            batch = [i for i in found if i.get('number') not in done]
+            for index, item in enumerate(batch):
+                pr = client.get(f'/repos/{repo}/pulls/{item["number"]}')
+                _sync_pr(conn, client, repo, pr, now, counts, max_heads)
+                done.add(item['number'])
+                stamp = common.iso(item.get('updated_at'))
+                following = common.iso(batch[index + 1].get('updated_at')) if index + 1 < len(batch) else None
+                if stamp and following != stamp:  # equal stamps advance together
+                    advanced = min(common.iso(common.to_dt(stamp) + timedelta(seconds=1)), settled)
+                    store.set_state(conn, key, max(advanced, cursor))
+                conn.commit()
+            if len(found) < 50 or not batch:
                 break
-        fresh.sort(key=lambda p: (common.iso(p.get('updated_at')) or '', p.get('number') or 0))
-        listed = {p.get('number') for p in fresh}
-        for index, pr in enumerate(fresh):
-            _sync_pr(conn, client, repo, pr, now, counts, max_heads)
-            done = common.iso(pr.get('updated_at'))
-            following = common.iso(fresh[index + 1].get('updated_at')) if index + 1 < len(fresh) else None
-            if not truncated and done and following != done:  # never move past unlisted or unfinished PRs
-                store.set_state(conn, key, common.iso(common.to_dt(done) + timedelta(seconds=1)))
-            conn.commit()
+        else:
+            counts['partial'] = True  # more pages remain; the next run continues from the cursor
+        store.derive_outcomes(conn, repo)  # revert PRs known before their squash commits are read
         commits_since = store.get_state(conn, commits_key) or start
-        for commit in client.get(f'/repos/{repo}/commits', sha='main', since=commits_since, per_page=100):
-            message = ((commit.get('commit') or {}).get('message')) or ''
-            when = ((commit.get('commit') or {}).get('committer') or {}).get('date')
-            for sha in reverted_shas(message):
-                counts['revert_commits'] += store.record_revert_commit(conn, repo, commit.get('sha'), sha, when)
-        store.set_state(conn, commits_key, common.iso(now - timedelta(minutes=10)))  # overlap for clock skew
+        for page in range(1, max_pages + 1):
+            commits = client.get(f'/repos/{repo}/commits', sha='main', since=commits_since, per_page=100, page=page)
+            for commit in commits:
+                message = ((commit.get('commit') or {}).get('message')) or ''
+                when = ((commit.get('commit') or {}).get('committer') or {}).get('date')
+                for sha in reverted_shas(message):
+                    counts['revert_commits'] += store.record_revert_commit(conn, repo, commit.get('sha'), sha, when)
+            if len(commits) < 100:
+                store.set_state(conn, commits_key, settled)  # only after every page was read
+                break
+        else:
+            counts['partial'] = True
         conn.commit()
         for deployment in client.get(f'/repos/{repo}/deployments', environment=DEPLOY_ENVIRONMENT, per_page=30):
             if store.deploy_is_final(conn, deployment.get('id')):
@@ -252,12 +263,11 @@ def sync(conn, client, repo, now, lookback_days=14, max_pr_pages=10, max_heads=2
             counts['deploys'] += 1
             conn.commit()
         for number in store.open_prs(conn, repo):  # lowest priority: late verdicts on untouched open PRs
-            if number not in listed:
+            if number not in done:
                 _sync_pr(conn, client, repo, client.get(f'/repos/{repo}/pulls/{number}'), now, counts, max_heads)
                 conn.commit()
-        counts['partial'] = truncated
     except RateLimited:
-        conn.rollback()  # only the PR in flight; every finished PR is already committed
+        conn.rollback()  # only the item in flight; everything finished is already committed
         counts['partial'] = True
     store.derive_outcomes(conn, repo)
     conn.commit()

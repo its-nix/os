@@ -108,7 +108,7 @@ def record_revert_commit(conn, repo, revert_sha, reverted_sha, when):
 
 def derive_outcomes(conn, repo):
     """Revert and follow-up links from PR metadata, plus deploy -> PR by merge commit. Idempotent."""
-    rows = conn.execute('SELECT number, title, reverts_pr, follow_up_to, created_at, merged_at FROM prs '
+    rows = conn.execute('SELECT number, title, reverts_pr, follow_up_to, created_at, merged_at, merge_commit_sha FROM prs '
                         'WHERE repo = ?', (repo,)).fetchall()
     merged_titles = {}
     for row in conn.execute('SELECT number, title FROM prs WHERE repo = ? AND merged_at IS NOT NULL', (repo,)):
@@ -118,8 +118,13 @@ def derive_outcomes(conn, repo):
         if target is None and common.is_revert_title(row['title']):
             inner = common.REVERT_TITLE.match(row['title'].strip())
             target = merged_titles.get(inner.group(1)) if inner else None
+            if target and target != row['number']:  # remembered, so its squash commit is recognized
+                conn.execute('UPDATE prs SET reverts_pr = ? WHERE repo = ? AND number = ?', (target, repo, row['number']))
         if target and row['merged_at'] and target != row['number']:
             add_outcome(conn, 'revert', repo, target, 'github-revert-pr', f'#{row["number"]}', row['merged_at'])
+            # A squash commit read before its revert PR was known is the same revert, not a second one.
+            conn.execute("DELETE FROM outcomes WHERE kind = 'revert' AND repo = ? AND source = 'github-revert-commit' "
+                         "AND source_ref = ?", (repo, row['merge_commit_sha'] or ''))
         if row['follow_up_to'] and row['follow_up_to'] != row['number']:
             add_outcome(conn, 'follow_up_fix', repo, row['follow_up_to'], 'github-follow-up',
                         f'#{row["number"]}', row['created_at'])

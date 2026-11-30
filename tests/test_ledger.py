@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -32,6 +33,14 @@ class FakeClient:
         self.calls.append((path, params))
         if params.get('page', 1) > 1:
             return []
+        pulls = self.responses[f'/repos/{REPO}/pulls']
+        if path == '/search/issues':  # server-side `updated:>=` filter, oldest first
+            since = re.search(r'updated:>=(\S+)', params['q']).group(1)
+            hits = sorted((p for p in pulls if p['updated_at'] >= since), key=lambda p: p['updated_at'])
+            return {'items': [{'number': p['number'], 'updated_at': p['updated_at']} for p in hits][:params['per_page']]}
+        match = re.fullmatch(rf'/repos/{REPO}/pulls/(\d+)', path)
+        if match:
+            return next(p for p in pulls if p['number'] == int(match.group(1)))
         if path not in self.responses:
             raise RuntimeError(f'unexpected GET {path}')
         return self.responses[path]
@@ -132,7 +141,7 @@ class GitHubParserTests(unittest.TestCase):
 class GitHubSyncTests(LedgerCase):
     def test_sync_links_prs_reviews_reverts_and_deploys(self):
         client, counts = self.populate()
-        self.assertEqual(counts['prs'], 4)  # #150 predates the cursor
+        self.assertEqual(counts['prs'], 5)  # #150 predates the cursor
         prs = {r['number']: dict(r) for r in self.conn.execute('SELECT * FROM prs')}
         self.assertEqual(prs[201]['builder'], 'claude')
         self.assertEqual(prs[201]['card_id'], 't_1234abcd')
@@ -145,10 +154,14 @@ class GitHubSyncTests(LedgerCase):
         heads = {r[0] for r in self.conn.execute('SELECT sha FROM pr_heads WHERE number = 201')}
         self.assertEqual(heads, {'a' * 39 + '1', 'a' * 39 + '2'})
         outcomes = {tuple(r) for r in self.conn.execute('SELECT kind, pr_number, source FROM outcomes')}
-        self.assertEqual(outcomes, {('revert', 201, 'github-revert-pr'), ('revert', 202, 'github-revert-commit'),
+        # #206 reverts #202 by exact title only; its squash commit on main is not a second revert.
+        self.assertEqual(outcomes, {('revert', 201, 'github-revert-pr'), ('revert', 202, 'github-revert-pr'),
                                     ('follow_up_fix', 202, 'github-follow-up')})
+        self.assertEqual(store.record_revert_commit(self.conn, REPO, 'e' * 40, '2' * 40, NOW), 0)
+        self.assertEqual(store.record_revert_commit(self.conn, REPO, '7' * 40, '2' * 40, NOW), 1)  # a direct revert
         deploys = {r[0]: tuple(r)[1:] for r in self.conn.execute('SELECT deploy_id, state, pr_number FROM deploys')}
-        self.assertEqual(deploys, {9001: ('success', 201), 9002: ('failure', 202)})
+        self.assertEqual(deploys, {9001: ('success', 201), 9002: ('failure', 202), 9003: ('success', 203),
+                                   9004: ('success', None)})
         self.assertTrue(all(not params.get('method') for _, params in client.calls))
 
     def test_resync_is_idempotent_and_skips_final_deploys(self):
@@ -172,12 +185,22 @@ class GitHubSyncTests(LedgerCase):
             counts = github.sync(self.conn, FakeClient(fixture('github.json'), limit=6), REPO, NOW)
             if not counts['partial']:
                 break
+            self.assertIsNotNone(store.get_state(self.conn, f'github:{REPO}:cursor'))  # progress is kept
             self.assertLess(runs, 20)
         self.assertGreater(runs, 2)
         for table in ('prs', 'review_rounds', 'ci_runs', 'outcomes', 'deploys'):
             query = f'SELECT * FROM {table} ORDER BY 1, 2'
             strip = lambda rows: [tuple(v for k, v in dict(r).items() if k not in ('synced_at', 'id')) for r in rows]
             self.assertEqual(strip(self.conn.execute(query)), strip(full.execute(query)), table)
+
+    def test_commit_cursor_waits_for_every_page(self):
+        responses = fixture('github.json')
+        responses[f'/repos/{REPO}/commits'] = [{'sha': f'{i:040x}', 'commit': {'message': 'x'}} for i in range(100)]
+        counts = github.sync(self.conn, FakeClient(responses), REPO, NOW, max_pages=1)
+        self.assertTrue(counts['partial'])
+        self.assertIsNone(store.get_state(self.conn, f'github:{REPO}:commits_cursor'))
+        github.sync(self.conn, FakeClient(responses), REPO, NOW)  # page 2 is empty: now complete
+        self.assertIsNotNone(store.get_state(self.conn, f'github:{REPO}:commits_cursor'))
 
     def test_open_prs_are_refetched_for_late_verdicts(self):
         self.populate()
@@ -186,7 +209,6 @@ class GitHubSyncTests(LedgerCase):
                 'conclusion': 'success', 'external_id': f'v:ordinary:x:repo:{REPO}:ref:main:pr:204',
                 'output': {'title': 'APPROVE by grok'}, 'completed_at': '2026-11-30T11:00:00Z'}
         responses[f'/repos/{REPO}/commits/{"d" * 39 + "1"}/check-runs'] = {'check_runs': [late]}
-        responses[f'/repos/{REPO}/pulls'] = []  # nothing updated since the cursor
         client = FakeClient(responses)
         github.sync(self.conn, client, REPO, NOW)
         self.assertIn((f'/repos/{REPO}/pulls/204', {}), client.calls)
@@ -240,16 +262,16 @@ class ReportTests(LedgerCase):
         self.assertEqual(set(report), REPORT_KEYS)
         merged = report['merged_prs']
         self.assertEqual(set(merged), MERGED_KEYS)
-        self.assertEqual(merged['count'], 3)
-        self.assertEqual(merged['time_to_merge_seconds'], {'median': 3600, 'p90': 14400, 'mean': 6600.0})
-        self.assertEqual(merged['review_rounds_per_pr'], {'median': 1, 'mean': 1.333, 'max': 2})
+        self.assertEqual(merged['count'], 4)
+        self.assertEqual(merged['time_to_merge_seconds'], {'median': 3600.0, 'p90': 14400, 'mean': 5850.0})
+        self.assertEqual(merged['review_rounds_per_pr'], {'median': 1.0, 'mean': 1.0, 'max': 2})
         self.assertEqual(merged['first_round_approval_rate'], 0.6667)
-        self.assertEqual((merged['reverted'], merged['revert_rate']), (2, 0.6667))
-        self.assertEqual((merged['escaped_defects'], merged['escaped_defect_rate']), (2, 0.6667))
+        self.assertEqual((merged['reverted'], merged['revert_rate']), (2, 0.5))
+        self.assertEqual((merged['escaped_defects'], merged['escaped_defect_rate']), (2, 0.5))
         self.assertEqual(merged['tokens_per_merged_pr'], {'input': 750.0, 'output': 150.0})
         self.assertEqual(merged['cost_usd_per_merged_pr'], 0.5)
-        self.assertEqual(report['totals'], {'prs_opened': 4, 'prs_merged': 3, 'review_rounds': 4, 'ci_runs': 6,
-                                            'deploys': 2, 'deploys_failed': 1, 'sessions': 2, 'cards_completed': 1})
+        self.assertEqual(report['totals'], {'prs_opened': 5, 'prs_merged': 4, 'review_rounds': 4, 'ci_runs': 6,
+                                            'deploys': 4, 'deploys_failed': 1, 'sessions': 2, 'cards_completed': 1})
         builders = {b['builder']: b for b in report['by_builder']}
         self.assertEqual(set(builders['claude']), BUILDER_KEYS)
         self.assertEqual((builders['claude']['prs_opened'], builders['claude']['prs_merged']), (3, 2))
@@ -261,7 +283,11 @@ class ReportTests(LedgerCase):
         self.assertEqual(reviewers['grok']['approved_prs_with_escaped_defects'], 0)
         prs = {p['number']: p for p in report['prs']}
         self.assertEqual(set(prs[201]), PR_KEYS)
-        self.assertEqual(prs[201]['deployed_at'], '2026-11-25T14:09:00Z')
+        # Deploys count through their PR link: 9003 ships #203 and the earlier #202 (whose own deploy failed);
+        # 9004 deploys a SHA that is no PR's merge commit, so it marks nothing.
+        self.assertEqual({n: prs[n]['deployed_at'] for n in (201, 202, 203, 206)},
+                         {201: '2026-11-25T14:09:00Z', 202: '2026-11-27T08:45:00Z', 203: '2026-11-27T08:45:00Z',
+                          206: None})
         self.assertEqual((prs[201]['sessions'], prs[201]['input_tokens']), (1, 1000))
         self.assertEqual([o['kind'] for o in prs[202]['outcomes']], ['follow_up_fix', 'revert'])  # by time
 
@@ -311,7 +337,7 @@ class CliTests(unittest.TestCase):
                 github.Client = original
             self.assertEqual(json.loads(store.get_state(conn, 'status:github:not a repo'))['status'], 'error')
             status = json.loads(store.get_state(conn, 'status:github:its-nix/os'))
-            self.assertEqual((status['status'], status['counts']['prs']), ('ok', 4))
+            self.assertEqual((status['status'], status['counts']['prs']), ('ok', 5))
             self.assertEqual(set(metrics.build(conn, NOW, NOW)['sources']), {'github:not a repo', 'github:its-nix/os'})
             conn.close()
 

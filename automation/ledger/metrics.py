@@ -70,15 +70,19 @@ def build(conn, since, until):
                           's.cached_input_tokens, s.cost_usd FROM session_prs sp '
                           'JOIN sessions s ON s.session_id = sp.session_id'):
         usage.setdefault((r['repo'], r['number']), []).append(dict(r))
+    # A deploy is linked to the PR whose squash merge it shipped. On a squash-only main it also ships
+    # every PR merged before that one; deploys of SHAs that are no PR's merge commit count for none.
     deploys = [dict(r) for r in conn.execute(
-        "SELECT repo, created_at, completed_at FROM deploys WHERE state = 'success' ORDER BY created_at")]
+        "SELECT d.repo, coalesce(d.completed_at, d.created_at) AS at, p.merged_at AS shipped_through "
+        "FROM deploys d JOIN prs p ON p.repo = d.repo AND p.number = d.pr_number "
+        "WHERE d.state = 'success' AND p.merged_at IS NOT NULL ORDER BY at")]
 
     pr_rows = []
     for pr in prs:
         key = (pr['repo'], pr['number'])
         verdicts, links, linked = rounds.get(key, []), outcomes.get(key, []), usage.get(key, [])
-        deployed = next((d['completed_at'] or d['created_at'] for d in deploys if d['repo'] == pr['repo']
-                         and pr['merged_at'] and (d['created_at'] or '') >= pr['merged_at']), None)
+        deployed = next((d['at'] for d in deploys if d['repo'] == pr['repo'] and pr['merged_at']
+                         and d['shipped_through'] >= pr['merged_at']), None)
         pr_rows.append({
             'repo': pr['repo'], 'number': pr['number'], 'builder': pr['builder'] or UNKNOWN,
             'state': pr['state'], 'created_at': pr['created_at'], 'merged_at': pr['merged_at'],

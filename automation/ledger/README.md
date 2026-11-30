@@ -28,7 +28,7 @@ python3 -m automation.ledger report --since 7d --json        # the contract belo
 
 | Source | Reads | Never stores |
 | --- | --- | --- |
-| GitHub (`github.py`) | PRs updated since the cursor, each PR's commits and their check runs (`filter=all`), `main` commits, deployments for environment `vps` with their latest status. GET only. | PR bodies (parsed in memory for the `Builder:`, `Card:`, `Reverts`, `Fixes-PR:` lines), check-run summaries |
+| GitHub (`github.py`) | PRs updated since the cursor (search API, oldest first), each PR's commits and their check runs (`filter=all`), `main` commits, deployments for environment `vps` with their latest status. GET only. | PR bodies (parsed in memory for the `Builder:`, `Card:`, `Reverts`, `Fixes-PR:` lines), check-run summaries |
 | T3 sessions (follow-up PR) | Session metadata only: provider, model, times, token counts, linked PRs | Titles, messages, prompts, payloads, errors, worktree paths |
 | Hermes Kanban (follow-up PR) | Card status and timing through the native `hermes kanban … --json` CLI | Card titles and bodies |
 
@@ -54,10 +54,13 @@ Conventions the parsers rely on:
 - **Incident**: recorded by hand with `outcome add --kind incident` (short reference only, no details).
 - **Card ↔ PR**: a PR body line `Card: t_xxxxxxxx`. **Card ↔ session**: a `t_xxxxxxxx` segment in the
   T3 branch name, or the session's `card_id`. **Session ↔ PR**: the PRs T3 linked to the thread.
-- **Deploy ↔ PR**: a deploy whose SHA is a PR's merge commit; `deployed_at` in the report is the first
-  successful deploy created at or after the merge.
-- **Sync and rate limits**: PRs updated since the cursor are processed oldest first and committed one
-  at a time, and the cursor advances with them. A rate limit (HTTP 403/429) or the per-run request
+- **Deploy ↔ PR**: a deploy whose SHA is a PR's merge commit. On a squash-only `main` that deploy also
+  ships every PR merged before it, so `deployed_at` is the first successful deploy linked to a PR
+  merged at or after this one. Deploys of SHAs that are no PR's merge commit mark nothing.
+- **Sync and rate limits**: the search API lists PRs updated since the cursor, filtered on the server
+  and oldest first, so a backlog never hides older PRs. Each PR is committed on its own and the cursor
+  advances with it (never past the last 10 minutes, allowing for search indexing lag). The `main`
+  commit cursor advances only after every page was read. A rate limit (HTTP 403/429) or the per-run request
   budget stops the run cleanly with source status `partial`; the next run resumes. Unauthenticated
   access (60 requests/hour) therefore backfills over several hourly runs. Open PRs are refetched every
   run so late verdicts are counted.
@@ -85,15 +88,15 @@ Consumers (HTML reports, control plane) may rely on these keys. Additive changes
   "schema_version": 1,
   "generated_at": "2026-11-30T12:00:00Z",
   "window": {"since": "2026-11-23T12:00:00Z", "until": "2026-11-30T12:00:00Z"},
-  "totals": {"prs_opened": 4, "prs_merged": 3, "review_rounds": 4, "ci_runs": 6, "deploys": 2,
+  "totals": {"prs_opened": 5, "prs_merged": 4, "review_rounds": 4, "ci_runs": 6, "deploys": 4,
              "deploys_failed": 1, "sessions": 2, "cards_completed": 1},
   "merged_prs": {
-    "count": 3,
-    "time_to_merge_seconds": {"median": 3600, "p90": 14400, "mean": 6600.0},
-    "review_rounds_per_pr": {"median": 1, "mean": 1.333, "max": 2},
+    "count": 4,
+    "time_to_merge_seconds": {"median": 3600.0, "p90": 14400, "mean": 5850.0},
+    "review_rounds_per_pr": {"median": 1.0, "mean": 1.0, "max": 2},
     "first_round_approval_rate": 0.6667,
-    "reverted": 2, "revert_rate": 0.6667,
-    "escaped_defects": 2, "escaped_defect_rate": 0.6667,
+    "reverted": 2, "revert_rate": 0.5,
+    "escaped_defects": 2, "escaped_defect_rate": 0.5,
     "with_session_data": 2,
     "tokens_per_merged_pr": {"input": 750.0, "output": 150.0},
     "cost_usd_per_merged_pr": 0.5
