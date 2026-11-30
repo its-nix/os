@@ -20,6 +20,7 @@
       "migration_plan": true,
       "reason": "Changes a persisted format marker or a table definition: existing state on disk may stop loading.",
       "patch": "\\b(?:schema_version|SCHEMA_VERSION|STATE_VERSION|FORMAT_VERSION|STATE_SCHEMA)\\b|\\b(?:CREATE|ALTER|DROP)\\s+(?:TABLE|INDEX|VIEW|COLUMN)\\b",
+      "ignore_case": true,
       "exclude": [
         "tests/**",
         "docs/**",

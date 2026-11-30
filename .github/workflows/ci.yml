@@ -151,18 +151,32 @@ jobs:
             exit 0
           fi
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # Rules and classifier come from the base commit when it has them, so a PR cannot lower its own tier.
           rules=automation/risk/rules.json
-          # Rules come from the base commit when it has them, so a PR cannot lower its own tier.
-          if git cat-file -e "$BASE_SHA:automation/risk/rules.json" 2>/dev/null; then
-            git show "$BASE_SHA:automation/risk/rules.json" > "$RUNNER_TEMP/risk-rules.json"
+          classifier=automation/risk/classify.py
+          if git cat-file -e "$BASE_SHA:$rules" 2>/dev/null; then
+            git show "$BASE_SHA:$rules" > "$RUNNER_TEMP/risk-rules.json"
             rules="$RUNNER_TEMP/risk-rules.json"
           fi
+          if git cat-file -e "$BASE_SHA:$classifier" 2>/dev/null; then
+            git show "$BASE_SHA:$classifier" > "$RUNNER_TEMP/risk-classify.py"
+            classifier="$RUNNER_TEMP/risk-classify.py"
+          fi
           git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/pr.diff"
-          python3 -I automation/risk/classify.py --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body
+          status=0
+          python3 -I "$classifier" --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body || status=$?
+          # Exit 3 means a required plan is missing. Any other failure of the base classifier must not block the
+          # PR that repairs it: rerun with this PR's classifier, forced to the strictest tier.
+          if [[ "$status" -ne 0 && "$status" -ne 3 && "$classifier" != automation/risk/classify.py ]]; then
+            echo "::warning::Base classifier failed (exit $status); using this PR's classifier at the high tier."
+            status=0
+            python3 -I automation/risk/classify.py --rules "$rules" --diff "$RUNNER_TEMP/pr.diff" --check-body --strict || status=$?
+          fi
+          exit "$status"
 
   high-stakes:
     # Marker for post-merge sampling: runs only for high-tier PRs, and the founder digest lists merged
-    # PRs where it succeeded. Not required by verify; it never blocks a merge.
+    # PRs where it succeeded. verify waits for it, so a high-tier PR cannot merge before it is recorded.
     needs: risk
     if: needs.risk.outputs.tier == 'high'
     runs-on: ubuntu-latest
@@ -173,16 +187,18 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
-    needs: [evaluate, risk]
+    needs: [evaluate, risk, high-stakes]
     if: always()
     permissions: {}
     steps:
       - name: Require every evaluation to pass
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          RESULTS: ${{ toJSON(needs) }}
+        # Every job must succeed; high-stakes may only be skipped (it runs for high-tier PRs alone).
         run: |
-          echo "$RESULTS"
-          test "$(jq -r 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS")" = true
+          jq -c 'map_values(.result)' <<< "$RESULTS"
+          test "$(jq -r 'length > 0 and (to_entries | all(.value.result == "success" or
+            (.key == "high-stakes" and .value.result == "skipped")))' <<< "$RESULTS")" = true
 
   deploy:
     needs: verify

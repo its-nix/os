@@ -42,7 +42,7 @@ The collector compares the latest sample against the oldest of the last five sam
 | Rules | `automation/risk/rules.json` | Versioned rules, each with path globs and/or a patch regex, a tier, and a reason. |
 | Classifier | `automation/risk/classify.py` | Pure stdlib functions: `parse_diff`, `classify`, `section` and `body_problems`. It also has a small CLI for CI. |
 | CI job | `risk` in `.github/workflows/ci.yml` | Listed in `verify`'s `needs`. It fails a high-tier PR whose description lacks the required plans. |
-| Sampling marker | `high-stakes` in `ci.yml` | Runs only for high-tier PRs and never blocks a merge. |
+| Sampling marker | `high-stakes` in `ci.yml` | Runs only for high-tier PRs. `verify` waits for it and accepts it as skipped, so a high-tier PR cannot merge before the marker is recorded. |
 | Reviewer | `deploy/reviewer/reviewer.mjs` | A JavaScript copy of the matcher. It adds a stricter prompt block for `high` and shows the tier on the check's `Reviewer:` line. |
 | Digest | `skills/company-ops/scripts/digest.py` | Adds `High-stakes merges to sample · #a, #b` for merged PRs where `high-stakes` succeeded. |
 
@@ -63,13 +63,13 @@ A file matches a rule when no `exclude` glob matches it and either its path matc
 
 The PR description must contain a `## Rollback plan` section. If a `schema-files` or `state-format` rule matched, it must also contain a `## Migration plan` section. Each section needs at least eight real words: how to undo the change, what happens to data already written, and how to confirm the rollback worked. A placeholder such as `N/A`, `TBD` or a bare "revert" fails. When the job fails, its message lists the rules that triggered it.
 
-CI reads the description from the `pull_request` event payload through an environment variable, never through shell interpolation. The workflow now also runs on `edited`, so adding the section re-runs the check. A plain job re-run replays the old payload.
+The job exits with 3 when a plan is missing. CI reads the description from the `pull_request` event payload through an environment variable, never through shell interpolation. The workflow now also runs on `edited`, so adding the section re-runs the check. A plain job re-run replays the old payload.
 
 ### Trust boundaries
 
-- **Rules come from the base commit.** CI reads `rules.json` from the PR's base commit when the file exists there. The reviewer reads it from the exact default-branch commit through the API. A PR therefore cannot lower its own tier by editing the rules.
-- **The classifier code comes from the PR head.** A PR that edits `classify.py` changes the CI check for itself. Such a PR is `high` under `ci-ruleset`, and the reviewer classifies it on its own from the base rules.
-- **Unreadable rules fail toward strict.** The reviewer treats an unreadable or invalid `rules.json` on main as `high`, so a broken rules file cannot block the PR that fixes it.
+- **Rules and classifier come from the base commit.** CI reads `rules.json` and `classify.py` from the PR's base commit when they exist there. The reviewer reads `rules.json` from the exact default-branch commit through the API. A PR therefore cannot lower its own tier by editing either file. A change to the classifier's command line must land in two steps: first a version that accepts both forms, then the workflow change.
+- **Broken rules or a broken classifier fail toward strict, not closed.** An unreadable or invalid `rules.json` makes the CI job and the reviewer treat the PR as `high`. The PR then passes with a rollback plan, so a broken rules file cannot block the PR that fixes it. If the base classifier itself crashes (any exit other than 0 or 3), CI reruns the PR's own `classify.py` with `--strict`, which skips classification and requires the high-tier plans.
+- **Unusual file names are decoded.** Git's C-style quoted paths (tabs, newlines, quotes, backslashes, octal bytes) are decoded, not rejected.
 - **The plan is written by the builder.** The high-tier prompt tells the reviewer to check that the rollback plan is correct for this diff. The founder's post-merge sample is the human check.
 
 ### Calibration
@@ -90,13 +90,13 @@ To repeat the measurement, run `classify.py` over `git diff --no-renames <sha>~1
 
 ### Enable and operate
 
-- **CI (`risk`, `high-stakes`)**: live as soon as this merges. `verify` requires `risk`, which always succeeds on push, schedule and dispatch, so main deploys are unaffected.
+- **CI (`risk`, `high-stakes`)**: live as soon as this merges. `verify` requires `risk`, which always succeeds on push, schedule and dispatch, so main deploys are unaffected. Because PR CI runs on the merge ref, open PRs pick up the gate on their next run, and a high-tier one fails until its description gains the plans. Adding `edited` to the `pull_request` types means every title or description edit re-runs the full CI.
 - **Reviewer**: takes effect after the reviewer container is recreated (`docker compose … up -d reviewer`, see `deploy/reviewer/README.md`). Recreation re-reviews open `its-nix/os` PRs once, because the policy version now includes a hash of the rules.
 - **Digest**: no setup. The digest calls `gh` for the sampling line only when the venture's `merged_prs` count is above zero. It adds the line only when at least one high-tier merge is known. If `gh` is missing, fails, or returns 100 or more rows, the digest output is unchanged.
 
 **Rollback.** Revert the squash commit.
 
-- `verify` goes back to requiring only `evaluate`, and the `risk` and `high-stakes` jobs disappear.
+- `verify` goes back to requiring only `evaluate`, the `risk` and `high-stakes` jobs disappear, and edits stop re-running CI.
 - The reviewer drops the tier after its container is recreated.
 - The digest loses the sampling line.
 - No state is written anywhere, so there is nothing to migrate or restore.

@@ -87,6 +87,36 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual('', files[1]['patch'])
         self.assertEqual('high', classify.classify(files, RULES)['tier'])
 
+    def test_quoted_headers_decode_escapes_and_octal_bytes(self):
+        text = ('diff --git "a/deploy/x\\ty\\"z\\\\.yaml" "b/deploy/x\\ty\\"z\\\\.yaml"\n'
+                '--- "a/deploy/x\\ty\\"z\\\\.yaml"\n+++ "b/deploy/x\\ty\\"z\\\\.yaml"\n@@ -1 +1 @@\n-a\n+b\n'
+                'diff --git "a/docs/caf\\303\\251\\n.md" "b/docs/caf\\303\\251\\n.md"\nnew file mode 100644\n'
+                '--- /dev/null\n+++ "b/docs/caf\\303\\251\\n.md"\n@@ -0,0 +1 @@\n+x\n')
+        self.assertEqual(['deploy/x\ty"z\\.yaml', 'docs/caf\u00e9\n.md'], [f['path'] for f in classify.parse_diff(text)])
+        with self.assertRaises(ValueError):
+            classify.parse_diff('diff --git "a/x" "b/y"\nBinary files differ\n')
+
+    def test_parse_diff_reads_unusual_names_from_real_git(self):
+        names = ['deploy/tab\there.yaml', 'docs/quote"d.md', 'docs/back\\slash.md', 'docs/new\nline.md',
+                 'docs/space name.md', 'docs/caf\u00e9.md']
+        with tempfile.TemporaryDirectory() as directory:
+            git = ['git', '-C', directory, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                   '-c', 'commit.gpgsign=false']
+            subprocess.run([*git, 'init', '-q'], check=True)
+            Path(directory, 'README').write_text('base\n')
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
+            for name in names:
+                Path(directory, name).parent.mkdir(exist_ok=True)
+                Path(directory, name).write_text('x\n')
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, 'commit', '-qm', 'head'], check=True)
+            diff = subprocess.run([*git, '-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-color',
+                                   '--no-ext-diff', 'HEAD~1...HEAD'], capture_output=True, text=True, check=True).stdout
+        files = classify.parse_diff(diff)
+        self.assertEqual(sorted(names), sorted(f['path'] for f in files))
+        self.assertEqual(['x'], classify.changed_lines(files[0]['patch']))
+
     def test_parse_diff_from_real_git(self):
         with tempfile.TemporaryDirectory() as directory:
             git = ['git', '-C', directory, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
@@ -138,20 +168,24 @@ class BodyTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def run_cli(self, diff, body):
+    def run_cli(self, diff, body, *extra, rules=None):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / 'pr.diff').write_text(diff)
+            if rules is not None:
+                (folder / 'rules.json').write_text(rules)
+                extra = ('--rules', str(folder / 'rules.json'), *extra)
             summary, output = folder / 'summary.md', folder / 'output'
             env = {**os.environ, 'PR_BODY': body, 'GITHUB_STEP_SUMMARY': str(summary), 'GITHUB_OUTPUT': str(output)}
             run = subprocess.run([sys.executable, '-I', str(RISK / 'classify.py'), '--diff', str(folder / 'pr.diff'),
-                                  '--check-body'], env=env, capture_output=True, text=True)
-            return run, summary.read_text(), output.read_text()
+                                  '--check-body', *extra], env=env, capture_output=True, text=True)
+            read = lambda path: path.read_text() if path.exists() else ''
+            return run, read(summary), read(output)
 
     def test_high_tier_without_plan_fails_and_lists_rules(self):
         diff = 'diff --git a/deploy/reviewer/reviewer.mjs b/deploy/reviewer/reviewer.mjs\n@@ -1 +1 @@\n-a\n+b\n'
         run, summary, output = self.run_cli(diff, 'Builder: claude\n$(touch /tmp/pwned) `whoami`')
-        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)
         self.assertEqual('tier=high\n', output)
         for text in ('Risk tier: high', '`reviewer` (high)', 'missing a `## Rollback plan`',
                      'Edit the PR description'):
@@ -159,6 +193,26 @@ class CliTests(unittest.TestCase):
         run, summary, _ = self.run_cli(diff, f'## Rollback plan\n{GOOD_ROLLBACK}')
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('required sections are present', summary)
+
+    def test_broken_rules_hold_the_repair_pr_to_high_but_let_it_pass_with_a_plan(self):
+        diff = 'diff --git a/automation/risk/rules.json b/automation/risk/rules.json\n@@ -1 +1 @@\n-{\n+{"version": 1}\n'
+        for broken in ('{not json', json.dumps({'version': 1, 'rules': [{'id': 'x'}]})):
+            run, summary, output = self.run_cli(diff, '', rules=broken)
+            self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)
+            self.assertEqual('tier=high\n', output)
+            self.assertIn('`rules-unreadable` (high)', summary)
+            run, _, _ = self.run_cli(diff, f'## Rollback plan\n{GOOD_ROLLBACK}', rules=broken)
+            self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+
+    def test_strict_mode_and_crashes_use_distinct_exit_codes(self):
+        docs = 'diff --git a/docs/a.md b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n'
+        run, summary, output = self.run_cli(docs, '', '--strict')
+        self.assertEqual((classify.GATE_FAILED, 'tier=high\n'), (run.returncode, output))
+        self.assertIn('`classifier-fallback` (high)', summary)
+        self.assertEqual(0, self.run_cli(docs, f'## Rollback plan\n{GOOD_ROLLBACK}', '--strict')[0].returncode)
+        crash = self.run_cli('diff --git broken header\n', '')[0]
+        self.assertNotIn(crash.returncode, (0, classify.GATE_FAILED))
+        self.assertEqual(2, self.run_cli(docs, '', '--no-such-flag')[0].returncode)
 
     def test_low_tier_passes_and_records_tier(self):
         run, summary, output = self.run_cli('diff --git a/docs/a.md b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n', '')

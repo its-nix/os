@@ -11,6 +11,8 @@ copy of the matcher; tests/fixtures/risk/cases.json pins both to the same answer
 CLI (used by the `risk` CI job):
   classify.py --rules rules.json --diff pr.diff [--check-body]
 The PR body is read from the PR_BODY environment variable, never from argv or the shell.
+Exit codes: 0 pass, 3 a required plan is missing, anything else a broken classifier or input (CI then
+falls back to the PR's own copy with --strict, which treats the change as high).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ ESCAPED = set('.^$+{}()|[]\\')
 MIN_PLAN_WORDS = 8
 PLACEHOLDERS = {'n/a', 'na', 'none', 'tbd', 'todo', 'tba', 'xxx', '...', 'nothing', 'same', 'revert', 'n.a.'}
 MAX_LISTED_FILES = 5
+GATE_FAILED = 3  # distinct from 1 (crash) and 2 (usage) so CI can tell a missing plan from a broken classifier
 
 
 class RulesError(ValueError):
@@ -111,13 +114,58 @@ def changed_lines(patch: str) -> list[str]:
     return lines
 
 
+C_ESCAPES = {'a': 7, 'b': 8, 't': 9, 'n': 10, 'v': 11, 'f': 12, 'r': 13, '"': 34, '\\': 92}
+
+
+def _quoted(text: str, start: int) -> tuple[str, int] | None:
+    """Decode Git's C-style quoted path starting at text[start] == '"'; return (path, index after it)."""
+    out, i = bytearray(), start + 1
+    while i < len(text):
+        char = text[i]
+        if char == '"':
+            return out.decode('utf-8', errors='replace'), i + 1
+        if char != '\\':
+            out += char.encode('utf-8')
+            i += 1
+        elif text[i + 1:i + 2] in C_ESCAPES:
+            out.append(C_ESCAPES[text[i + 1]])
+            i += 2
+        elif len(text[i + 1:i + 4]) == 3 and all(c in '01234567' for c in text[i + 1:i + 4]):
+            out.append(int(text[i + 1:i + 4], 8) & 0xFF)
+            i += 4
+        else:
+            return None
+    return None
+
+
+def _strip_side(path: str, side: str) -> str | None:
+    return path[2:] if path.startswith(side + '/') else None
+
+
 def _header_path(rest: str) -> str | None:
-    # `diff --git a/<p> b/<p>`: without renames both sides are equal, so the split point is known.
+    """Path from `diff --git a/<p> b/<p>`. Without renames both sides are equal; Git quotes unusual names."""
+    if rest.startswith('"'):
+        first = _quoted(rest, 0)
+        if first is None or rest[first[1]:first[1] + 2] != ' "':
+            return None
+        second = _quoted(rest, first[1] + 1)
+        if second is None or second[1] != len(rest):
+            return None
+        left, right = _strip_side(first[0], 'a'), _strip_side(second[0], 'b')
+        return left if left is not None and left == right else None
     if len(rest) % 2 == 0 or not rest.startswith('a/'):
         return None
     half = (len(rest) - 1) // 2
     left, right = rest[:half], rest[half + 1:]
     return left[2:] if right.startswith('b/') and left[2:] == right[2:] else None
+
+
+def _file_header_path(value: str, side: str) -> str | None:
+    """Path from a `--- a/<p>` or `+++ b/<p>` line body (quoted or not); None for /dev/null."""
+    if value.startswith('"'):
+        decoded = _quoted(value, 0)
+        return _strip_side(decoded[0], side) if decoded else None
+    return _strip_side(value.rstrip('\t'), side)
 
 
 def parse_diff(text: str) -> list[dict]:
@@ -129,8 +177,9 @@ def parse_diff(text: str) -> list[dict]:
             files.append(current)
         elif current is None:
             continue
-        elif not current['patch'] and line.startswith(('--- a/', '+++ b/')) and current['path'] is None:
-            current['path'] = line[6:].rstrip('\t')
+        elif not current['patch'] and line.startswith(('--- ', '+++ ')):
+            if current['path'] is None:
+                current['path'] = _file_header_path(line[4:], 'a' if line[0] == '-' else 'b')
         elif line.startswith('@@') or current['patch']:
             current['patch'].append(line)
     for item in files:
@@ -161,6 +210,11 @@ def classify(files: list[dict], rules: list[dict]) -> dict:
     tier = max((hit['tier'] for hit in hits), key=TIERS.index, default='low')
     return {'tier': tier, 'hits': [hit for hit in hits if hit['tier'] == tier] if hits else [],
             'migration_plan': tier == 'high' and any(hit['migration_plan'] for hit in hits if hit['tier'] == 'high')}
+
+
+def strict_result(rule_id: str, reason: str) -> dict:
+    return {'tier': 'high', 'migration_plan': False,
+            'hits': [{'id': rule_id, 'tier': 'high', 'reason': reason, 'migration_plan': False, 'files': []}]}
 
 
 def section(body: str | None, title: str) -> str | None:
@@ -210,7 +264,7 @@ def report(result: dict, problems: list[str]) -> str:
         for hit in result['hits']:
             shown = ', '.join(f'`{path}`' for path in hit['files'][:MAX_LISTED_FILES])
             more = len(hit['files']) - MAX_LISTED_FILES
-            lines.append(f'- `{hit["id"]}` ({hit["tier"]}): {hit["reason"]} Files: {shown}'
+            lines.append(f'- `{hit["id"]}` ({hit["tier"]}): {hit["reason"]}' + (f' Files: {shown}' if shown else '')
                          + (f' and {more} more' if more > 0 else ''))
     else:
         lines.append('No risk rule matched (documentation or tests only).')
@@ -231,9 +285,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--rules', type=Path, default=Path(__file__).resolve().with_name('rules.json'))
     parser.add_argument('--diff', type=Path, required=True, help='output of git diff --no-renames base...head')
     parser.add_argument('--check-body', action='store_true', help='require plans in PR_BODY for high tier')
+    parser.add_argument('--strict', action='store_true', help='skip classification and treat the change as high')
     args = parser.parse_args(argv)
-    rules = compile_rules(json.loads(args.rules.read_text(encoding='utf-8')))
-    result = classify(parse_diff(args.diff.read_text(encoding='utf-8', errors='replace')), rules)
+    files = parse_diff(args.diff.read_text(encoding='utf-8', errors='replace'))
+    try:
+        rules = compile_rules(json.loads(args.rules.read_text(encoding='utf-8')))
+    except (OSError, ValueError, RecursionError) as error:
+        # Broken rules must not block the PR that repairs them: review that PR at the strictest tier instead.
+        print(f'Risk rules unreadable ({type(error).__name__}); classifying as high.', file=sys.stderr)
+        rules = None
+    if args.strict:
+        result = strict_result('classifier-fallback', "The base branch's classifier failed on this PR, so the PR's "
+                               'own classifier runs at the strictest tier.')
+    elif rules is None:
+        result = strict_result('rules-unreadable', f'{args.rules.name} could not be read, so this PR is held to '
+                               'the strictest tier.')
+    else:
+        result = classify(files, rules)
     problems = body_problems(os.environ.get('PR_BODY', ''), result) if args.check_body else []
     text = report(result, problems)
     print(text, end='')
@@ -241,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         if os.environ.get(variable):
             with open(os.environ[variable], 'a', encoding='utf-8') as handle:
                 handle.write(content)
-    return 1 if problems else 0
+    return GATE_FAILED if problems else 0
 
 
 if __name__ == '__main__':
