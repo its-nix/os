@@ -1,0 +1,120 @@
+name: nixos-flags
+services:
+  db:
+    image: postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8
+    networks: [database]
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    environment:
+      POSTGRES_USER: unleash
+      POSTGRES_DB: unleash
+      POSTGRES_PASSWORD_FILE: /run/flag-inputs/db-password
+    volumes:
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/postgres
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/secrets/db-password
+        target: /run/flag-inputs/db-password
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, unleash, -d, unleash]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  unleash:
+    image: unleashorg/unleash-server:8.3.1@sha256:025cd8b003a70cceb88427ca393c377ca6503a210d95fdee54d21610d51f7ed0
+    networks: [backend, database]
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 128
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      DATABASE_HOST: db
+      DATABASE_NAME: unleash
+      DATABASE_USERNAME: unleash
+      DATABASE_SSL: 'false'
+      AUTH_TYPE: open_source
+      UNLEASH_DEFAULT_ADMIN_USERNAME: admin
+      LOG_LEVEL: warn
+      CHECK_VERSION: 'false'
+      SEND_TELEMETRY: 'false'
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        db_password=$$(cat /run/flag-inputs/db-password)
+        admin_token=$$(cat /run/flag-inputs/admin-token)
+        admin_password=$$(cat /run/flag-inputs/admin-password)
+        test -n "$$db_password" && test -n "$$admin_token" && test -n "$$admin_password" || exit 1
+        export DATABASE_PASSWORD="$$db_password" INIT_ADMIN_API_TOKENS="$$admin_token"
+        export UNLEASH_DEFAULT_ADMIN_PASSWORD="$$admin_password"
+        exec node dist/server.js
+    volumes:
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/secrets
+        target: /run/flag-inputs
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://localhost:4242/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  policy:
+    image: python:3.13.12-slim-bookworm@sha256:a58daefb915e1e03ad48f3ca4df8832065412c5c35cacb9d39f4229184de12b6
+    networks: [backend]
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: 0.5
+    pids_limit: 32
+    user: '10015:10015'
+    group_add: ['1000']
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      unleash: {condition: service_healthy}
+    command: [python, -I, /opt/flags.py, --serve]
+    volumes:
+      - type: bind
+        source: ../../scripts/flags.py
+        target: /opt/flags.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/secrets/admin-token
+        target: /run/flag-inputs/admin-token
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/internal-users
+        target: /run/flag-inputs/internal-users
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Set the host state root}/flags/run
+        target: /run/nix-flags
+        bind: {create_host_path: false}
+    healthcheck:
+      test: [CMD-SHELL, "exec python -I /opt/flags.py list >/dev/null"]
+      interval: 15s
+      timeout: 7s
+      retries: 4
+
+networks:
+  backend:
+    internal: true
+  database:
+    internal: true
