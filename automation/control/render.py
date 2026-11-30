@@ -50,8 +50,8 @@ def link(url, text):
 
 def _items(rows, fmt, empty, sources=()):
     """List rows; say which of the feeding sources are unavailable instead of implying "none"."""
-    down = [(name, sec.get('reason')) for name, sec in sources if (sec or {}).get('status') == 'unavailable']
-    note = ''.join(f'<p class="empty unavailable">{esc(name)} unavailable: {esc(reason)}</p>' for name, reason in down)
+    note = ''.join(f'<p class="empty {sec["status"]}">{esc(name)} {sec["status"]}: {esc(sec.get("reason"))}</p>'
+                   for name, sec in sources if sec and sec.get('status') in ('partial', 'unavailable'))
     if not rows:
         return note or f'<p class="empty">{esc(empty)}</p>'
     return note + '<ul>' + ''.join(f'<li>{fmt(row)}</li>' for row in rows) + '</ul>'
@@ -117,11 +117,12 @@ def render(snapshot):
         return [(name, sections.get(name)) for name in names]
 
     github = sections.get('github') or {}
-    prs = ''.join(f'<p class="empty unavailable">{esc(r["repo"])} unavailable: {esc(r["reason"])}</p>'
-                  for r in github.get('repos', []) if r['status'] == 'unavailable')
-    prs += (''.join(f'<h3>{esc(label)} ({len(views["prs_by_state"][key])})</h3>'
-                   + _items(views['prs_by_state'][key], _pr, 'None.') for key, label in PR_GROUPS)
-           if github.get('status') != 'unavailable' else _items([], _pr, '', src('github')))
+    degraded = [(repo['repo'], repo) for repo in github.get('repos', []) if repo['status'] != 'available']
+    prs = _items([], _pr, '', degraded or src('github')) if github.get('status') != 'available' else ''
+    for key, label in PR_GROUPS:
+        rows = views['prs_by_state'][key]
+        if rows or github.get('status') == 'available':
+            prs += f'<h3>{esc(label)} ({len(rows)})</h3>' + _items(rows, _pr, 'None.')
     blocks = [
         ('Needs founder', _items(views['needs_founder'], _need, 'Nothing waiting on the founder.',
                                  src('approvals', 'github'))),

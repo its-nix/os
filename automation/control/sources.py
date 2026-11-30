@@ -93,15 +93,15 @@ def read_approvals(home):
     ventures = Path(home) / 'ventures'
     if not ventures.is_dir():
         raise SourceUnavailable('no venture registry')
-    receipts, invalid = [], 0
+    receipts, errors = [], []
     for path in sorted(ventures.glob('*/actions/*.json')):
         try:
             row = read_json_file(path, home, 64 * 1024)
-        except SourceUnavailable:
-            invalid += 1
+        except SourceUnavailable as exc:
+            errors.append(str(exc))
             continue
         receipts.append(row)
-    return {'receipts': receipts, 'invalid': invalid}
+    return {'receipts': receipts, 'invalid': len(errors), 'errors': sorted(set(errors))}
 
 
 def read_board_db(db_path, limit=OPEN_TASK_LIMIT):

@@ -79,8 +79,11 @@ def unavailable(reason):
     return {'status': 'unavailable', 'reason': clean_text(reason, 80) or 'unavailable'}
 
 
-def _section(partial, **data):
-    return {'status': 'partial' if partial else 'available', 'reason': None, **data}
+def _section(partial, reasons=(), **data):
+    codes = {clean_text(code, 80) for code in reasons}
+    codes.discard(None)
+    reason = '; '.join(sorted(codes))
+    return {'status': 'partial' if partial else 'available', 'reason': (reason or 'incomplete records') if partial else None, **data}
 
 
 def _hours(now, then):
@@ -118,7 +121,8 @@ def approvals(raw, now):
             'delivered': isinstance(task, str) and bool(task),
         })
     items.sort(key=lambda i: (not i['revenue_blocking'], -(i['age_hours'] or 0), i['action_id']))
-    return _section(invalid > 0, items=items[:MAX_ROWS], invalid_count=invalid)
+    errors = raw.get('errors')
+    return _section(invalid > 0, errors if isinstance(errors, list) else (), items=items[:MAX_ROWS], invalid_count=invalid)
 
 
 # --- GitHub ------------------------------------------------------------------------------
@@ -199,9 +203,10 @@ def github(raw):
                 'review_state': review_state(row.get('isDraft') is True, row.get('reviewDecision'), checks),
                 'checks': list(checks.values()),
             })
-        repos.append({'repo': repo, 'status': 'partial' if repo_partial else 'available', 'reason': None})
+        repos.append({'repo': repo, 'status': 'partial' if repo_partial else 'available',
+                      'reason': 'incomplete PR or check data' if repo_partial else None})
         partial |= repo_partial
-    return _section(partial, repos=repos, prs=prs)
+    return _section(partial, (r['reason'] for r in repos), repos=repos, prs=prs)
 
 
 # --- Kanban ------------------------------------------------------------------------------
@@ -239,11 +244,12 @@ def kanban(raw):
                               'assignee': safe_id(task.get('assignee')),
                               'updated_at': iso(task.get('updated_at') or task.get('created_at'))})
         boards.append({'board': slug, 'name': clean_text(board.get('name')) or slug,
-                       'status': 'partial' if board.get('truncated') else 'available', 'reason': None,
+                       'status': 'partial' if board.get('truncated') else 'available',
+                       'reason': 'board row limit reached' if board.get('truncated') else None,
                        'counts': dict(sorted(counts.items()))})
         partial |= board.get('truncated') is True
     cards.sort(key=lambda c: (c['updated_at'] or '', c['board'], c['id']))
-    return _section(partial, boards=boards, cards=cards[:MAX_ROWS * 3])
+    return _section(partial, (b['reason'] for b in boards), boards=boards, cards=cards[:MAX_ROWS * 3])
 
 
 # --- Hermes cron -------------------------------------------------------------------------
@@ -283,7 +289,8 @@ def cron(raw):
                 'failure_streak': streak if type(streak) is int and streak >= 0 else None,
             })
     jobs.sort(key=lambda j: (not j['enabled'], j['next_run_at'] or '~', j['profile'], j['name']))
-    return _section(partial, jobs=jobs[:MAX_ROWS])
+    errors = (p.get('error') for p in profiles.values() if isinstance(p, dict))
+    return _section(partial, errors, jobs=jobs[:MAX_ROWS])
 
 
 # --- monitoring health -------------------------------------------------------------------

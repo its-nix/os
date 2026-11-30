@@ -277,6 +277,26 @@ class SourceTests(unittest.TestCase):
         for name in ('approvals', 'kanban', 'cron', 'monitoring'):
             self.assertEqual(sections[name]['status'], 'unavailable', name)
 
+    def test_live_adapter_failures_explain_partial_views(self):
+        busy = self.board('busy', [('t1', 'Hidden', 'blocked', 'demo', 1764403200)])
+        (busy / 'kanban.db-wal').write_bytes(b'x')
+        invalid = self.write('ventures/demo/actions/invalid.json', {})
+        invalid.write_text('{')
+        config = {'hermes_home': str(self.home), 'github': {'gh': str(self.home / 'no-gh'),
+                                                            'repos': ['its-nix/os']}}
+        def page():
+            return render.render(normalize.build_snapshot(sources.collect(config, NOW), NOW))
+        result = page()
+        for name, detail in [('kanban', 'wal_active'), ('approvals', 'invalid JSON'), ('github', 'no-gh not installed')]:
+            self.assertIn(f'{name} partial: {detail}', result)
+        for empty in ['Nothing waiting on the founder.', 'No blocked cards.', 'No ready cards.', '>None.<']:
+            self.assertNotIn(empty, result)
+        self.board('healthy', [('t2', 'Visible blocked card', 'blocked', 'demo', 1764403200)])
+        self.write('ventures/demo/actions/good.json', {'action_id': 'action-good', 'status': 'awaiting-founder'})
+        result = page()
+        for text in ('Visible blocked card', 'action-good', 'wal_active', 'invalid JSON'):
+            self.assertIn(text, result)
+
     def test_collect_reads_a_full_home(self):
         self.write('ventures/demo/actions/a.json', {'action_id': 'a', 'status': 'awaiting-founder',
                                                     'requested_at': '2026-11-30T09:00:00+00:00'})
