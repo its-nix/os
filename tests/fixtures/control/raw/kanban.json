@@ -1,0 +1,7 @@
+{
+ "boards": [
+   {"slug": "demo", "name": "Demo", "archived": false, "truncated": false, "tasks": [{"id": "t_blocked", "title": "Waiting on <b>pricing</b>\u202e decision\nsecond line", "status": "blocked", "assignee": "demo", "created_at": 1764403200, "body": "PRIVATE CARD BODY"}, {"id": "t_run", "title": "Draft landing copy", "status": "running", "assignee": "engineer", "updated_at": "2026-11-30T09:30:00+00:00"}, {"id": "t_ready", "title": "Research competitors", "status": "ready"}, {"id": "t_todo", "title": "Later", "status": "todo"}]},
+   {"slug": "busy", "error": "wal_active"},
+   {"slug": "old", "archived": true, "tasks": []}
+ ]
+}

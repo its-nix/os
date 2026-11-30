@@ -1,0 +1,3 @@
+{
+ "health": {"observed_at": "2026-11-30T09:50:00+00:00", "deployed_revision": "641b9c4000000000000000000000000000000000", "deploy_attempt_status": "healthy", "backup_last_attempt_status": "failed", "containers": {"hermes": "healthy", "t3": "running", "reviewer": "exited", "twenty-db": "disabled"}, "reviewer_pool": ["claude", "codex"], "reviewer_cooldowns": {"codex": "2026-11-30T12:00:00+00:00"}, "builder_pat_expires_on": "2026-12-05"}
+}
