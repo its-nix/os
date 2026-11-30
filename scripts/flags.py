@@ -2,7 +2,7 @@
 """Manage internal Unleash experiments through a trusted local policy socket."""
 
 import argparse
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from hashlib import sha256
 import json
 import os
@@ -113,7 +113,7 @@ def validate_days(days):
 def stale_proposals(features, now, days):
     """Build cards from snapshots enriched with the latest audit event timestamp."""
     validate_days(days)
-    now = now.astimezone(timezone.utc)
+    now = now.astimezone(UTC)
     cutoff = now - timedelta(days=days)
     proposals = []
     for feature in features:
@@ -180,7 +180,7 @@ def internal_audience(strategies):
 
 
 class Policy:
-    def __init__(self, api, allowlist, now=lambda: datetime.now(timezone.utc)):
+    def __init__(self, api, allowlist, now=lambda: datetime.now(UTC)):
         self.api = api
         self.allowlist = allowlist
         self.now = now
@@ -209,7 +209,7 @@ class Policy:
 
         tag_types = {tag["name"] for tag in self.api.request("GET", "/api/admin/tag-types")["tagTypes"]}
         tags = []
-        for key, value in zip(TAG_TYPES, (owner, venture, expiry)):
+        for key, value in zip(TAG_TYPES, (owner, venture, expiry), strict=True):
             if key not in tag_types:
                 self.api.request("POST", "/api/admin/tag-types", {"name": key}, existing_ok=True)
             tag = {"type": key, "value": value}
@@ -220,22 +220,25 @@ class Policy:
         self.api.request("POST", FEATURES, {"name": name, "type": kind, "tags": tags})
         return self.read_flag(name)
 
-    def enable(self, name, users=None, all_users=False, rollout=None):
+    def requested_audience(self, users, all_users, rollout):
+        """Return (validated users, wider audience or None); None means internal users only."""
         if type(all_users) is not bool or sum((all_users, rollout is not None, users is not None)) != 1:
             raise Refused("Specify exactly one of an internal user list, all users or a rollout percentage.")
-        audience = None
         if rollout is not None:
             if type(rollout) is not int or not 1 <= rollout <= 100:
                 raise Refused("Rollout percentage must be between 1 and 100.")
-            audience = f"a {rollout}% gradual rollout with userId stickiness and no audience constraint"
+            return users, f"a {rollout}% gradual rollout with userId stickiness and no audience constraint"
         if all_users:
-            audience = "an unrestricted strategy for all users"
-        if users is not None:
-            if not isinstance(users, list) or not 1 <= len(users) <= MAX_USERS:
-                raise Refused(f"Specify between 1 and {MAX_USERS} opaque user IDs.")
-            users = {validate(USER_ID, user, "opaque user ID") for user in users}
-            if not users <= self.allowlist():
-                audience = "a userId allowlist containing exactly " + ", ".join(sorted(users))
+            return users, "an unrestricted strategy for all users"
+        if not isinstance(users, list) or not 1 <= len(users) <= MAX_USERS:
+            raise Refused(f"Specify between 1 and {MAX_USERS} opaque user IDs.")
+        users = {validate(USER_ID, user, "opaque user ID") for user in users}
+        if not users <= self.allowlist():
+            return users, "a userId allowlist containing exactly " + ", ".join(sorted(users))
+        return users, None
+
+    def enable(self, name, users=None, all_users=False, rollout=None):
+        users, audience = self.requested_audience(users, all_users, rollout)
 
         feature = self.read_flag(name)
         tags = metadata(feature)

@@ -3,7 +3,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,7 +15,7 @@ LOOKUP = FEATURES + "?namePrefix=checkout"
 PROD = FLAG + "/environments/production"
 EVENTS = "/api/admin/search/events?feature=IS%3Acheckout&project=IS%3Adefault&limit=1"
 METRICS = "/api/admin/client-metrics/features/checkout/raw"
-NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 30, tzinfo=UTC)
 
 
 def feature(expiry="2026-12-20", enabled=False):
