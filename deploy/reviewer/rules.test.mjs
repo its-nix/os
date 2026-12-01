@@ -140,23 +140,19 @@ test('the store persists across instances and prune drops that repository\'s clo
   assert.equal(createRulesStore(dir).get('x/y#1'), sha('c'), 'other repositories are untouched');
 });
 
-test('a corrupt store file is reported unhealthy and holds no pins', (t) => {
+test('a corrupt store file is treated as empty and later pins still work', (t) => {
   const dir = stateDir(t);
   createRulesStore(dir).set('o/r#1', sha('a'));
   writeFileSync(join(dir, 'pr-rules.json'), '{not json');
   const store = createRulesStore(dir);
-  assert.equal(store.healthy, false);
   assert.equal(store.get('o/r#1'), undefined);
-  assert.equal(createRulesStore(stateDir(t)).healthy, true, 'a missing file is a healthy empty store');
+  store.set('o/r#2', sha('b'));
+  assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
 });
-test('a failed pin write returns false and leaves no pin behind', (t) => {
+test('a failed pin write is not fatal and the pin still holds in memory', (t) => {
   const store = createRulesStore(join(stateDir(t), 'missing-directory'));
-  assert.equal(store.healthy, true);
-  assert.equal(store.set('o/r#1', sha('a')), false);
-  assert.equal(store.get('o/r#1'), undefined);
-});
-test('a successful pin write returns true', (t) => {
-  assert.equal(createRulesStore(stateDir(t)).set('o/r#1', sha('a')), true);
+  assert.doesNotThrow(() => store.set('o/r#1', sha('a')));
+  assert.equal(store.get('o/r#1'), sha('a'));
 });
 
 test('a malformed cached entry for the requested sha is ignored and never served', async (t) => {

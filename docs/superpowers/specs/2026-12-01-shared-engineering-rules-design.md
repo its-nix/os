@@ -189,15 +189,15 @@ every later push -> same sha -> same rules
 
 ## Amendment after review (2026-12-01)
 
-Reviews of the implementation (a whole-branch review and the independent reviewer) changed the design:
+Repeated independent reviews of an `on` mode that failed closed (retry when rules are unavailable, pins that must
+persist, mode in the verdict binding, merge-blocking rollback) kept finding new edge cases in the extra state it
+needed. The owner chose to simplify:
 
-- **Code never makes a review easier to pass.** It only removes a rule tag that is not in the loaded rules.
-  Severities and verdicts are the model's alone. The earlier idea that code demotes findings or flips
-  REQUEST_CHANGES to APPROVE could approve a real defect and was dropped. `advisory` mode is prompt-only.
-- **A pinned PR is never reviewed under a different rules SHA.** If its SHA cannot be read, rules are
-  unavailable for that review.
-- **`on` mode fails closed.** Unavailable rules give a retryable failure; rules are never dropped for size
-  (the PR is reported as too large). `advisory` mode proceeds without rules and drops them for size.
-- A rollback plan is part of `deploy/reviewer/RULES.md`.
-- **In `on` mode a PR's pin must be persisted before its rules count**, cached rules entries must be complete, and
-  the enforcement mode (not the SHA) is part of the verdict binding, so enabling `on` re-reviews once.
+- **The rules are guidance for the model, not a gate.** The base criteria always apply. If the rules cannot be
+  loaded the review runs on them alone and says `rules: unavailable`. Code never changes a severity or a verdict;
+  it only removes rule tags that are not in the loaded rules.
+- **Pins are best effort.** A pinned PR is never reviewed under a different SHA (its rules are unavailable if its
+  SHA cannot be read), but a lost pin file only means a PR may see the current rules.
+- **No re-reviews from rules.** Neither the rules SHA nor the mode is in a verdict binding.
+- **Rollback is simple:** `REVIEW_RULES=off` and restart.
+- Rules that would exceed the prompt size limit are dropped for that review.

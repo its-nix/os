@@ -66,12 +66,18 @@ function atomicWrite(path, content) {
 }
 
 const cacheDir = (stateDir) => join(stateDir, 'rules');
-// A cached entry is only served if it is a complete, self-consistent rule set within the size limit.
+// A cached entry is only served if its text parses into exactly the listed rules, each complete, within the limits.
 function validRuleSet({ text, blockingIds, advisoryIds }) {
   if (typeof text !== 'string' || !text || bytes(text) > MAX_RULES_BYTES) return false;
   const idsOk = (ids, pattern, minimum) => Array.isArray(ids) && ids.length >= minimum && ids.every((id) => pattern.test(id));
   if (!idsOk(blockingIds, /^R-\d+$/, 1) || !idsOk(advisoryIds, /^A-\d+$/, 0)) return false;
-  return [...blockingIds, ...advisoryIds].every((id) => text.includes(`### ${id} `));
+  try {
+    const rules = parseRules(text);
+    rules.forEach(assertRule);
+    const listed = [...blockingIds, ...advisoryIds].sort();
+    if (JSON.stringify(rules.map((rule) => rule.id).sort()) !== JSON.stringify(listed) || new Set(listed).size !== listed.length) return false;
+    return rules.filter((rule) => rule.id.startsWith('R-')).reduce((sum, rule) => sum + bytes(rule.body), 0) <= MAX_BLOCKING_BYTES;
+  } catch { return false; }
 }
 function validEntry(entry, sha) {
   if (!entry || typeof entry !== 'object' || !SHA.test(entry.sha) || !Number.isFinite(entry.savedAt)) return false;
@@ -156,33 +162,18 @@ export async function loadRules({ api, token, stateDir, now = Date.now, log = co
   }
 }
 
-// PR key ("owner/repo#number") -> kit sha the PR was first reviewed with. `healthy` is false when the file exists
-// but cannot be read, so its pins are unknown. `set` returns whether the pin reached disk and keeps no pin if not.
+// PR key ("owner/repo#number") -> kit sha the PR was first reviewed with. Best effort: a missing, unreadable or
+// unwritable file only means a PR may see kit's current rules instead of its first ones.
 export function createRulesStore(stateDir) {
   const path = join(stateDir, 'pr-rules.json');
   let map = new Map();
-  let healthy = true;
   try {
-    const entries = Object.entries(JSON.parse(readFileSync(path, 'utf8')));
-    if (!entries.every(([, value]) => SHA.test(value))) throw new Error('Invalid pin');
-    map = new Map(entries);
-  } catch (error) {
-    healthy = error?.code === 'ENOENT';
-    map = new Map();
-  }
-  const save = () => {
-    try { atomicWrite(path, JSON.stringify(Object.fromEntries(map))); return true; } catch { return false; }
-  };
+    for (const [key, value] of Object.entries(JSON.parse(readFileSync(path, 'utf8')))) if (SHA.test(value)) map.set(key, value);
+  } catch { map = new Map(); }
+  const save = () => { try { atomicWrite(path, JSON.stringify(Object.fromEntries(map))); } catch { /* memory still holds it */ } };
   return {
-    get healthy() { return healthy; },
     get: (key) => map.get(key),
-    set(key, sha) {
-      const previous = map.get(key);
-      map.set(key, sha);
-      if (save()) return true;
-      if (previous === undefined) map.delete(key); else map.set(key, previous);
-      return false;
-    },
+    set(key, sha) { map.set(key, sha); save(); },
     // Drops entries of `repo` whose PR is no longer open. Other repositories' entries are left alone.
     prune(openKeys, repo) {
       let changed = false;
@@ -228,16 +219,14 @@ export const parseRulesMode = (value) => {
   return ['off', 'advisory', 'on'].includes(mode) ? mode : 'advisory';
 };
 
-// { mode, rules } for this PR, or null when rules are off. `rules` is null when none could be used. The first review
-// of a PR stores kit's sha so later pushes use the same rules. In on mode rules only count once that pin is safely on
-// disk (a lost pin could silently move the PR to other rules), so an unreadable store or failed write means unavailable.
+// { mode, rules } for this PR, or null when rules are off. `rules` is null when none could be loaded; the review then
+// runs on its base criteria alone. The first review of a PR stores kit's sha so later pushes use the same rules.
 export async function rulesForReview({ cfg, token, api, pr, now }) {
   if (cfg.rulesMode !== 'on' && cfg.rulesMode !== 'advisory') return null;
   const key = `${cfg.repo}#${pr.number}`;
-  const store = cfg.rulesStore;
-  const sticky = store?.get(key);
+  const sticky = cfg.rulesStore?.get(key);
   const rules = await loadRules({ api, token, stateDir: cfg.stateDir, now, sha: sticky,
     log: () => cfg.lifecycle?.('error', { repo: cfg.repo, number: pr.number, head: pr.head.sha, errorCategory: 'upstream' }) });
-  const pinned = Boolean(store) && store.healthy && (sticky !== undefined || !rules || store.set(key, rules.sha));
-  return { mode: cfg.rulesMode, rules: rules && (pinned || cfg.rulesMode !== 'on') ? rules : null };
+  if (rules && !sticky) cfg.rulesStore?.set(key, rules.sha);
+  return { mode: cfg.rulesMode, rules };
 }
