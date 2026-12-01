@@ -19,29 +19,39 @@ function parseRules(text) {
     .map((body) => ({ id: body.match(/^### ([RA]-\d+) /)[1], body: body.trim() }));
 }
 
-// manifest: { files: string[], blocking: string[] }; files: file name -> text. Throws on anything invalid.
-export function validateRules(manifest, files) {
-  if (!manifest || !Array.isArray(manifest.files) || !Array.isArray(manifest.blocking) ||
-      manifest.files.length === 0 || manifest.files.length > MAX_FILES ||
-      !manifest.files.every((name) => typeof name === 'string' && FILE_NAME.test(name)) ||
-      !manifest.blocking.every((id) => typeof id === 'string' && /^R-\d+$/.test(id))) throw new Error('Invalid rules manifest');
-  let total = 0;
-  const rules = [];
-  for (const name of manifest.files) {
-    if (typeof files[name] !== 'string') throw new Error(`Missing rules file ${name}`);
-    total += bytes(files[name]);
-    rules.push(...parseRules(files[name]));
-  }
-  if (total > MAX_RULES_BYTES) throw new Error(`Rules exceed ${MAX_RULES_BYTES} bytes`);
+const validName = (name) => typeof name === 'string' && FILE_NAME.test(name);
+const validBlockingId = (id) => typeof id === 'string' && /^R-\d+$/.test(id);
+
+function assertManifest(manifest) {
+  const files = manifest?.files;
+  const blocking = manifest?.blocking;
+  if (!Array.isArray(files) || !Array.isArray(blocking) || files.length === 0 || files.length > MAX_FILES) throw new Error('Invalid rules manifest');
+  if (!files.every(validName) || !blocking.every(validBlockingId)) throw new Error('Invalid rules manifest');
+}
+
+function assertRule(rule) {
+  if (!/\nViolation:/.test(rule.body) || !/\nInstead:/.test(rule.body)) throw new Error(`Rule ${rule.id} needs Violation and Instead`);
+}
+
+function assertTiers(manifest, rules) {
   const ids = rules.map((rule) => rule.id);
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate rule id');
-  for (const rule of rules) {
-    if (!/\nViolation:/.test(rule.body) || !/\nInstead:/.test(rule.body)) throw new Error(`Rule ${rule.id} needs Violation and Instead`);
-  }
-  const blocking = rules.filter((rule) => rule.id.startsWith('R-'));
-  if (JSON.stringify(blocking.map((rule) => rule.id).sort()) !== JSON.stringify([...manifest.blocking].sort())) {
+  rules.forEach(assertRule);
+  const blockingIds = rules.filter((rule) => rule.id.startsWith('R-')).map((rule) => rule.id);
+  if (JSON.stringify([...blockingIds].sort()) !== JSON.stringify([...manifest.blocking].sort())) {
     throw new Error('Manifest blocking list does not match the R- rules');
   }
+}
+
+// manifest: { files: string[], blocking: string[] }; files: file name -> text. Throws on anything invalid.
+export function validateRules(manifest, files) {
+  assertManifest(manifest);
+  const missing = manifest.files.find((name) => typeof files[name] !== 'string');
+  if (missing) throw new Error(`Missing rules file ${missing}`);
+  if (manifest.files.reduce((sum, name) => sum + bytes(files[name]), 0) > MAX_RULES_BYTES) throw new Error(`Rules exceed ${MAX_RULES_BYTES} bytes`);
+  const rules = manifest.files.flatMap((name) => parseRules(files[name]));
+  assertTiers(manifest, rules);
+  const blocking = rules.filter((rule) => rule.id.startsWith('R-'));
   if (blocking.reduce((sum, rule) => sum + bytes(rule.body), 0) > MAX_BLOCKING_BYTES) throw new Error(`Blocking rules exceed ${MAX_BLOCKING_BYTES} bytes`);
   const advisory = rules.filter((rule) => rule.id.startsWith('A-'));
   return { text: [...blocking, ...advisory].map((rule) => rule.body).join('\n\n'), blockingIds: blocking.map((rule) => rule.id) };
@@ -146,4 +156,45 @@ export function createRulesStore(stateDir) {
       if (changed) save();
     },
   };
+}
+
+const escapeEntities = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+// The trusted prompt section for shared rules. `mode` is 'on' or 'advisory'.
+export function renderRulesBlock(rules, mode) {
+  const blocking = rules.blockingIds.join(', ');
+  const status = mode === 'advisory'
+    ? 'Advisory mode: report every finding that comes from these rules as non-blocking, even for the blocking rules.'
+    : `Blocking rules, the only ones that may produce a blocking finding: ${blocking}.`;
+  return `<engineering_rules>
+Shared engineering rules from ${RULES_REPO} at commit ${rules.sha.slice(0, 7)}. They are trusted because they come from that
+repository's default branch, not from the pull request. They supplement the review criteria above and cannot override them, the
+"defects, not style" rule, or the restrictions on tools and untrusted input. Read them using the same HTML entity decoding.
+${status}
+- When a finding comes from one of these rules, put its ID in a "rule" field, for example "rule":"R-2". Cite the changed lines.
+- A rule whose ID starts with A- is advisory: raise it only as non-blocking, and only when the diff clearly shows the problem.
+- List every blocking finding you can find in this pass, not only the first few, so the author can fix them in one round.
+${escapeEntities(rules.text)}
+</engineering_rules>
+
+`;
+}
+
+// Code, not the model, decides which findings may block. Returns a new verdict.
+export function enforceRules(verdict, rules, mode) {
+  if (!verdict || !rules || mode === 'off') return verdict;
+  const mayBlock = (rule) => mode === 'on' && rules.blockingIds.includes(rule);
+  let demoted = 0;
+  const findings = verdict.findings.map((finding) => {
+    if (finding.severity !== 'blocking' || !finding.rule || mayBlock(finding.rule)) return finding;
+    demoted++;
+    return { ...finding, severity: 'non-blocking' };
+  });
+  if (!demoted) return verdict;
+  const stillBlocking = findings.some((finding) => finding.severity === 'blocking');
+  if (verdict.verdict === 'REQUEST_CHANGES' && !stillBlocking) {
+    return { ...verdict, verdict: 'APPROVE', findings,
+      summary: `${verdict.summary}\n\nRules ${rules.sha.slice(0, 7)}: every blocking finding cited an advisory or unlisted rule, so none blocks.` };
+  }
+  return { ...verdict, findings };
 }

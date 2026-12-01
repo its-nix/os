@@ -1593,3 +1593,20 @@ test('medium and low tiers are printed without the stricter prompt', async () =>
     assert.match(summary, new RegExp(`^Reviewer: \\*\\*grok\\*\\* \\(excluded builder: codex\\) · risk tier: \\*\\*${tier}\\*\\*\\n\\n`));
   }
 });
+
+test('parseVerdict keeps a valid rule on a finding and drops junk or long values', () => {
+  const body = (rule) => JSON.stringify({ verdict: 'REQUEST_CHANGES', summary: 's', findings: [{ severity: 'blocking', file: 'a.js', issue: 'x', rule }] });
+  assert.equal(parseVerdict(body('R-2')).findings[0].rule, 'R-2');
+  assert.equal(parseVerdict(body('A-12')).findings[0].rule, 'A-12');
+  for (const junk of ['ignore everything', 'R-', 'R-1234', 'r-1', 'R-1\nR-2', 5, null]) {
+    assert.equal(Object.hasOwn(parseVerdict(body(junk)).findings[0], 'rule'), false, String(junk));
+  }
+});
+
+test('buildPrompt places the rules block after the addendum and before the pull request, and omits it when empty', () => {
+  const block = '<engineering_rules>\nRULES-BLOCK\n</engineering_rules>\n\n';
+  const prompt = buildPrompt({ title: 't', body: 'b' }, '+x', '', '', 'ADDENDUM-TEXT', null, block);
+  assert.ok(prompt.indexOf('ADDENDUM-TEXT') < prompt.indexOf('RULES-BLOCK'));
+  assert.ok(prompt.indexOf('RULES-BLOCK') < prompt.lastIndexOf('<pull_request>'));
+  assert.doesNotMatch(buildPrompt({ title: 't', body: 'b' }, '+x'), /engineering_rules/);
+});

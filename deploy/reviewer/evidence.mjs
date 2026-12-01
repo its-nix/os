@@ -99,7 +99,7 @@ export function normalizeFindings(findings) {
   return findings.map((finding) => ({ ...finding, id: findingId(finding) }));
 }
 export function renderFindings(findings) {
-  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${String(f.file ?? '').replace(/[\r\n]/g, ' ')}: ${String(f.issue ?? '').replace(/[\r\n]/g, ' ')} [${f.id}]`).join('\n');
+  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${typeof f.rule === 'string' && /^[RA]-\d{1,3}$/.test(f.rule) ? `[${f.rule}] ` : ''}${String(f.file ?? '').replace(/[\r\n]/g, ' ')}: ${String(f.issue ?? '').replace(/[\r\n]/g, ' ')} [${f.id}]`).join('\n');
 }
 export function renderResolutionStates(resolutions = []) {
   return resolutions.map((r) => `[${/^F-[a-f0-9]{16}$/.test(r.id ?? '') ? r.id : 'legacy'}] ${status(r.state, ['resolved', 'unresolved', 'disproved'])}: ${esc(r.evidence ?? '')}`).join('\n');
