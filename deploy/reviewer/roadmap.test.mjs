@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reviewOne, reviewRepository, reviewerWork, armReviewRequest, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
 import { loadTriggerState } from './triggers.mjs';
+import { createRulesStore } from './rules.mjs';
 import { planFileGroups } from './coverage.mjs';
 
 const NOW = Date.parse('2026-11-30T10:00:00Z');
@@ -289,4 +290,90 @@ test('a review started after the request covers it; one started before does not'
   const newer = fixture(pr, [run(NOW + 1)]);
   await armReviewRequest({ ...cfg, triggerState }, null, pr, newer.api);
   assert.equal(newer.runs.length, 1);
+});
+
+const KIT_RULES = ['### R-1 Tests', 'S.', 'Violation: v', 'Instead: i', '', '### R-2 No speculation', 'S.', 'Violation: v', 'Instead: i', '', '### A-1 SRP', 'S.', 'Violation: v', 'Instead: i', ''].join('\n');
+function kit(head = '1'.repeat(40)) {
+  const state = { head, down: false, calls: [] };
+  state.wrap = (f) => async (path, options) => {
+    if (!path.startsWith('/repos/its-nix/kit/')) return f.api(path, options);
+    state.calls.push(path);
+    if (state.down) throw Object.assign(new Error('down'), { status: 500 });
+    if (path.endsWith('/commits/HEAD')) return { sha: state.head };
+    const text = path.includes('/rules/manifest.json') ? JSON.stringify({ files: ['core.md'], blocking: ['R-1', 'R-2'] }) : KIT_RULES;
+    return { type: 'file', encoding: 'base64', size: Buffer.byteLength(text), content: Buffer.from(text).toString('base64') };
+  };
+  return state;
+}
+const rulesCfg = (t, mode) => { const dir = stateDir(t); return { ...cfg, stateDir: dir, rulesMode: mode, rulesStore: createRulesStore(dir) }; };
+const verdictRun = (verdict, findings, sink = {}) => async (_cmd, args) => { sink.prompt = args.at(-1); return { ok: true, out: JSON.stringify({ verdict, summary: 'because', findings }) }; };
+const cited = (rule) => [{ severity: 'blocking', file: 'a.js', issue: `breaks ${rule}`, rule }];
+const rev = (config, current, api, run) => reviewOne(config, null, current, { gh: api, now: () => NOW, collect, run });
+
+test('first review stores the rules sha and later pushes reuse it even if kit head moves', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'on'), sink = {};
+  await rev(c, pr, k.wrap(fixture(pr)), verdictRun('APPROVE', [], sink));
+  assert.match(sink.prompt, /<engineering_rules>/);
+  assert.ok(sink.prompt.includes('1111111'));
+  assert.equal(c.rulesStore.get(`${REPO}#${pr.number}`), '1'.repeat(40));
+  k.head = '2'.repeat(40);
+  const next = { ...pr, head: { ...pr.head, sha: 'd'.repeat(40) } };
+  await rev(c, next, k.wrap(fixture(next)), verdictRun('APPROVE', [], sink));
+  assert.ok(sink.prompt.includes('1111111') && !sink.prompt.includes('2222222'));
+});
+
+test('a kit change neither creates a check run nor invalidates an existing verdict', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'on'), f = fixture(pr, [approval]);
+  await rev(c, pr, k.wrap(f), async () => assert.fail('an existing verdict must not be reviewed again'));
+  assert.equal(f.runs.length, 1);
+  assert.equal(k.calls.length, 0);
+});
+
+test('kit down with no cache reviews without rules and says so in the summary', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'on'), f = fixture(pr), sink = {}; k.down = true;
+  await rev(c, pr, k.wrap(f), verdictRun('APPROVE', [], sink));
+  assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
+  assert.equal(f.runs.at(-1).conclusion, 'success');
+  assert.match(f.runs.at(-1).output.summary, /rules: unavailable/);
+});
+
+test('REVIEW_RULES=off sends no rules block and never calls kit', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'off'), sink = {};
+  await rev(c, pr, k.wrap(fixture(pr)), verdictRun('APPROVE', [], sink));
+  assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
+  assert.equal(k.calls.length, 0);
+});
+
+test('advisory mode never produces a rules-based failure', async (t) => {
+  const f = fixture(pr), c = rulesCfg(t, 'advisory');
+  await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('R-2')));
+  assert.equal(f.runs.at(-1).conclusion, 'success');
+  assert.match(f.runs.at(-1).output.summary, /non-blocking\*\* \[R-2\]/);
+});
+
+test('on mode fails the check on an R-2 finding and shows the rule and the rules sha', async (t) => {
+  const f = fixture(pr), c = rulesCfg(t, 'on');
+  await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('R-2')));
+  assert.equal(f.runs.at(-1).conclusion, 'failure');
+  assert.match(f.runs.at(-1).output.summary, /blocking\*\* \[R-2\] a\.js/);
+  assert.match(f.runs.at(-1).output.summary, /rules: 1111111/);
+});
+
+test('on mode demotes an advisory-rule finding so it cannot fail the check', async (t) => {
+  const f = fixture(pr), c = rulesCfg(t, 'on');
+  await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('A-1')));
+  assert.equal(f.runs.at(-1).conclusion, 'success');
+});
+
+test('closed PRs are pruned from the store for that repository only', async (t) => {
+  const c = rulesCfg(t, 'on'), f = fixture(pr);
+  c.rulesStore.set(`${REPO}#${pr.number}`, '1'.repeat(40));
+  c.rulesStore.set(`${REPO}#99`, '1'.repeat(40));
+  c.rulesStore.set('other/repo#1', '1'.repeat(40));
+  const api = kit().wrap(f);
+  const withComments = async (path, options) => (path.endsWith(`/issues/${pr.number}/comments`) ? [] : api(path, options));
+  await reviewRepository(c, null, repository, { gh: withComments, now: () => NOW, log: assert.fail, collect, run: verdictRun('APPROVE', []) });
+  assert.equal(c.rulesStore.get(`${REPO}#99`), undefined);
+  assert.equal(c.rulesStore.get(`${REPO}#${pr.number}`), '1'.repeat(40));
+  assert.equal(c.rulesStore.get('other/repo#1'), '1'.repeat(40));
 });

@@ -150,9 +150,10 @@ export function createRulesStore(stateDir) {
   return {
     get: (key) => map.get(key),
     set(key, sha) { map.set(key, sha); save(); },
-    prune(openKeys) {
+    // Drops entries of `repo` whose PR is no longer open. Other repositories' entries are left alone.
+    prune(openKeys, repo) {
       let changed = false;
-      for (const key of [...map.keys()]) if (!openKeys.has(key)) { map.delete(key); changed = true; }
+      for (const key of [...map.keys()]) if (key.startsWith(`${repo}#`) && !openKeys.has(key)) { map.delete(key); changed = true; }
       if (changed) save();
     },
   };
@@ -197,4 +198,21 @@ export function enforceRules(verdict, rules, mode) {
       summary: `${verdict.summary}\n\nRules ${rules.sha.slice(0, 7)}: every blocking finding cited an advisory or unlisted rule, so none blocks.` };
   }
   return { ...verdict, findings };
+}
+
+export const parseRulesMode = (value) => {
+  const mode = String(value ?? '').trim().toLowerCase();
+  return ['off', 'advisory', 'on'].includes(mode) ? mode : 'advisory';
+};
+
+// { mode, rules } for this PR, or null when rules are off. `rules` is null when none could be loaded.
+// The first review of a PR stores kit's sha; later pushes reuse it so a PR is judged by one rules version.
+export async function rulesForReview({ cfg, token, api, pr, now }) {
+  if (cfg.rulesMode !== 'on' && cfg.rulesMode !== 'advisory') return null;
+  const key = `${cfg.repo}#${pr.number}`;
+  const sticky = cfg.rulesStore?.get(key);
+  const rules = await loadRules({ api, token, stateDir: cfg.stateDir, now, sha: sticky,
+    log: () => cfg.lifecycle?.('error', { repo: cfg.repo, number: pr.number, head: pr.head.sha, errorCategory: 'upstream' }) });
+  if (rules && !sticky) cfg.rulesStore?.set(key, rules.sha);
+  return { mode: cfg.rulesMode, rules };
 }

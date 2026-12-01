@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createScheduler, createProviderLimiter } from './scheduler.mjs';
 import { reviewEligibility, resolvePolicySource, planFileGroups, orchestrateGroupReviews } from './coverage.mjs';
+import { renderRulesBlock, enforceRules, rulesForReview, parseRulesMode, createRulesStore } from './rules.mjs';
 import { collectEvidence, renderEvidence, EVIDENCE_INSTRUCTIONS, renderFindings, renderResolutionStates } from './evidence.mjs';
 import { parseReviewCommand, handleReviewComment, loadTriggerState, loadUnavailableProviders, categorizeProviderOutcome, movementRetry } from './triggers.mjs';
 import { createLifecycleLogger, compactBindingPart, eligibilityReason, publishVisibility, logBacklogHealth, errorCategory } from './observability.mjs';
@@ -886,7 +887,10 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     const collected = await collectEvidence({ repo: cfg.repo, token, pr, gh: api });
     evidence = `\n\n${EVIDENCE_INSTRUCTIONS}\n${renderEvidence(collected)}`;
   }
-  const makePrompt = (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk) + extra + evidence;
+  const rulesCtx = await rulesForReview({ cfg, token, api, pr, now: clock });
+  const rulesBlock = rulesCtx?.rules ? renderRulesBlock(rulesCtx.rules, rulesCtx.mode) : '';
+  const rulesNote = rulesCtx ? ` · rules: ${rulesCtx.rules ? rulesCtx.rules.sha.slice(0, 7) : 'unavailable'}` : '';
+  const makePrompt = (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, rulesBlock) + extra + evidence;
   let prompt = makePrompt(data.coverage ? '[Large diff: complete file groups are reviewed separately.]' : data.diff);
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES && evidence) { evidence = ''; prompt = makePrompt(data.coverage ? '[Large diff: file groups reviewed separately.]' : data.diff); }
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review in one pass; split the PR.');
@@ -951,10 +955,11 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     }
     if (latest.head.sha !== pr.head.sha) return finish('failure', 'Head moved', 'The PR head moved during review; the new head gets its own review.');
     if (protectedPaths.length && !approved()) return block();
+    verdict = enforceRules(verdict, rulesCtx?.rules, rulesCtx?.mode);
     const { conclusion, reason } = decide(verdict);
     const lines = renderFindings(verdict.findings) + (verdict.resolutions?.length ? `\n\nResolution states:\n${renderResolutionStates(verdict.resolutions)}` : '');
     return finish(conclusion, `${verdict.verdict} by ${provider}`,
-      `Reviewer: **${provider}** (excluded builder: ${excluded.join(', ') || 'none declared'})` +
+      `Reviewer: **${provider}** (excluded builder: ${excluded.join(', ') || 'none declared'})${rulesNote}` +
       (risk ? ` · risk tier: **${risk.tier}**${risk.tier === 'high' ? ` (${risk.hits.map((hit) => hit.id).join(', ')})` : ''}` : '') +
       `\n\n${reason}\n\n${lines}` +
       skipped() +
@@ -1208,6 +1213,7 @@ export async function reviewRepository(cfg, token, repository, deps = {}) {
   } else {
     // All bases are listed so the App can disarm PRs retargeted away from the default branch.
     for await (const batch of pages(`/repos/${repo}/pulls?state=open`, token, api)) prs.push(...batch);
+    repoCfg.rulesStore?.prune(new Set(prs.map((open) => `${repo}#${open.number}`)), repo);
   }
   const policies = new Map();
   for (const pr of prs) {
@@ -1534,6 +1540,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     timeoutMs: Number(process.env.REVIEW_TIMEOUT_MS || 600000),
     socketPath: process.env.REVIEW_WEBHOOK_SOCKET || '/run/nix-reviewer/webhook.sock',
     stateDir: process.env.REVIEW_STATE_DIR || '/var/lib/reviewer',
+    rulesMode: parseRulesMode(process.env.REVIEW_RULES),
     startedAt: Date.now(), visibility: true, evidence: true, lifecycle: createLifecycleLogger(),
     concurrency: Math.max(1, Math.min(4, Number(process.env.REVIEW_CONCURRENCY) || 3)),
   };
@@ -1543,6 +1550,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     cfg.osPolicy = parseProtectedPaths(readFileSync(new URL('./CODEOWNERS', import.meta.url), 'utf8'));
     cfg.cooldowns = loadCooldowns(cfg.stateDir);
     cfg.triggerState = loadTriggerState(cfg.stateDir);
+    cfg.rulesStore = createRulesStore(cfg.stateDir);
     cfg.unavailable = loadUnavailableProviders(cfg.stateDir);
     const sinceFile = join(cfg.stateDir, 'commands-since');
     try { cfg.commandSince = readFileSync(sinceFile, 'utf8').trim(); } catch (error) {

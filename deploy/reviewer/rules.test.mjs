@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RULES_REPO, MAX_RULES_BYTES, MAX_BLOCKING_BYTES, validateRules, loadRules, createRulesStore, renderRulesBlock, enforceRules } from './rules.mjs';
+import { RULES_REPO, MAX_RULES_BYTES, MAX_BLOCKING_BYTES, validateRules, loadRules, createRulesStore, renderRulesBlock, enforceRules, parseRulesMode } from './rules.mjs';
 
 const sha = (c) => c.repeat(40);
 const rule = (id, extra = '') => `### ${id} Title ${id}\nStatement ${id}.\nViolation: v\nInstead: i${extra}\n`;
@@ -126,15 +126,16 @@ test('a requested sha that cannot be fetched falls back to the newest cached rul
   assert.equal(rules.sha, sha('a'));
 });
 
-test('the store persists across instances and prune drops closed PRs', (t) => {
+test('the store persists across instances and prune drops that repository\'s closed PRs only', (t) => {
   const dir = stateDir(t);
   const first = createRulesStore(dir);
-  first.set('o/r#1', sha('a')); first.set('o/r#2', sha('b'));
+  first.set('o/r#1', sha('a')); first.set('o/r#2', sha('b')); first.set('x/y#1', sha('c'));
   const second = createRulesStore(dir);
   assert.equal(second.get('o/r#1'), sha('a'));
-  second.prune(new Set(['o/r#2']));
+  second.prune(new Set(['o/r#2']), 'o/r');
   assert.equal(createRulesStore(dir).get('o/r#1'), undefined);
   assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
+  assert.equal(createRulesStore(dir).get('x/y#1'), sha('c'), 'other repositories are untouched');
 });
 
 test('a corrupt store file is treated as empty', (t) => {
@@ -191,4 +192,9 @@ test('findings without a rule, a null verdict, no rules and mode off are untouch
   const cited = verdictOf('REQUEST_CHANGES', finding('blocking', 'A-2'));
   assert.deepEqual(enforceRules(cited, null, 'on'), cited);
   assert.deepEqual(enforceRules(cited, RULES, 'off'), cited);
+});
+
+test('parseRulesMode accepts off, advisory and on and defaults everything else to advisory', () => {
+  assert.deepEqual(['off', 'advisory', 'on', 'ON', ' on '].map(parseRulesMode), ['off', 'advisory', 'on', 'on', 'on']);
+  assert.deepEqual([undefined, '', 'enforce', 'true'].map(parseRulesMode), ['advisory', 'advisory', 'advisory', 'advisory']);
 });
