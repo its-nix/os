@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RULES_REPO, MAX_RULES_BYTES, MAX_BLOCKING_BYTES, validateRules, loadRules, createRulesStore } from './rules.mjs';
+
+const sha = (c) => c.repeat(40);
+const rule = (id, extra = '') => `### ${id} Title ${id}\nStatement ${id}.\nViolation: v\nInstead: i${extra}\n`;
+const core = (...ids) => `# Header\n\n${ids.map((id) => rule(id)).join('\n')}`;
+const MANIFEST = { files: ['core.md'], blocking: ['R-1'] };
+const FILES = { 'core.md': core('A-1', 'R-1') };
+const stateDir = (t) => { const dir = mkdtempSync(join(tmpdir(), 'rules-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+
+function kit({ head = sha('a'), manifest = MANIFEST, files = FILES } = {}) {
+  const state = { head, manifest, files, calls: [], down: null };
+  const b64 = (text) => Buffer.from(text).toString('base64');
+  state.api = async (path) => {
+    state.calls.push(path);
+    if (state.down) throw Object.assign(new Error('kit down'), { status: state.down });
+    if (path === `/repos/${RULES_REPO}/commits/HEAD`) return { sha: state.head };
+    const match = path.match(new RegExp(`^/repos/${RULES_REPO}/contents/rules/([^?]+)\\?ref=([0-9a-f]{40})$`));
+    if (!match) throw Object.assign(new Error(`unexpected ${path}`), { status: 404 });
+    const text = match[1] === 'manifest.json' ? JSON.stringify(state.manifest) : state.files[match[1]];
+    if (text === undefined) throw Object.assign(new Error('missing'), { status: 404 });
+    return { type: 'file', encoding: 'base64', size: Buffer.byteLength(text), content: b64(text) };
+  };
+  return state;
+}
+const headCalls = (k) => k.calls.filter((p) => p.endsWith('/commits/HEAD')).length;
+
+test('validateRules orders blocking before advisory', () => {
+  const { text, blockingIds } = validateRules(MANIFEST, FILES);
+  assert.deepEqual(blockingIds, ['R-1']);
+  assert.ok(text.indexOf('### R-1') >= 0 && text.indexOf('### R-1') < text.indexOf('### A-1'));
+  assert.doesNotMatch(text, /# Header/);
+});
+
+test('validateRules rejects a missing file', () => {
+  assert.throws(() => validateRules({ files: ['core.md', 'gone.md'], blocking: ['R-1'] }, FILES), /gone\.md/);
+});
+test('validateRules rejects duplicate ids', () => {
+  assert.throws(() => validateRules(MANIFEST, { 'core.md': core('R-1', 'R-1') }), /duplicate/i);
+});
+test('validateRules rejects a blocking list that differs from the R- headings', () => {
+  assert.throws(() => validateRules({ files: ['core.md'], blocking: ['R-1', 'R-9'] }, FILES), /blocking/i);
+  assert.throws(() => validateRules({ files: ['core.md'], blocking: [] }, FILES), /blocking/i);
+});
+test('validateRules rejects more than 12288 bytes total', () => {
+  const big = { 'core.md': core('R-1', 'A-1') + 'x'.repeat(MAX_RULES_BYTES) };
+  assert.throws(() => validateRules(MANIFEST, big), /12288|bytes/);
+});
+test('validateRules rejects blocking rules over 6144 bytes', () => {
+  const body = `### R-1 Big\nStatement.\nViolation: ${'x'.repeat(MAX_BLOCKING_BYTES)}\nInstead: i\n`;
+  assert.throws(() => validateRules(MANIFEST, { 'core.md': body }), /6144|blocking/);
+});
+test('validateRules rejects a rule without Violation or Instead', () => {
+  assert.throws(() => validateRules(MANIFEST, { 'core.md': '### R-1 Bare\nStatement only.\n' }), /Violation|Instead/);
+});
+
+test('loadRules fetches head then files and caches by sha', async (t) => {
+  const dir = stateDir(t), k = kit();
+  const rules = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  assert.equal(rules.sha, sha('a'));
+  assert.deepEqual(rules.blockingIds, ['R-1']);
+  assert.match(rules.text, /### R-1/);
+  assert.ok(k.calls.includes(`/repos/${RULES_REPO}/contents/rules/manifest.json?ref=${sha('a')}`));
+  assert.ok(existsSync(join(dir, 'rules', `${sha('a')}.json`)));
+});
+
+test('loadRules reuses the head within 5 minutes and refetches after', async (t) => {
+  const dir = stateDir(t), k = kit();
+  await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  k.head = sha('b');
+  const within = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 4 * 60_000 });
+  assert.equal(within.sha, sha('a'));
+  assert.equal(headCalls(k), 1);
+  const after = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 5 * 60_000 + 1 });
+  assert.equal(after.sha, sha('b'));
+  assert.equal(headCalls(k), 2);
+});
+
+test('loadRules with a sha fetches that sha and never asks for head', async (t) => {
+  const k = kit();
+  const rules = await loadRules({ api: k.api, token: 't', stateDir: stateDir(t), now: () => 0, sha: sha('c') });
+  assert.equal(rules.sha, sha('c'));
+  assert.equal(headCalls(k), 0);
+  assert.ok(k.calls.every((p) => !p.includes('/commits/') || p.includes(sha('c'))));
+});
+
+test('a cached sha is served without any API call', async (t) => {
+  const dir = stateDir(t), k = kit();
+  await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  const before = k.calls.length;
+  const again = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 1, sha: sha('a') });
+  assert.equal(again.sha, sha('a'));
+  assert.equal(k.calls.length, before);
+});
+
+test('kit 500 returns the last good rules and logs', async (t) => {
+  const dir = stateDir(t), k = kit(), logs = [];
+  await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  k.down = 500;
+  const rules = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 10 * 60_000, log: (m) => logs.push(m) });
+  assert.equal(rules.sha, sha('a'));
+  assert.equal(logs.length, 1);
+});
+
+test('kit 404 with an empty cache returns null', async (t) => {
+  const k = kit(); k.down = 404;
+  assert.equal(await loadRules({ api: k.api, token: 't', stateDir: stateDir(t), now: () => 0, log: () => {} }), null);
+});
+
+test('an invalid new sha falls back to the last good rules', async (t) => {
+  const dir = stateDir(t), k = kit();
+  await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  k.head = sha('b'); k.manifest = { files: ['core.md', 'gone.md'], blocking: ['R-1'] };
+  const rules = await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 10 * 60_000, log: () => {} });
+  assert.equal(rules.sha, sha('a'));
+});
+
+test('a requested sha that cannot be fetched falls back to the newest cached rules', async (t) => {
+  const dir = stateDir(t), k = kit();
+  await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
+  const rules = await loadRules({ api: async () => { throw Object.assign(new Error('x'), { status: 404 }); }, token: 't', stateDir: dir, now: () => 1, sha: sha('d'), log: () => {} });
+  assert.equal(rules.sha, sha('a'));
+});
+
+test('the store persists across instances and prune drops closed PRs', (t) => {
+  const dir = stateDir(t);
+  const first = createRulesStore(dir);
+  first.set('o/r#1', sha('a')); first.set('o/r#2', sha('b'));
+  const second = createRulesStore(dir);
+  assert.equal(second.get('o/r#1'), sha('a'));
+  second.prune(new Set(['o/r#2']));
+  assert.equal(createRulesStore(dir).get('o/r#1'), undefined);
+  assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
+});
+
+test('a corrupt store file is treated as empty', (t) => {
+  const dir = stateDir(t);
+  createRulesStore(dir).set('o/r#1', sha('a'));
+  writeFileSync(join(dir, 'pr-rules.json'), '{not json');
+  const store = createRulesStore(dir);
+  assert.equal(store.get('o/r#1'), undefined);
+  store.set('o/r#2', sha('b'));
+  assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
+});
