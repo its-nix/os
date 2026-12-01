@@ -161,4 +161,4 @@ mandatory prior-blocker carry-forward and merge gates remain in force.
 
 Run all service tests with `node --test deploy/reviewer/*.test.mjs`. Deployment copies every
 non-test runtime module and recreates the reviewer whenever one changes. Detailed module
-contracts are in OBSERVABILITY.md, SCHEDULER.md, TRIGGERS.md, EVIDENCE.md and COVERAGE.md.
+contracts are in OBSERVABILITY.md, SCHEDULER.md, TRIGGERS.md, EVIDENCE.md, COVERAGE.md and RULES.md.
