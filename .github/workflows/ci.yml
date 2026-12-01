@@ -214,7 +214,11 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.repository == 'its-nix/os' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name)
+    # high-stakes is skipped on main. Use verify's aggregate result instead of implicit success().
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      github.repository == 'its-nix/os' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name)
     runs-on: ubuntu-latest
     environment: vps
     permissions:
