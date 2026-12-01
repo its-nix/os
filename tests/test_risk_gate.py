@@ -241,6 +241,17 @@ def classify_step_script():
 class WorkflowStepTests(unittest.TestCase):
     """Run the real CI step against a scratch repository with a chosen base and head."""
 
+    def test_deploy_uses_explicit_status_after_skipped_high_stakes_ancestor(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  deploy:\n', 1)[1].split('    runs-on:', 1)[0]
+        self.assertIn('    needs: verify\n', job)
+        condition = ' '.join(job.split('    if: >-\n', 1)[1].split())
+        self.assertEqual(
+            "!cancelled() && needs.verify.result == 'success' && "
+            "github.repository == 'its-nix/os' && github.ref == 'refs/heads/main' && "
+            """contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name)""",
+            condition)
+
     def run_step(self, base_files, head_files, body):
         with tempfile.TemporaryDirectory() as directory:
             repo, temp = Path(directory, 'repo'), Path(directory, 'runner')
