@@ -120,11 +120,12 @@ test('an invalid new sha falls back to the last good rules', async (t) => {
   assert.equal(rules.sha, sha('a'));
 });
 
-test('a requested sha that cannot be fetched falls back to the newest cached rules', async (t) => {
-  const dir = stateDir(t), k = kit();
+test('a requested sha that cannot be fetched returns null and never substitutes another sha', async (t) => {
+  const dir = stateDir(t), k = kit(), logs = [];
   await loadRules({ api: k.api, token: 't', stateDir: dir, now: () => 0 });
-  const rules = await loadRules({ api: async () => { throw Object.assign(new Error('x'), { status: 404 }); }, token: 't', stateDir: dir, now: () => 1, sha: sha('d'), log: () => {} });
-  assert.equal(rules.sha, sha('a'));
+  const down = async () => { throw Object.assign(new Error('x'), { status: 404 }); };
+  assert.equal(await loadRules({ api: down, token: 't', stateDir: dir, now: () => 1, sha: sha('d'), log: (m) => logs.push(m) }), null);
+  assert.equal(logs.length, 1);
 });
 
 test('the store persists across instances and prune drops that repository\'s closed PRs only', (t) => {
@@ -176,9 +177,9 @@ test('rule tags that are not in the loaded rules are removed and the finding kee
   assert.ok(out.findings.every((f) => !Object.hasOwn(f, 'rule')));
   assert.equal(out.verdict, 'REQUEST_CHANGES');
 });
-test('a model APPROVE that lists an advisory finding as blocking is made consistent', () => {
+test('code never lowers a finding severity, even inside a model APPROVE', () => {
   const out = enforceRules(verdictOf('APPROVE', finding('blocking', 'A-1'), finding('blocking', 'R-1')), RULES);
-  assert.deepEqual(out.findings.map((f) => [f.severity, f.rule]), [['non-blocking', 'A-1'], ['blocking', 'R-1']]);
+  assert.deepEqual(out.findings.map((f) => [f.severity, f.rule]), [['blocking', 'A-1'], ['blocking', 'R-1']]);
   assert.equal(out.verdict, 'APPROVE');
 });
 test('code never turns a REQUEST_CHANGES verdict into APPROVE', () => {

@@ -329,8 +329,8 @@ test('a kit change neither creates a check run nor invalidates an existing verdi
   assert.equal(k.calls.length, 0);
 });
 
-test('kit down with no cache reviews without rules and says so in the summary', async (t) => {
-  const k = kit(), c = rulesCfg(t, 'on'), f = fixture(pr), sink = {}; k.down = true;
+test('advisory mode with kit down and no cache reviews without rules and says so in the summary', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'advisory'), f = fixture(pr), sink = {}; k.down = true;
   await rev(c, pr, k.wrap(f), verdictRun('APPROVE', [], sink));
   assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
   assert.equal(f.runs.at(-1).conclusion, 'success');
@@ -374,23 +374,54 @@ test('a real defect tagged with an advisory or invented rule still fails the che
   }
 });
 
-test('a model APPROVE that marks an advisory finding blocking still succeeds', async (t) => {
+test('a model APPROVE that marks an advisory finding blocking still fails the check', async (t) => {
   const f = fixture(pr), c = rulesCfg(t, 'on');
   await rev(c, pr, kit().wrap(f), verdictRun('APPROVE', cited('A-1')));
-  assert.equal(f.runs.at(-1).conclusion, 'success');
+  assert.equal(f.runs.at(-1).conclusion, 'failure');
 });
 
-test('rules that would push the prompt over the limit are dropped instead of making the PR unreviewable', async (t) => {
+test('a PR pinned to an unavailable rules sha is reviewed without rules, never under another sha', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'advisory'), sink = {};
+  await rev(c, { ...pr, head: { ...pr.head, sha: 'e'.repeat(40) } }, k.wrap(fixture(pr)), verdictRun('APPROVE', []));  // caches kit head 1111111
+  c.rulesStore.set(`${REPO}#${pr.number}`, '9'.repeat(40));
+  k.down = true;
+  const f = fixture(pr);
+  await rev(c, pr, k.wrap(f), verdictRun('APPROVE', [], sink));
+  assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
+  assert.match(f.runs.at(-1).output.summary, /rules: unavailable/);
+  assert.equal(c.rulesStore.get(`${REPO}#${pr.number}`), '9'.repeat(40));
+});
+
+test('on mode never approves without the rules: unavailable rules give a retryable failure and no model call', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'on'), f = fixture(pr); k.down = true; let retry;
+  await reviewOne(c, null, pr, { gh: k.wrap(f), now: () => NOW, collect, scheduleRetry: (due) => { retry = due; }, run: async () => assert.fail('the model must not run without the rules') });
+  assert.equal(f.runs.at(-1).conclusion, 'failure');
+  assert.equal(f.runs.at(-1).output.title, 'No reviewer available');
+  assert.match(f.runs.at(-1).output.summary, /engineering rules/i);
+  assert.ok(retry > NOW);
+});
+
+test('advisory mode drops rules that would push the prompt over the limit instead of making the PR unreviewable', async (t) => {
   const measure = {};
   await rev(rulesCfg(t, 'off'), pr, fixture(pr).api, verdictRun('APPROVE', [], measure));
   const baseline = Buffer.byteLength(measure.prompt);
   const big = { ...pr, body: 'x'.repeat(120_000 - baseline - 300) };
   const f = fixture(big), sink = {};
-  await rev(rulesCfg(t, 'on'), big, kit().wrap(f), verdictRun('APPROVE', [], sink));
+  await rev(rulesCfg(t, 'advisory'), big, kit().wrap(f), verdictRun('APPROVE', [], sink));
   assert.ok(sink.prompt, 'the model was still asked');
   assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
   assert.equal(f.runs.at(-1).conclusion, 'success');
   assert.match(f.runs.at(-1).output.summary, /rules: skipped \(size\)/);
+});
+
+test('on mode never drops the rules for size: the PR is reported as too large', async (t) => {
+  const measure = {};
+  await rev({ ...rulesCfg(t, 'off'), evidence: false }, pr, fixture(pr).api, verdictRun('APPROVE', [], measure));
+  const big = { ...pr, body: 'x'.repeat(120_000 - Buffer.byteLength(measure.prompt) - 300) };
+  const f = fixture(big);
+  await rev({ ...rulesCfg(t, 'on'), evidence: false }, big, kit().wrap(f), async () => assert.fail('the model must not run without the rules'));
+  assert.equal(f.runs.at(-1).conclusion, 'failure');
+  assert.equal(f.runs.at(-1).output.title, 'Not reviewable');
 });
 
 test('closed PRs are pruned from the store for that repository only', async (t) => {

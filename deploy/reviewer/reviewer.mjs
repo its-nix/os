@@ -891,14 +891,20 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   const rulesBlock = rulesCtx?.rules ? renderRulesBlock(rulesCtx.rules, rulesCtx.mode) : '';
   let rulesSkipped = false;
   const rulesNote = () => (rulesCtx ? ` · rules: ${rulesSkipped ? 'skipped (size)' : rulesCtx.rules ? rulesCtx.rules.sha.slice(0, 7) : 'unavailable'}` : '');
-  // Kit's rules must never make a reviewable PR unreviewable: past the size limit they are dropped first.
+  // Advisory rules never make a reviewable PR unreviewable: past the size limit they are dropped. In on mode the
+  // blocking rules are part of the review, so they are never dropped; the PR is reported as too large instead.
   const makePrompt = (diff, extra = '') => {
     const build = (rules) => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, rules) + extra + evidence;
     const full = build(rulesBlock);
-    if (!rulesBlock || Buffer.byteLength(full) <= MAX_PROMPT_BYTES) return full;
+    if (!rulesBlock || rulesCtx.mode === 'on' || Buffer.byteLength(full) <= MAX_PROMPT_BYTES) return full;
     rulesSkipped = true;
     return build('');
   };
+  if (rulesCtx?.mode === 'on' && !rulesCtx.rules) {
+    const unavailable = await finish('failure', RETRYABLE, 'The shared engineering rules could not be loaded from kit, so this review is retried automatically instead of passing without them.');
+    deps.scheduleRetry?.(clock() + RETRY_AFTER_MS);
+    return unavailable;
+  }
   let prompt = makePrompt(data.coverage ? '[Large diff: complete file groups are reviewed separately.]' : data.diff);
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES && evidence) { evidence = ''; prompt = makePrompt(data.coverage ? '[Large diff: file groups reviewed separately.]' : data.diff); }
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review in one pass; split the PR.');

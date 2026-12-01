@@ -118,8 +118,21 @@ async function fetchRules(api, token, sha) {
   return validateRules(manifest, files);
 }
 
-// Returns the rules for `sha` (or kit's current head), the newest valid cached rules if kit cannot be used,
-// or null when nothing valid exists. Never throws: a kit problem must not fail a review.
+function cacheRules(stateDir, sha, now, rules) {
+  try {
+    mkdirSync(cacheDir(stateDir), { recursive: true, mode: 0o700 });
+    atomicWrite(join(cacheDir(stateDir), `${sha}.json`), JSON.stringify({ sha, savedAt: now(), ...rules }));
+  } catch { /* an unwritable cache only costs a refetch */ }
+}
+
+// A PR pinned to a sha is never reviewed under a different one; only an unpinned request falls back.
+function fallbackRules(stateDir, sha) {
+  const fallback = sha === undefined ? newestCached(stateDir) : null;
+  return fallback ? result(fallback) : null;
+}
+
+// Returns the rules for `sha` (or kit's current head), the newest valid cached rules if an unpinned request cannot
+// use kit, or null when nothing valid exists. Never throws: a kit problem must not crash a review.
 export async function loadRules({ api, token, stateDir, now = Date.now, log = console.error, sha }) {
   try {
     if (sha !== undefined && !SHA.test(sha)) throw new Error('Invalid rules sha');
@@ -127,15 +140,11 @@ export async function loadRules({ api, token, stateDir, now = Date.now, log = co
     const cached = readCached(stateDir, target);
     if (cached) return result(cached);
     const rules = await fetchRules(api, token, target);
-    try {
-      mkdirSync(cacheDir(stateDir), { recursive: true, mode: 0o700 });
-      atomicWrite(join(cacheDir(stateDir), `${target}.json`), JSON.stringify({ sha: target, savedAt: now(), ...rules }));
-    } catch { /* an unwritable cache only costs a refetch */ }
+    cacheRules(stateDir, target, now, rules);
     return { sha: target, ...rules };
   } catch (error) {
-    log(`rules: using last good rules: ${String(error?.message ?? error).slice(0, 200)}`);
-    const fallback = newestCached(stateDir);
-    return fallback ? result(fallback) : null;
+    log(`rules: could not load rules: ${String(error?.message ?? error).slice(0, 200)}`);
+    return fallbackRules(stateDir, sha);
   }
 }
 
@@ -182,19 +191,12 @@ ${escapeEntities(rules.text)}
 `;
 }
 
-// Code keeps the model honest without ever making a review easier to pass: a rule tag that is not in the loaded
-// rules is removed (the finding keeps its severity), and only a model APPROVE that lists an advisory (A-) finding
-// as blocking is made consistent. A REQUEST_CHANGES verdict is never changed. Returns a new verdict.
+// Code never makes a review easier to pass: it only removes a rule tag that is not in the loaded rules, so a
+// made-up ID is never shown as if a rule backed it. Severities and verdicts are the model's alone. Returns a new verdict.
 export function enforceRules(verdict, rules) {
   if (!verdict) return verdict;
-  const advisory = new Set(rules?.advisoryIds ?? []);
-  const known = new Set([...(rules?.blockingIds ?? []), ...advisory]);
-  const approved = verdict.verdict === 'APPROVE';
-  const findings = verdict.findings.map(({ rule, ...finding }) => {
-    if (!rule || !known.has(rule)) return finding;
-    const demote = approved && finding.severity === 'blocking' && advisory.has(rule);
-    return { ...finding, rule, severity: demote ? 'non-blocking' : finding.severity };
-  });
+  const known = new Set([...(rules?.blockingIds ?? []), ...(rules?.advisoryIds ?? [])]);
+  const findings = verdict.findings.map(({ rule, ...finding }) => (rule && known.has(rule) ? { ...finding, rule } : finding));
   return { ...verdict, findings };
 }
 

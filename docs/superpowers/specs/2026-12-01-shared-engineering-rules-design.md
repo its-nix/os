@@ -187,10 +187,15 @@ every later push -> same sha -> same rules
 - Hermes instructions gap (section 2).
 - Where per-PR rules SHA is stored if the state directory is lost: fallback is latest valid rules.
 
-## Amendment after the whole-branch review (2026-12-01)
+## Amendment after review (2026-12-01)
 
-Code enforcement is fail-closed: it never changes a REQUEST_CHANGES verdict, removes rule tags that are not in
-the loaded rules, and only demotes an advisory finding the model listed as blocking inside a verdict that is
-already APPROVE. Advisory mode is a prompt-level observation mode and does not change outcomes. Rules that
-would exceed the prompt size limit are dropped for that review. This replaces the earlier idea that code
-demotes findings and flips verdicts, which could approve a real defect.
+Reviews of the implementation (a whole-branch review and the independent reviewer) changed the design:
+
+- **Code never makes a review easier to pass.** It only removes a rule tag that is not in the loaded rules.
+  Severities and verdicts are the model's alone. The earlier idea that code demotes findings or flips
+  REQUEST_CHANGES to APPROVE could approve a real defect and was dropped. `advisory` mode is prompt-only.
+- **A pinned PR is never reviewed under a different rules SHA.** If its SHA cannot be read, rules are
+  unavailable for that review.
+- **`on` mode fails closed.** Unavailable rules give a retryable failure; rules are never dropped for size
+  (the PR is reported as too large). `advisory` mode proceeds without rules and drops them for size.
+- A rollback plan is part of `deploy/reviewer/RULES.md`.
