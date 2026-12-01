@@ -199,3 +199,5 @@ Reviews of the implementation (a whole-branch review and the independent reviewe
 - **`on` mode fails closed.** Unavailable rules give a retryable failure; rules are never dropped for size
   (the PR is reported as too large). `advisory` mode proceeds without rules and drops them for size.
 - A rollback plan is part of `deploy/reviewer/RULES.md`.
+- **In `on` mode a PR's pin must be persisted before its rules count**, cached rules entries must be complete, and
+  the enforcement mode (not the SHA) is part of the verdict binding, so enabling `on` re-reviews once.

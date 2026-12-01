@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RULES_REPO, MAX_RULES_BYTES, MAX_BLOCKING_BYTES, validateRules, loadRules, createRulesStore, renderRulesBlock, enforceRules, parseRulesMode } from './rules.mjs';
@@ -140,14 +140,39 @@ test('the store persists across instances and prune drops that repository\'s clo
   assert.equal(createRulesStore(dir).get('x/y#1'), sha('c'), 'other repositories are untouched');
 });
 
-test('a corrupt store file is treated as empty', (t) => {
+test('a corrupt store file is reported unhealthy and holds no pins', (t) => {
   const dir = stateDir(t);
   createRulesStore(dir).set('o/r#1', sha('a'));
   writeFileSync(join(dir, 'pr-rules.json'), '{not json');
   const store = createRulesStore(dir);
+  assert.equal(store.healthy, false);
   assert.equal(store.get('o/r#1'), undefined);
-  store.set('o/r#2', sha('b'));
-  assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
+  assert.equal(createRulesStore(stateDir(t)).healthy, true, 'a missing file is a healthy empty store');
+});
+test('a failed pin write returns false and leaves no pin behind', (t) => {
+  const store = createRulesStore(join(stateDir(t), 'missing-directory'));
+  assert.equal(store.healthy, true);
+  assert.equal(store.set('o/r#1', sha('a')), false);
+  assert.equal(store.get('o/r#1'), undefined);
+});
+test('a successful pin write returns true', (t) => {
+  assert.equal(createRulesStore(stateDir(t)).set('o/r#1', sha('a')), true);
+});
+
+test('a malformed cached entry for the requested sha is ignored and never served', async (t) => {
+  const dir = stateDir(t);
+  mkdirSync(join(dir, 'rules'));
+  for (const bad of [{ text: '', blockingIds: [], advisoryIds: [] }, { text: 'no headings', blockingIds: ['R-1'], advisoryIds: [] },
+    { text: 'x'.repeat(MAX_RULES_BYTES + 1), blockingIds: ['R-1'], advisoryIds: [] }, { text: '### R-1 T\n', blockingIds: [], advisoryIds: [] }]) {
+    writeFileSync(join(dir, 'rules', `${sha('d')}.json`), JSON.stringify({ sha: sha('d'), savedAt: 1, ...bad }));
+    const down = async () => { throw Object.assign(new Error('x'), { status: 500 }); };
+    assert.equal(await loadRules({ api: down, token: 't', stateDir: dir, now: () => 2, sha: sha('d'), log: () => {} }), null);
+    const rules = await loadRules({ api: kit().api, token: 't', stateDir: dir, now: () => 3, sha: sha('d') });
+    assert.deepEqual(rules.blockingIds, ['R-1']);
+  }
+});
+test('validateRules rejects a rulebook with no blocking rules', () => {
+  assert.throws(() => validateRules({ files: ['core.md'], blocking: [] }, { 'core.md': core('A-1') }), /blocking/i);
 });
 
 const RULES = { sha: sha('a'), text: '### R-1 <b>Tests</b>\nStatement.', blockingIds: ['R-1', 'R-2'], advisoryIds: ['A-1', 'A-2'] };

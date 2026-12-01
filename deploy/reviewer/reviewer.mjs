@@ -597,7 +597,10 @@ export async function loadRepoPolicy(cfg, token, baseSha, api = gh) {
     }
     policy = parseRepoCodeowners(codeowners ?? '');
   }
-  return addendum ? { ...policy, addendum, version: policy.version + ':addendum:' + createHash('sha256').update(addendum).digest('hex') } : policy;
+  // Enforcement mode is part of the binding (never the rules sha): a verdict from before on mode was enabled must be
+  // reviewed again under the blocking rules, while a kit change re-reviews nothing.
+  const withMode = cfg.rulesMode === 'on' ? { ...policy, version: `${policy.version}:rules-on` } : policy;
+  return addendum ? { ...withMode, addendum, version: withMode.version + ':addendum:' + createHash('sha256').update(addendum).digest('hex') } : withMode;
 }
 
 const CLI_UID = Number(process.env.REVIEW_CLI_UID || 10010);

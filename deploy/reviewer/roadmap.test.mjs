@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { reviewOne, reviewRepository, reviewerWork, armReviewRequest, mergePrivate, parseProtectedPaths, loadCooldowns } from './reviewer.mjs';
 import { loadTriggerState } from './triggers.mjs';
 import { createRulesStore } from './rules.mjs';
+import { mkdirSync, writeFileSync as writeFile } from 'node:fs';
 import { planFileGroups } from './coverage.mjs';
 
 const NOW = Date.parse('2026-11-30T10:00:00Z');
@@ -422,6 +423,47 @@ test('on mode never drops the rules for size: the PR is reported as too large', 
   await rev({ ...rulesCfg(t, 'on'), evidence: false }, big, kit().wrap(f), async () => assert.fail('the model must not run without the rules'));
   assert.equal(f.runs.at(-1).conclusion, 'failure');
   assert.equal(f.runs.at(-1).output.title, 'Not reviewable');
+});
+
+const noModel = () => async () => assert.fail('the model must not run without a persisted pin and the rules');
+const retryable = (f) => { assert.equal(f.runs.at(-1).conclusion, 'failure'); assert.equal(f.runs.at(-1).output.title, 'No reviewer available'); };
+
+test('on mode: a failed first pin write gives a retryable failure and no model call', async (t) => {
+  const c = { ...rulesCfg(t, 'on'), rulesStore: createRulesStore(join(stateDir(t), 'missing')) }, f = fixture(pr);
+  await rev(c, pr, kit().wrap(f), noModel());
+  retryable(f);
+});
+test('on mode: an unreadable pin store gives a retryable failure and no model call', async (t) => {
+  const c = rulesCfg(t, 'on'), f = fixture(pr);
+  writeFile(join(c.stateDir, 'pr-rules.json'), '{not json');
+  c.rulesStore = createRulesStore(c.stateDir);
+  await rev(c, pr, kit().wrap(f), noModel());
+  retryable(f);
+});
+test('advisory mode still reviews with the rules when the pin cannot be written', async (t) => {
+  const c = { ...rulesCfg(t, 'advisory'), rulesStore: createRulesStore(join(stateDir(t), 'missing')) }, sink = {};
+  await rev(c, pr, kit().wrap(fixture(pr)), verdictRun('APPROVE', [], sink));
+  assert.match(sink.prompt, /<engineering_rules>/);
+});
+test('on mode: a pin to a malformed cached rules entry with kit down is retryable, not approved', async (t) => {
+  const k = kit(), c = rulesCfg(t, 'on'), f = fixture(pr); k.down = true;
+  mkdirSync(join(c.stateDir, 'rules'));
+  writeFile(join(c.stateDir, 'rules', `${'9'.repeat(40)}.json`), JSON.stringify({ sha: '9'.repeat(40), savedAt: 1, text: '', blockingIds: [], advisoryIds: [] }));
+  c.rulesStore.set(`${REPO}#${pr.number}`, '9'.repeat(40));
+  await rev(c, pr, k.wrap(f), noModel());
+  retryable(f);
+});
+
+test('approvals made in advisory mode are not reused once on mode is enabled', async (t) => {
+  const dir = stateDir(t), f = fixture(pr), k = kit(); let asked = 0;
+  const api = k.wrap(f);
+  const withComments = async (path, options) => (path.endsWith(`/issues/${pr.number}/comments`) ? [] : api(path, options));
+  const sweep = (mode) => reviewRepository({ ...cfg, stateDir: dir, rulesMode: mode, rulesStore: createRulesStore(dir) }, null, repository,
+    { gh: withComments, now: () => NOW, log: assert.fail, collect, run: async () => { asked++; return approve(); } });
+  await sweep('advisory'); assert.equal(asked, 1);
+  await sweep('advisory'); assert.equal(asked, 1, 'the advisory verdict is reused');
+  await sweep('on'); assert.equal(asked, 2, 'enabling on mode requires an enforced review');
+  await sweep('on'); assert.equal(asked, 2, 'and that verdict is then reused');
 });
 
 test('closed PRs are pruned from the store for that repository only', async (t) => {
