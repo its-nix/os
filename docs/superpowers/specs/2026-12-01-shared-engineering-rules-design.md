@@ -140,16 +140,16 @@ New module `deploy/reviewer/rules.mjs`, wired into `reviewOne`:
    and log an `error` lifecycle event. Never skip the rules and never fail the review for this reason. If
    no cached version exists yet, review without the rules block and say so in the summary.
 6. **Prompt.** A new `<engineering_rules>` block in the trusted policy section, with instructions:
-   - Blocking findings only for rules listed as blocking, and each must carry the rule ID and changed
-     lines. Anything else is non-blocking.
+   - Blocking findings from rules only for rules listed as blocking, and each carries the rule ID and changed
+     lines. Advisory (`A-`) rules never justify requesting changes alone.
    - List **every** blocking finding found in the diff in this pass, not only the first few.
    - Advisory principles produce non-blocking findings only, and only when the diff clearly shows them.
    - The existing "defects, not style" line, the untrusted-input rules, and the founder-accepted-risk
      rules are unchanged and win over the rules block.
 7. **Findings carry `rule`.** `parseVerdict` accepts an optional `rule` (`R-<n>`) per finding. Summaries
    and check output show it, and show `rules: <kit sha7>` so any rejection is traceable.
-8. **Kill switch.** `REVIEW_RULES=off|advisory|on` in reviewer config. `advisory` demotes everything to
-   non-blocking. Rollback of a bad rule is a revert in kit.
+8. **Kill switch.** `REVIEW_RULES=off|advisory|on` in reviewer config. `advisory` tells the model the rules add no
+   blocking grounds. Rollback of a bad rule is a revert in kit.
 
 ### 4. Data flow
 
@@ -186,3 +186,11 @@ every later push -> same sha -> same rules
 - Whether the advisory tier shows in the GitHub check summary or only in the review log.
 - Hermes instructions gap (section 2).
 - Where per-PR rules SHA is stored if the state directory is lost: fallback is latest valid rules.
+
+## Amendment after the whole-branch review (2026-12-01)
+
+Code enforcement is fail-closed: it never changes a REQUEST_CHANGES verdict, removes rule tags that are not in
+the loaded rules, and only demotes an advisory finding the model listed as blocking inside a verdict that is
+already APPROVE. Advisory mode is a prompt-level observation mode and does not change outcomes. Rules that
+would exceed the prompt size limit are dropped for that review. This replaces the earlier idea that code
+demotes findings and flips verdicts, which could approve a real defect.

@@ -21,11 +21,14 @@ The reviewer and every implementer use one rulebook, written only in `its-nix/ki
 
 ## Tiers
 
-- `R-n` rules are blocking. A finding must carry `"rule":"R-n"` and cite changed lines.
-- `A-n` rules are advisory. Findings citing them are always non-blocking.
-- Code enforces this (`enforceRules`): a blocking finding that cites an `A-` or unlisted rule is demoted. If
-  every blocking finding is demoted, the verdict becomes APPROVE.
-- Findings without a `rule` are ordinary defect findings and are not touched.
+- `R-n` rules are blocking. A finding that comes from one carries `"rule":"R-n"` and cites changed lines.
+- `A-n` rules are advisory. The model is told never to request changes because of one alone.
+- Code never makes a review easier to pass. `enforceRules` removes a `rule` tag that is not in the loaded rules
+  (the finding keeps its severity), and when the model's verdict is already APPROVE it turns an advisory (`A-`)
+  finding it listed as blocking into non-blocking. A REQUEST_CHANGES verdict is never changed.
+- A real defect that breaks behavior, security or data is reported without a rule tag and blocks as before. The
+  base criteria (including "keeps or adds tests for changed behavior") are unchanged by the rules.
+- If rules would push the prompt over the size limit they are dropped for that review (`rules: skipped (size)`).
 
 ## Configuration
 
@@ -34,8 +37,8 @@ The reviewer and every implementer use one rulebook, written only in `its-nix/ki
 | Value | Effect |
 |---|---|
 | `off` | No rules are fetched or sent. |
-| `advisory` | Rules are sent; every finding that cites a rule is non-blocking. Use this to observe. |
-| `on` | `R-` rules may block. |
+| `advisory` | Rules are sent and the model is told they add no blocking grounds. Use this to observe. |
+| `on` | The model may block on `R-` rules. |
 
 ## Adding or changing rules
 

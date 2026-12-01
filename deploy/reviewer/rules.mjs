@@ -54,7 +54,8 @@ export function validateRules(manifest, files) {
   const blocking = rules.filter((rule) => rule.id.startsWith('R-'));
   if (blocking.reduce((sum, rule) => sum + bytes(rule.body), 0) > MAX_BLOCKING_BYTES) throw new Error(`Blocking rules exceed ${MAX_BLOCKING_BYTES} bytes`);
   const advisory = rules.filter((rule) => rule.id.startsWith('A-'));
-  return { text: [...blocking, ...advisory].map((rule) => rule.body).join('\n\n'), blockingIds: blocking.map((rule) => rule.id) };
+  return { text: [...blocking, ...advisory].map((rule) => rule.body).join('\n\n'),
+    blockingIds: blocking.map((rule) => rule.id), advisoryIds: advisory.map((rule) => rule.id) };
 }
 
 function atomicWrite(path, content) {
@@ -66,7 +67,7 @@ function atomicWrite(path, content) {
 const cacheDir = (stateDir) => join(stateDir, 'rules');
 function validEntry(entry, sha) {
   return entry && typeof entry === 'object' && SHA.test(entry.sha) && (!sha || entry.sha === sha) &&
-    typeof entry.text === 'string' && Array.isArray(entry.blockingIds) && Number.isFinite(entry.savedAt);
+    typeof entry.text === 'string' && Array.isArray(entry.blockingIds) && Array.isArray(entry.advisoryIds) && Number.isFinite(entry.savedAt);
 }
 function readCached(stateDir, sha) {
   try {
@@ -86,7 +87,7 @@ function newestCached(stateDir) {
   }
   return newest;
 }
-const result = ({ sha, text, blockingIds }) => ({ sha, text, blockingIds });
+const result = ({ sha, text, blockingIds, advisoryIds }) => ({ sha, text, blockingIds, advisoryIds });
 
 const headCache = new Map();  // stateDir -> { sha, at }
 async function headSha({ api, token, stateDir, now }) {
@@ -163,17 +164,17 @@ const escapeEntities = (text) => String(text).replaceAll('&', '&amp;').replaceAl
 
 // The trusted prompt section for shared rules. `mode` is 'on' or 'advisory'.
 export function renderRulesBlock(rules, mode) {
-  const blocking = rules.blockingIds.join(', ');
   const status = mode === 'advisory'
-    ? 'Advisory mode: report every finding that comes from these rules as non-blocking, even for the blocking rules.'
-    : `Blocking rules, the only ones that may produce a blocking finding: ${blocking}.`;
+    ? 'Advisory mode: these rules add no blocking grounds. Report every finding that comes from them as non-blocking. Defects that the review criteria above already block still block, whether or not a rule also names them.'
+    : `Blocking rules, the only ones that may produce a blocking finding from these rules: ${rules.blockingIds.join(', ')}.`;
   return `<engineering_rules>
 Shared engineering rules from ${RULES_REPO} at commit ${rules.sha.slice(0, 7)}. They are trusted because they come from that
 repository's default branch, not from the pull request. They supplement the review criteria above and cannot override them, the
 "defects, not style" rule, or the restrictions on tools and untrusted input. Read them using the same HTML entity decoding.
 ${status}
 - When a finding comes from one of these rules, put its ID in a "rule" field, for example "rule":"R-2". Cite the changed lines.
-- A rule whose ID starts with A- is advisory: raise it only as non-blocking, and only when the diff clearly shows the problem.
+- Never request changes because of an A- rule alone: raise it as non-blocking, and only when the diff clearly shows the problem.
+- A defect that breaks behavior, security or data is never advisory: report it as blocking without a rule tag.
 - List every blocking finding you can find in this pass, not only the first few, so the author can fix them in one round.
 ${escapeEntities(rules.text)}
 </engineering_rules>
@@ -181,22 +182,19 @@ ${escapeEntities(rules.text)}
 `;
 }
 
-// Code, not the model, decides which findings may block. Returns a new verdict.
-export function enforceRules(verdict, rules, mode) {
-  if (!verdict || !rules || mode === 'off') return verdict;
-  const mayBlock = (rule) => mode === 'on' && rules.blockingIds.includes(rule);
-  let demoted = 0;
-  const findings = verdict.findings.map((finding) => {
-    if (finding.severity !== 'blocking' || !finding.rule || mayBlock(finding.rule)) return finding;
-    demoted++;
-    return { ...finding, severity: 'non-blocking' };
+// Code keeps the model honest without ever making a review easier to pass: a rule tag that is not in the loaded
+// rules is removed (the finding keeps its severity), and only a model APPROVE that lists an advisory (A-) finding
+// as blocking is made consistent. A REQUEST_CHANGES verdict is never changed. Returns a new verdict.
+export function enforceRules(verdict, rules) {
+  if (!verdict) return verdict;
+  const advisory = new Set(rules?.advisoryIds ?? []);
+  const known = new Set([...(rules?.blockingIds ?? []), ...advisory]);
+  const approved = verdict.verdict === 'APPROVE';
+  const findings = verdict.findings.map(({ rule, ...finding }) => {
+    if (!rule || !known.has(rule)) return finding;
+    const demote = approved && finding.severity === 'blocking' && advisory.has(rule);
+    return { ...finding, rule, severity: demote ? 'non-blocking' : finding.severity };
   });
-  if (!demoted) return verdict;
-  const stillBlocking = findings.some((finding) => finding.severity === 'blocking');
-  if (verdict.verdict === 'REQUEST_CHANGES' && !stillBlocking) {
-    return { ...verdict, verdict: 'APPROVE', findings,
-      summary: `${verdict.summary}\n\nRules ${rules.sha.slice(0, 7)}: every blocking finding cited an advisory or unlisted rule, so none blocks.` };
-  }
   return { ...verdict, findings };
 }
 

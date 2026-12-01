@@ -344,11 +344,11 @@ test('REVIEW_RULES=off sends no rules block and never calls kit', async (t) => {
   assert.equal(k.calls.length, 0);
 });
 
-test('advisory mode never produces a rules-based failure', async (t) => {
+test('advisory mode leaves the model verdict alone and shows the rule tag', async (t) => {
   const f = fixture(pr), c = rulesCfg(t, 'advisory');
   await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('R-2')));
-  assert.equal(f.runs.at(-1).conclusion, 'success');
-  assert.match(f.runs.at(-1).output.summary, /non-blocking\*\* \[R-2\]/);
+  assert.equal(f.runs.at(-1).conclusion, 'failure', 'rules never turn a model REQUEST_CHANGES into success');
+  assert.match(f.runs.at(-1).output.summary, /blocking\*\* \[R-2\] a\.js/);
 });
 
 test('on mode fails the check on an R-2 finding and shows the rule and the rules sha', async (t) => {
@@ -359,10 +359,38 @@ test('on mode fails the check on an R-2 finding and shows the rule and the rules
   assert.match(f.runs.at(-1).output.summary, /rules: 1111111/);
 });
 
-test('on mode demotes an advisory-rule finding so it cannot fail the check', async (t) => {
+test('a missing-test defect is still blocked in advisory mode even when tagged R-1', async (t) => {
+  const f = fixture(pr), c = rulesCfg(t, 'advisory');
+  await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('R-1')));
+  assert.equal(f.runs.at(-1).conclusion, 'failure');
+});
+
+test('a real defect tagged with an advisory or invented rule still fails the check', async (t) => {
+  for (const rule of ['A-1', 'R-9']) {
+    const f = fixture(pr), c = rulesCfg(t, 'on');
+    await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited(rule)));
+    assert.equal(f.runs.at(-1).conclusion, 'failure', rule);
+    assert.doesNotMatch(f.runs.at(-1).output.summary, /\[R-9\]/);
+  }
+});
+
+test('a model APPROVE that marks an advisory finding blocking still succeeds', async (t) => {
   const f = fixture(pr), c = rulesCfg(t, 'on');
-  await rev(c, pr, kit().wrap(f), verdictRun('REQUEST_CHANGES', cited('A-1')));
+  await rev(c, pr, kit().wrap(f), verdictRun('APPROVE', cited('A-1')));
   assert.equal(f.runs.at(-1).conclusion, 'success');
+});
+
+test('rules that would push the prompt over the limit are dropped instead of making the PR unreviewable', async (t) => {
+  const measure = {};
+  await rev(rulesCfg(t, 'off'), pr, fixture(pr).api, verdictRun('APPROVE', [], measure));
+  const baseline = Buffer.byteLength(measure.prompt);
+  const big = { ...pr, body: 'x'.repeat(120_000 - baseline - 300) };
+  const f = fixture(big), sink = {};
+  await rev(rulesCfg(t, 'on'), big, kit().wrap(f), verdictRun('APPROVE', [], sink));
+  assert.ok(sink.prompt, 'the model was still asked');
+  assert.doesNotMatch(sink.prompt, /<engineering_rules>/);
+  assert.equal(f.runs.at(-1).conclusion, 'success');
+  assert.match(f.runs.at(-1).output.summary, /rules: skipped \(size\)/);
 });
 
 test('closed PRs are pruned from the store for that repository only', async (t) => {

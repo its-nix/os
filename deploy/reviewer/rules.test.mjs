@@ -32,6 +32,7 @@ const headCalls = (k) => k.calls.filter((p) => p.endsWith('/commits/HEAD')).leng
 test('validateRules orders blocking before advisory', () => {
   const { text, blockingIds } = validateRules(MANIFEST, FILES);
   assert.deepEqual(blockingIds, ['R-1']);
+  assert.deepEqual(validateRules(MANIFEST, FILES).advisoryIds, ['A-1']);
   assert.ok(text.indexOf('### R-1') >= 0 && text.indexOf('### R-1') < text.indexOf('### A-1'));
   assert.doesNotMatch(text, /# Header/);
 });
@@ -148,7 +149,7 @@ test('a corrupt store file is treated as empty', (t) => {
   assert.equal(createRulesStore(dir).get('o/r#2'), sha('b'));
 });
 
-const RULES = { sha: sha('a'), text: '### R-1 <b>Tests</b>\nStatement.', blockingIds: ['R-1', 'R-2'] };
+const RULES = { sha: sha('a'), text: '### R-1 <b>Tests</b>\nStatement.', blockingIds: ['R-1', 'R-2'], advisoryIds: ['A-1', 'A-2'] };
 const finding = (severity, rule, file = 'a.js') => ({ severity, file, issue: `issue ${rule ?? 'plain'}`, ...(rule ? { rule } : {}) });
 const verdictOf = (verdict, ...findings) => ({ verdict, summary: 'Because.', findings });
 
@@ -160,38 +161,46 @@ test('renderRulesBlock escapes markup and names the sha', () => {
   assert.ok(block.includes(sha('a').slice(0, 7)));
   assert.match(block, /every blocking finding/i);
   assert.match(block, /R-1, R-2/);
+  assert.match(block, /never request changes[^\n]*A-/i);
+  assert.match(block, /never advisory/i);
 });
-test('renderRulesBlock in advisory mode says every rule finding is non-blocking', () => {
-  assert.match(renderRulesBlock(RULES, 'advisory'), /advisory mode[^\n]*non-blocking/i);
+test('renderRulesBlock in advisory mode says the rules add no blocking grounds', () => {
+  const block = renderRulesBlock(RULES, 'advisory');
+  assert.match(block, /advisory mode[^\n]*no blocking grounds/i);
+  assert.match(block, /already block/i);
 });
 
-test('advisory mode demotes every finding that cites a rule', () => {
-  const out = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'R-1'), finding('blocking', null)), RULES, 'advisory');
-  assert.deepEqual(out.findings.map((f) => f.severity), ['non-blocking', 'blocking']);
+test('rule tags that are not in the loaded rules are removed and the finding keeps its severity', () => {
+  const out = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'R-9'), finding('blocking', 'R-01'), finding('blocking', 'A-7')), RULES);
+  assert.deepEqual(out.findings.map((f) => f.severity), ['blocking', 'blocking', 'blocking']);
+  assert.ok(out.findings.every((f) => !Object.hasOwn(f, 'rule')));
   assert.equal(out.verdict, 'REQUEST_CHANGES');
 });
-test('on mode demotes advisory and unknown rule ids but keeps listed blocking rules', () => {
-  const out = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'R-1'), finding('blocking', 'A-2'), finding('blocking', 'R-9')), RULES, 'on');
-  assert.deepEqual(out.findings.map((f) => f.severity), ['blocking', 'non-blocking', 'non-blocking']);
+test('a model APPROVE that lists an advisory finding as blocking is made consistent', () => {
+  const out = enforceRules(verdictOf('APPROVE', finding('blocking', 'A-1'), finding('blocking', 'R-1')), RULES);
+  assert.deepEqual(out.findings.map((f) => [f.severity, f.rule]), [['non-blocking', 'A-1'], ['blocking', 'R-1']]);
+  assert.equal(out.verdict, 'APPROVE');
+});
+test('code never turns a REQUEST_CHANGES verdict into APPROVE', () => {
+  const out = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'A-1')), RULES);
   assert.equal(out.verdict, 'REQUEST_CHANGES');
+  assert.equal(out.findings[0].severity, 'blocking');
+  assert.equal(out.findings[0].rule, 'A-1');
 });
-test('the verdict flips to APPROVE only when every blocking finding was demoted', () => {
-  const flipped = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'A-2'), finding('blocking', 'R-9')), RULES, 'on');
-  assert.equal(flipped.verdict, 'APPROVE');
-  assert.match(flipped.summary, /rules/i);
-  assert.ok(flipped.summary.includes(sha('a').slice(0, 7)));
-  const kept = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'A-2'), finding('blocking', null)), RULES, 'on');
-  assert.equal(kept.verdict, 'REQUEST_CHANGES');
-  const alreadyBlocked = enforceRules(verdictOf('REQUEST_CHANGES'), RULES, 'on');
-  assert.equal(alreadyBlocked.verdict, 'REQUEST_CHANGES');
+test('listed blocking rules keep their severity and tag', () => {
+  const out = enforceRules(verdictOf('REQUEST_CHANGES', finding('blocking', 'R-2')), RULES);
+  assert.deepEqual(out.findings.map((f) => [f.severity, f.rule]), [['blocking', 'R-2']]);
 });
-test('findings without a rule, a null verdict, no rules and mode off are untouched', () => {
+test('with no rules loaded every rule tag is removed and nothing else changes', () => {
+  const v = verdictOf('REQUEST_CHANGES', finding('blocking', 'R-2'), finding('blocking', null));
+  const out = enforceRules(v, null);
+  assert.ok(out.findings.every((f) => !Object.hasOwn(f, 'rule')));
+  assert.deepEqual(out.findings.map((f) => f.severity), ['blocking', 'blocking']);
+});
+test('a null verdict and findings without a rule are untouched', () => {
+  assert.equal(enforceRules(null, RULES), null);
   const v = verdictOf('REQUEST_CHANGES', finding('blocking', null));
-  assert.deepEqual(enforceRules(v, RULES, 'on'), v);
-  assert.equal(enforceRules(null, RULES, 'on'), null);
-  const cited = verdictOf('REQUEST_CHANGES', finding('blocking', 'A-2'));
-  assert.deepEqual(enforceRules(cited, null, 'on'), cited);
-  assert.deepEqual(enforceRules(cited, RULES, 'off'), cited);
+  assert.deepEqual(enforceRules(v, RULES), v);
 });
 
 test('parseRulesMode accepts off, advisory and on and defaults everything else to advisory', () => {

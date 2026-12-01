@@ -889,8 +889,16 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   }
   const rulesCtx = await rulesForReview({ cfg, token, api, pr, now: clock });
   const rulesBlock = rulesCtx?.rules ? renderRulesBlock(rulesCtx.rules, rulesCtx.mode) : '';
-  const rulesNote = rulesCtx ? ` · rules: ${rulesCtx.rules ? rulesCtx.rules.sha.slice(0, 7) : 'unavailable'}` : '';
-  const makePrompt = (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, rulesBlock) + extra + evidence;
+  let rulesSkipped = false;
+  const rulesNote = () => (rulesCtx ? ` · rules: ${rulesSkipped ? 'skipped (size)' : rulesCtx.rules ? rulesCtx.rules.sha.slice(0, 7) : 'unavailable'}` : '');
+  // Kit's rules must never make a reviewable PR unreviewable: past the size limit they are dropped first.
+  const makePrompt = (diff, extra = '') => {
+    const build = (rules) => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, rules) + extra + evidence;
+    const full = build(rulesBlock);
+    if (!rulesBlock || Buffer.byteLength(full) <= MAX_PROMPT_BYTES) return full;
+    rulesSkipped = true;
+    return build('');
+  };
   let prompt = makePrompt(data.coverage ? '[Large diff: complete file groups are reviewed separately.]' : data.diff);
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES && evidence) { evidence = ''; prompt = makePrompt(data.coverage ? '[Large diff: file groups reviewed separately.]' : data.diff); }
   if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review in one pass; split the PR.');
@@ -955,11 +963,11 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     }
     if (latest.head.sha !== pr.head.sha) return finish('failure', 'Head moved', 'The PR head moved during review; the new head gets its own review.');
     if (protectedPaths.length && !approved()) return block();
-    verdict = enforceRules(verdict, rulesCtx?.rules, rulesCtx?.mode);
+    verdict = enforceRules(verdict, rulesCtx?.rules);
     const { conclusion, reason } = decide(verdict);
     const lines = renderFindings(verdict.findings) + (verdict.resolutions?.length ? `\n\nResolution states:\n${renderResolutionStates(verdict.resolutions)}` : '');
     return finish(conclusion, `${verdict.verdict} by ${provider}`,
-      `Reviewer: **${provider}** (excluded builder: ${excluded.join(', ') || 'none declared'})${rulesNote}` +
+      `Reviewer: **${provider}** (excluded builder: ${excluded.join(', ') || 'none declared'})${rulesNote()}` +
       (risk ? ` · risk tier: **${risk.tier}**${risk.tier === 'high' ? ` (${risk.hits.map((hit) => hit.id).join(', ')})` : ''}` : '') +
       `\n\n${reason}\n\n${lines}` +
       skipped() +
