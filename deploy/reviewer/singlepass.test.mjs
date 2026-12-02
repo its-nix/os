@@ -1,7 +1,7 @@
 // One capped full review per change, then follow-ups that only check the findings left open.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { REREVIEW, parseProtectedPaths, reviewOne } from './reviewer.mjs';
+import { REREVIEW, decide, parseProtectedPaths, reviewOne } from './reviewer.mjs';
 import { readOpenState, writeOpenState } from './followup.mjs';
 import { orchestrateGroupReviews } from './coverage.mjs';
 
@@ -146,4 +146,74 @@ test('incomplete group coverage fails even when every finding is minor', async (
   for (const callbacks of cases) assert.equal((await orchestrateGroupReviews({ plan, ...callbacks })).failed, true);
   const fine = await orchestrateGroupReviews({ plan, reviewGroup: async () => minor, synthesize: async () => ({ ...minor, coveredGroupIds: ['group-1'] }) });
   assert.equal(fine.failed, undefined);
+});
+
+test('a large change whose groups raise only minor findings passes and lists them', async () => {
+  const group = (verdict, findings) => ({ verdict, summary: 's', findings, contracts: [] });
+  const plan = { ok: true, groups: [{ id: 'group-1', files: [{ filename: 'a' }] }], files: [{ filename: 'a' }] };
+  const minor = { severity: 'non-blocking', level: 'medium', file: 'a', issue: 'narrow case' };
+  const merged = await orchestrateGroupReviews({ plan, reviewGroup: async () => group('REQUEST_CHANGES', [minor]),
+    synthesize: async () => ({ ...group('APPROVE', []), coveredGroupIds: ['group-1'] }) });
+  assert.equal(merged.verdict, 'APPROVE');
+  assert.equal(merged.failed, undefined);
+  assert.deepEqual(merged.findings, [minor]);
+  assert.equal(decide(merged).conclusion, 'success');
+});
+
+// Real collection, so the fingerprint is the one production computes.
+const patch = (body, header = '@@ -1,3 +1,4 @@') => ({ filename: 'src/a.mjs', status: 'modified', patch: `${header}\n${body}` });
+const BODY = ' use();\n+check();\n done();';
+async function collected(files, { earlier = [], existing = [], policy = CFG.policy } = {}) {
+  const calls = [];
+  const prompts = [];
+  const api = async (path, { method = 'GET', body } = {}) => {
+    calls.push([method, path, body]);
+    if (path === '/graphql') return { data: { repository: { pullRequest: { timelineItems: { nodes: earlier.length ? [{ commit: { oid: EARLIER } }] : [], pageInfo: {} } } } } };
+    if (path.includes('/check-runs?')) return { check_runs: (path.includes(EARLIER) ? earlier : existing).map((run) => ({ app: { id: 1 }, ...run })) };
+    if (method === 'POST') return { id: 7 };
+    if (path.includes('/compare/')) return { files, commits: [] };
+    if (path.includes('/pulls/')) return { head: { sha: PR.head.sha }, base: { ref: 'main', sha: PR.base.sha } };
+    return {};
+  };
+  await reviewOne({ ...CFG, policy }, 't', PR, { gh: api, run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: reply('APPROVE') }; } });
+  const check = calls.filter(([method]) => method === 'PATCH').at(-1)[2];
+  return { check, prompts, asEarlier: { id: 3, status: 'completed', conclusion: check.conclusion, external_id: BINDING, output: check.output } };
+}
+
+test('an approval is kept, without a model call, when the change itself is unchanged', async () => {
+  const first = await collected([patch(BODY)]);
+  const merged = await collected([patch(BODY, '@@ -40,3 +52,4 @@ function moved() {')], { earlier: [first.asEarlier] });
+  assert.equal(merged.prompts.length, 0);
+  assert.deepEqual([merged.check.conclusion, merged.check.output.title], ['success', 'APPROVE by grok']);
+  assert.match(merged.check.output.summary, new RegExp(`no new changes since ${EARLIER.slice(0, 7)}`));
+  const again = await collected([patch(BODY)], { earlier: [merged.asEarlier] });
+  assert.equal(again.prompts.length, 0);
+});
+
+test('anything that changes the diff or the policy is reviewed again in full', async () => {
+  const first = await collected([patch(BODY)]);
+  for (const files of [[patch(' use();\n+checked();\n done();')], [patch('+check();\n use();\n done();')],
+    [patch(BODY), { ...patch(BODY), filename: 'src/b.mjs' }]]) {
+    assert.equal((await collected(files, { earlier: [first.asEarlier] })).prompts.length, 1, files[0].patch);
+  }
+  const policy = { ...CFG.policy, version: `${CFG.policy.version}:tighter` };
+  const other = { ...first.asEarlier, external_id: first.asEarlier.external_id };
+  assert.equal((await collected([patch(BODY)], { earlier: [other], policy })).prompts.length, 1);
+  const legacy = { ...first.asEarlier, output: { title: 'APPROVE by grok', summary: 'ok' } };
+  assert.equal((await collected([patch(BODY)], { earlier: [legacy] })).prompts.length, 1);
+});
+
+test('an explicit re-review is never answered from a kept approval', async () => {
+  const first = await collected([patch(BODY)]);
+  const requested = { id: 9, status: 'queued', external_id: first.asEarlier.external_id, output: { title: REREVIEW } };
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], existing: [requested] })).prompts.length, 1);
+});
+
+test('an approval is not kept past a later record on the same head', async () => {
+  const first = await collected([patch(BODY)]);
+  const moved = { id: 9, status: 'completed', conclusion: 'failure', external_id: BINDING.replace(PR.base.sha, '9'.repeat(40)),
+    output: { title: 'Base moved', summary: 'x' } };
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], existing: [moved] })).prompts.length, 1);
+  const older = { ...moved, id: 1 };
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], existing: [older] })).prompts.length, 0);
 });

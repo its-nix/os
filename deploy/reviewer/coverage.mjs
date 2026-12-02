@@ -100,12 +100,15 @@ function completeSynthesis(final, results) {
   return final.coveredGroupIds.length === results.length && new Set(final.coveredGroupIds).size === results.length &&
     results.every(({ id }) => final.coveredGroupIds.includes(id));
 }
-function retainBlocking(final, blocking, results) {
+// Every group finding reaches the final verdict, where it is graded against the others.
+function retainFindings(final, results) {
   const findings = [...final.findings];
-  for (const finding of blocking) if (!findings.some((f) => f.severity === finding.severity && f.file === finding.file && f.issue === finding.issue)) findings.push(finding);
+  for (const finding of results.flatMap(({ verdict }) => verdict.findings)) {
+    if (!findings.some((f) => f.severity === finding.severity && f.file === finding.file && f.issue === finding.issue)) findings.push(finding);
+  }
   // A group that rejected without naming anything cannot be capped or fixed, so the review does not pass.
   const unexplained = results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES' && !verdict.findings.length);
-  const rejected = unexplained || findings.some((f) => f.severity === 'blocking') || results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES');
+  const rejected = unexplained || findings.some((f) => f.severity === 'blocking');
   return { ...final, findings, verdict: rejected ? 'REQUEST_CHANGES' : final.verdict, ...(unexplained ? { failed: true } : {}) };
 }
 export async function orchestrateGroupReviews({ plan, reviewGroup, synthesize }) {
@@ -117,5 +120,5 @@ export async function orchestrateGroupReviews({ plan, reviewGroup, synthesize })
   let final;
   try { final = await synthesize({ groups: results, files: plan.files }); } catch { /* fail closed */ }
   if (!completeSynthesis(final, results)) return failure('Missing or incomplete cross-file synthesis', blocking);
-  return retainBlocking(final, blocking, results);
+  return retainFindings(final, results);
 }

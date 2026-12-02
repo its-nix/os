@@ -19,7 +19,7 @@ import { createScheduler, createProviderLimiter } from './scheduler.mjs';
 import { reviewEligibility, resolvePolicySource, planFileGroups, orchestrateGroupReviews } from './coverage.mjs';
 import { collectEvidence, renderEvidence, EVIDENCE_INSTRUCTIONS, normalizeFindings, renderFindings, renderResolutionStates } from './evidence.mjs';
 import { DEFAULT_MAX_BLOCKING, capFindings, parseMaxBlocking, toFinding } from './findings.mjs';
-import { DEFAULT_MAX_FIX_LINES, buildFollowupPrompt, followupDiffs, followupVerdict, parseMaxFixLines, readOpenState, writeOpenState } from './followup.mjs';
+import { DEFAULT_MAX_FIX_LINES, buildFollowupPrompt, followupDiffs, followupVerdict, parseMaxFixLines, readOpenState, readState, writeOpenState } from './followup.mjs';
 import { parseReviewCommand, handleReviewComment, loadTriggerState, loadUnavailableProviders, categorizeProviderOutcome, movementRetry } from './triggers.mjs';
 import { createLifecycleLogger, compactBindingPart, eligibilityReason, publishVisibility, logBacklogHealth, errorCategory } from './observability.mjs';
 
@@ -654,6 +654,13 @@ function cleanup(dir) {
   try { execFileSync('rm', ['-rf', '--', dir], { uid: CLI_UID, gid: CLI_UID, stdio: 'ignore' }); } catch {}
 }
 
+// Identifies the change itself: files and patches, without the line numbers that shift when the base moves. Short
+// enough that redaction of long tokens leaves it alone.
+const diffFingerprint = (files) => createHash('sha256').update(JSON.stringify(files
+  .map((f) => [f.filename, f.previous_filename ?? '', f.status, f.patch.replace(/^@@.*$/gm, '@@')])
+  .sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 32);
+const policyPrint = (cfg) => createHash('sha256').update(cfg.policy.version).digest('hex').slice(0, 24);
+
 async function collect(repo, token, pr, policy, api) {
   if (!SHA.test(pr.base.sha)) return { refuse: 'Invalid base SHA.' };
   const cmp = await api(`/repos/${repo}/compare/${pr.base.sha}...${pr.head.sha}`, { token });
@@ -681,7 +688,8 @@ async function collect(repo, token, pr, policy, api) {
     if (!coverage.ok) return { refuse: coverage.reason };
   }
   return { coverage, regroup, diff: parts.join('\n\n'), commits: (cmp.commits || []).map((c) => c.commit.message), protectedPaths: [...protectedPaths],
-    patches: files, size: files.reduce((lines, f) => lines + changedLines(f.patch).length, 0), risk: classifyRisk(policy.risk, files) };
+    patches: files, fp: diffFingerprint(files), size: files.reduce((lines, f) => lines + changedLines(f.patch).length, 0),
+    risk: classifyRisk(policy.risk, files) };
 }
 
 // `gemini` is the pre-Antigravity name for the Google subscription; older reviewer.env files use it.
@@ -795,7 +803,7 @@ async function priorVerdicts(cfg, token, pr, api) {
     for (const check of await listReviewRuns(cfg, token, sha, api)) {
       if (check.status !== 'completed' || !/^(?:APPROVE|REQUEST_CHANGES) by /.test(check.output?.title ?? '') ||
           !belongsToPR(cfg, pr, check)) continue;
-      checks.push(check);
+      checks.push({ ...check, sha });
     }
   }
   return checks.sort((a, b) => b.id - a.id);
@@ -870,16 +878,27 @@ function followupRound(pr, data, state, accepted) {
     settle: (verdict) => followupVerdict(verdict, state.open) };
 }
 
+// An approval covers the change, not the commit: a merge or rebase that leaves the diff as approved keeps it, unless
+// something else was recorded on this head since (a revoked founder approval, for one).
+function keptApproval(cfg, pr, data, newest, runs) {
+  if (newest?.conclusion !== 'success' || !verdictBinding(cfg, pr, newest)) return null;
+  if (runs.some((run) => run.status === 'completed' && run.id > newest.id)) return null;
+  const state = readState(newest);
+  if (!data.fp || state?.fp !== data.fp || state.policy !== policyPrint(cfg)) return null;
+  return { title: newest.output.title, summary: `Approval kept: no new changes since ${newest.sha.slice(0, 7)}.\n\n${writeOpenState(state)}` };
+}
+
 // One full review per change. A push after a capped rejection is only checked against what that review left open,
 // unless it was explicitly re-requested, grew far beyond a fix, or cannot be shown to the reviewer.
 function planRound(cfg, pr, data, history, { rereview, accepted }) {
   const state = readOpenState(history[0]);
   const grown = state && data.size > state.size + (cfg.maxFixLines ?? DEFAULT_MAX_FIX_LINES);
+  const judged = { fp: data.fp, policy: policyPrint(cfg) };
   const followup = state && !rereview && !grown && followupRound(pr, data, state, accepted);
-  if (followup) return followup;
+  if (followup) return { ...followup, judged };
   const priorFindings = carriedFindings(history, state);
   const max = cfg.maxBlocking ?? DEFAULT_MAX_BLOCKING;
-  return { label: `full review, every critical finding and at most ${max} others block`, data, size: data.size ?? 0, priorFindings,
+  return { label: `full review, every critical finding and at most ${max} others block`, data, size: data.size ?? 0, priorFindings, judged,
     build: (diff) => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, data.risk || null),
     settle: (verdict) => capFindings(verdict, max) };
 }
@@ -888,8 +907,9 @@ function planRound(cfg, pr, data, history, { rereview, accepted }) {
 function verdictReport(round, verdict, conclusion, reason) {
   const omitted = verdict.omitted ? `\n(${verdict.omitted} more lower-priority notes not shown.)` : '';
   const resolutions = verdict.resolutions?.length ? `\n\nResolution states:\n${renderResolutionStates(verdict.resolutions)}` : '';
-  const open = normalizeFindings(verdict.findings.filter((f) => f.severity === 'blocking'));
-  const state = conclusion === 'failure' && !verdict.failed && open.length ? `\n\n${writeOpenState({ open, size: round.size })}` : '';
+  const open = conclusion === 'failure' ? normalizeFindings(verdict.findings.filter((f) => f.severity === 'blocking')) : [];
+  const recordable = !verdict.failed && (conclusion === 'success' || open.length);
+  const state = recordable ? `\n\n${writeOpenState({ open, size: round.size, ...round.judged })}` : '';
   return { body: `${reason}\n\n${renderFindings(verdict.findings)}${omitted}${resolutions}`, state };
 }
 
@@ -971,7 +991,10 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
   const skipped = () => (attempts.length ? `\n\nSkipped: ${attempts.join('; ')}` : '') +
     (limits.length ? `\n\n${limits.join('\n')}` : '');
   const accepted = (deps.accepted || acceptedRisk)(pr.head.sha);
-  const round = planRound(cfg, pr, data, await priorVerdicts(cfg, token, pr, api), { rereview, accepted });
+  const history = await priorVerdicts(cfg, token, pr, api);
+  const kept = !rereview && keptApproval(cfg, pr, data, history[0], runs);
+  if (kept) return finish('success', kept.title, kept.summary);
+  const round = planRound(cfg, pr, data, history, { rereview, accepted });
   if (round.priorFindings === null) return finish('failure', 'Not reviewable', 'The latest blocking review is too large to carry into the next review; split the PR.');
   const risk = data.risk || null;
   const view = round.data;

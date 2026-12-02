@@ -9,9 +9,17 @@ export function parseMaxFixLines(value) {
 
 // The state lives in the check summary, so no store can drift from what GitHub shows. Angle brackets are encoded so
 // finding text cannot end the comment.
-export function writeOpenState({ open, size }) {
-  const json = JSON.stringify({ open, size }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+export function writeOpenState({ open, size, fp, policy }) {
+  const json = JSON.stringify({ open, size, fp, policy }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return `<!-- nix-review:v1 ${json} -->`;
+}
+
+// What a verdict recorded about the change it judged, or null.
+export function readState(check) {
+  try {
+    const state = JSON.parse(check.output.summary.trimEnd().match(MARKER)[1]);
+    return Array.isArray(state.open) ? state : null;
+  } catch { return null; }
 }
 
 const isOpenFinding = (f) => FINDING_ID.test(f?.id || '') && ['level', 'file', 'issue'].every((key) => typeof f[key] === 'string');
@@ -19,10 +27,8 @@ const isOpenFinding = (f) => FINDING_ID.test(f?.id || '') && ['level', 'file', '
 // The findings a rejection left open, or null when the check is not one or cannot be read: then review in full.
 export function readOpenState(check) {
   if (check?.conclusion !== 'failure' || !check.output?.title?.startsWith('REQUEST_CHANGES by ')) return null;
-  try {
-    const state = JSON.parse(check.output.summary.trimEnd().match(MARKER)[1]);
-    return Array.isArray(state.open) && state.open.length && state.open.every(isOpenFinding) ? state : null;
-  } catch { return null; }
+  const state = readState(check);
+  return state?.open.length && state.open.every(isOpenFinding) ? state : null;
 }
 
 const closes = (resolution) => ['resolved', 'disproved'].includes(resolution?.state) && Boolean(resolution.evidence.trim());
