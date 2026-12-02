@@ -105,3 +105,16 @@ test('rules are left out of any prompt they would push past the limit', async ()
   assert.equal(guidance.fit((block) => `${'p'.repeat(4_990)}${block}`), 'p'.repeat(4_990));
   assert.equal(guidance.note(), ' · rules: skipped (size)');
 });
+
+test('a rulebook that was left out of a prompt lowers no finding', async () => {
+  const options = { cfg: { rulesMode: 'advisory', rulesSource: createRulesSource(), repo: 'x' }, active: true, token: 't', pr: { number: 1, head: { sha: SHA } }, limit: 5_000 };
+  const verdict = { verdict: 'REQUEST_CHANGES', findings: [{ level: 'high', severity: 'blocking', category: 'performance', file: 'a', issue: 'i', rule: 'R-1' }] };
+  const sent = await prepareGuidance({ ...options, api: kit().api });
+  sent.fit((block) => block);
+  assert.equal(sent.apply(verdict).findings[0].level, 'medium');
+  const left = await prepareGuidance({ ...options, api: kit().api });
+  left.fit((block) => block);
+  left.fit((block) => `${'p'.repeat(4_990)}${block}`);  // one prompt of several went without the rules
+  const [finding] = left.apply(verdict).findings;
+  assert.deepEqual([finding.level, finding.severity, 'rule' in finding], ['high', 'blocking', false]);
+});

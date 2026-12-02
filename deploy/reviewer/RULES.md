@@ -17,7 +17,7 @@ scalable-code practice on top.
   Findings about security, data loss, safety, behavior, claims and tests keep their grade.
 - **Never in the way.** If kit cannot be read or is invalid, the review runs without rules and says
   `rules: unavailable`. Rules are added only to prompts that stay within the size limit (`rules: skipped (size)`
-  otherwise), so they never change how a diff is split or whether it can be reviewed.
+  otherwise), so they never change how a diff is split or whether it can be reviewed. If any prompt of a review went without them, no grade is bounded and no rule ID is shown.
 - **No re-reviews.** A kit change or a mode change does not invalidate a verdict or a kept approval.
 
 The reviewer's GitHub App needs contents read access to `its-nix/kit`.

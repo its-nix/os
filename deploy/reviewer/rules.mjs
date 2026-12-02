@@ -122,7 +122,8 @@ export function parseRulesMode(value) {
 const without = (note) => ({ fit: (make) => make(''), apply: (verdict) => applyRules(verdict, null), note: () => note });
 
 // The rules for one full review: `fit` adds them to a prompt only where it stays within the limit, so they never
-// change what the base review can read; `apply` bounds the findings they produced; `note` names them in the summary.
+// change what the base review can read; `apply` bounds the findings they produced, only when every prompt carried
+// them; `note` names them in the summary.
 export async function prepareGuidance({ cfg, api, token, pr, active, limit }) {
   if (!active || !cfg.rulesSource || !Object.hasOwn(CEILINGS, cfg.rulesMode)) return without('');
   let rules;
@@ -139,7 +140,8 @@ export async function prepareGuidance({ cfg, api, token, pr, active, limit }) {
       dropped = true;
       return make('');
     },
-    apply: (verdict) => applyRules(verdict, rules, cfg.rulesMode),
+    // Findings cannot be traced to a prompt, so if any prompt went without the rules, they bound nothing.
+    apply: (verdict) => applyRules(verdict, dropped ? null : rules, cfg.rulesMode),
     note: () => ` · rules: ${dropped ? 'skipped (size)' : rules.sha.slice(0, 7)}`,
   };
 }
