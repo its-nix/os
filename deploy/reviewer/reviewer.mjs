@@ -685,10 +685,10 @@ async function collect(repo, token, pr, policy, api) {
     size += f.patch.length;
     parts.push(`--- ${f.previous_filename ? `${f.previous_filename} -> ` : ''}${f.filename} (${f.status})\n${f.patch}`);
   }
-  let coverage, regroup;
+  const regroup = (maxGroupBytes) => planFileGroups(files, { ...COVERAGE_LIMITS, maxGroupBytes, maxFiles: MAX_FILES - 1,
+    sizeOf: (text) => Buffer.byteLength(escapePrompt(text)), isProtected: (file) => isProtectedChange(policy, file) });
+  let coverage;
   if (size > MAX_PATCH_CHARS) {
-    regroup = (maxGroupBytes) => planFileGroups(files, { ...COVERAGE_LIMITS, maxGroupBytes, maxFiles: MAX_FILES - 1,
-      sizeOf: (text) => Buffer.byteLength(escapePrompt(text)), isProtected: (file) => isProtectedChange(policy, file) });
     coverage = regroup(COVERAGE_LIMITS.maxGroupBytes);
     if (!coverage.ok) return { refuse: coverage.reason };
   }
@@ -855,19 +855,31 @@ async function changedSinceReview(cfg, token, pr, verdicts, prFiles, api) {
 const groupDiff = (group) => group.files.map((f) => `--- ${f.filename} (${f.status})\n${f.patch}`).join('\n\n');
 const groupTask = (group) => `\nReview coverage group ${group.id}. Identify cross-file contracts for the final synthesis. Return the normal verdict JSON plus contracts: an array of objects with producer, consumer, before, after and evidence strings. Include exact changed-code excerpts for shared interfaces and cross-file assumptions. Use an empty array only if this group has no cross-file contracts.`;
 
-// Regroups a large diff when the instructions leave less room than the standard group size.
+// For a diff whose prompts do not fit: group it, in groups no larger than the room the instructions leave.
 function fitGroups(data, makePrompt) {
   if (!data.regroup) return;
   const room = MAX_PROMPT_BYTES - Buffer.byteLength(makePrompt('', groupTask({ id: 'group-00' })));
-  if (room >= COVERAGE_LIMITS.maxGroupBytes) return;
-  const smaller = data.regroup(room);
-  if (smaller.ok) data.coverage = smaller;
+  const grouped = data.regroup(Math.min(room, COVERAGE_LIMITS.maxGroupBytes));
+  if (grouped.ok) data.coverage = grouped;
 }
 
 // The prompts that carry the diff itself: one, or one per coverage group.
 const diffPrompts = (data, makePrompt) => data.coverage
   ? data.coverage.groups.map((group) => makePrompt(groupDiff(group), groupTask(group)))
   : [makePrompt(data.diff)];
+
+// Makes every diff prompt fit. A single pass gives up optional evidence before it splits into groups; a grouped diff
+// shrinks its groups before it gives up evidence. Returns the evidence to send, or null when nothing fits.
+function fitPrompts(data, evidence, promptsWith) {
+  const fits = (kept) => diffPrompts(data, promptsWith(kept)).every((text) => Buffer.byteLength(text) <= MAX_PROMPT_BYTES);
+  if (fits(evidence)) return evidence;
+  if (!data.coverage && fits('')) return '';
+  for (const kept of new Set([evidence, ''])) {
+    fitGroups(data, promptsWith(kept));
+    if (fits(kept)) return kept;
+  }
+  return null;
+}
 
 export async function reviewOne(cfg, token, pr, deps = {}) {
   const exec = deps.run || run;
@@ -958,13 +970,10 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     const collected = await collectEvidence({ repo: cfg.repo, token, pr, gh: api });
     evidence = `\n\n${EVIDENCE_INSTRUCTIONS}\n${renderEvidence(collected)}`;
   }
-  const makePrompt = (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, since) + extra + evidence;
-  const oversized = () => {
-    fitGroups(data, makePrompt);
-    return diffPrompts(data, makePrompt).some((text) => Buffer.byteLength(text) > MAX_PROMPT_BYTES);
-  };
-  if (evidence && oversized()) evidence = '';
-  if (oversized()) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review in one pass; split the PR.');
+  const promptsWith = (kept) => (diff, extra = '') => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, risk, since) + extra + kept;
+  evidence = fitPrompts(data, evidence, promptsWith);
+  if (evidence === null) return finish('failure', 'Not reviewable', 'PR text plus diff too large to review; split the PR or shorten its description.');
+  const makePrompt = promptsWith(evidence);
   const prompt = diffPrompts(data, makePrompt)[0];
   const deadline = clock() + Math.min(cfg.reviewBudgetMs || 20 * MIN_RETRY_MS, 30 * MIN_RETRY_MS);
   for (const provider of order) {

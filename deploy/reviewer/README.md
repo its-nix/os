@@ -149,9 +149,9 @@ schedules an immediate live-state recheck. An old verdict is never reused for th
 
 Same-repository stacked PRs are reviewed against their selected base. Policy is still pinned to
 the default branch; every automatic merge, branch update and auto-merge arming path remains
-restricted to default-branch PRs. Drafts and forks remain excluded. Large text diffs may be
-reviewed in bounded file groups followed by cross-file synthesis; all groups and the final
-coverage attestation must be valid. Each group supplies structured cross-file contract evidence
+restricted to default-branch PRs. Drafts and forks remain excluded. Large text diffs, and smaller
+ones whose encoded prompt does not fit, are reviewed in bounded file groups followed by
+cross-file synthesis; all groups and the final coverage attestation must be valid. Each group supplies structured cross-file contract evidence
 for synthesis. A review has a 20-minute overall budget in addition to per-call timeouts. Missing patches, oversized individual files, 250 or more
 files, or exceeded total/group budgets are refused explicitly. No PR code is executed.
 
