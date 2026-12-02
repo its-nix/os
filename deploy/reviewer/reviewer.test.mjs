@@ -544,10 +544,11 @@ test('groups shrink to leave room for a long prior verdict', async () => {
 });
 
 const WITH_EVIDENCE = /Use the attached evidence/;
-async function route({ files, prior, body = 'b', evidence = false }) {
+async function route({ files, prior, body = 'b', evidence = false, rules = false }) {
   const state = prior ? earlier(prior, { files }) : { calls: [], headAfter: PR.head.sha, files, history: { null: { nodes: [], pageInfo: {} } } };
   const prompts = [];
-  await reviewOne({ ...CFG, pool: ['grok'], evidence }, 't', { ...PR, body }, { gh: fakeApi(state), run: async (_cmd, args) => {
+  const guidance = rules ? { rulesMode: 'advisory', rulesSource: { load: async () => ({ sha: 'f'.repeat(40), text: 'RULEBOOK '.repeat(1_300), blockingIds: ['R-1'], advisoryIds: [] }) } } : {};
+  await reviewOne({ ...CFG, pool: ['grok'], evidence, ...guidance }, 't', { ...PR, body }, { gh: fakeApi(state), run: async (_cmd, args) => {
     prompts.push(args[1]);
     const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
     return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
@@ -568,6 +569,18 @@ for (const [shape, files, calls] of [['a small diff', bigFiles(2, 5_000), 1],
         for (const prompt of prompts) assert.equal(WITH_EVIDENCE.test(prompt), evidence);
       });
     }
+  }
+}
+
+// Rules are added only where a prompt still fits: they never change how a diff is split or whether it is reviewed.
+for (const [shape, files] of [['a small diff', bigFiles(2, 5_000)], ['an escape-heavy diff', escaped(16)], ['a large diff', bigFiles(3, 50_000)]]) {
+  for (const prior of ['short finding', 'p'.repeat(31_000)]) {
+    test(`size routing: shared rules do not change routing for ${shape}, ${prior.length} prior characters`, async () => {
+      const bare = await route({ files, prior, evidence: true });
+      const guided = await route({ files, prior, evidence: true, rules: true });
+      assert.deepEqual([guided.title, guided.prompts.length], [bare.title, bare.prompts.length]);
+      for (const [index, prompt] of guided.prompts.entries()) assert.equal(WITH_EVIDENCE.test(prompt), WITH_EVIDENCE.test(bare.prompts[index]));
+    });
   }
 }
 

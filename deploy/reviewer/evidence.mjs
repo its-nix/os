@@ -102,7 +102,8 @@ export function renderFindings(findings) {
   const flat = (value) => String(value ?? '').replace(/[\r\n]/g, ' ');
   const where = (f) => `${flat(f.file)}${f.line ? `:${f.line}` : ''}`;
   const grade = (f) => (f.level ? `(${f.level}, ${flat(f.category)}) ` : '');
-  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${where(f)}: ${grade(f)}${flat(f.issue)} [${f.id}]`).join('\n');
+  const tag = (f) => (/^[RA]-\d{1,3}$/.test(f.rule ?? '') ? `[${f.rule}] ` : '');
+  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${where(f)}: ${grade(f)}${tag(f)}${flat(f.issue)} [${f.id}]`).join('\n');
 }
 export function renderResolutionStates(resolutions = []) {
   return resolutions.map((r) => `[${/^F-[a-f0-9]{16}$/.test(r.id ?? '') ? r.id : 'legacy'}] ${status(r.state, ['resolved', 'unresolved', 'disproved'])}: ${esc(r.evidence ?? '')}`).join('\n');
