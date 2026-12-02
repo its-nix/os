@@ -479,30 +479,32 @@ async function promptFor(state, deps = {}) {
   return prompts[0];
 }
 
-test('an oversized newest verdict is shortened, never refused, and keeps every finding reference', async () => {
-  const ids = Array.from({ length: 12 }, (_, i) => `[F-${i.toString(16).padStart(16, '0')}]`);
-  const items = ids.map((id) => `${'x'.repeat(1_000)} ${id}`).join('\n- **blocking** `a.mjs`: ');
-  const prompt = await promptFor(earlier(items));
-  const carried = prompt.slice(prompt.indexOf('<prior_blocking_findings>\n'), prompt.indexOf('\n</prior_blocking_findings>'));
-  for (const id of ids) assert.ok(carried.includes(id), id);
-  assert.ok(carried.length < 8_100, `${carried.length}`);
+test('a long newest verdict is carried whole, every finding in full', async () => {
+  const items = Array.from({ length: 60 }, (_, i) => `finding ${i} ${'x'.repeat(450)} end${i}`);
+  const prompt = await promptFor(earlier(items.join('\n- **blocking** `a.mjs`: ')));
+  for (const item of items) assert.ok(prompt.includes(item), item.slice(0, 12));
 });
 
-test('a newest verdict with more findings than fit names how many were left out', async () => {
-  const items = Array.from({ length: 30 }, () => 'y'.repeat(600)).map((t, i) => `${i} ${t}`).join('\n- **blocking** `a.mjs`: ');
-  assert.match(await promptFor(earlier(items)), /\(10 more blocking findings from the newest review did not fit\.\)/);
+test('review fails closed when the newest blocking verdict cannot be carried whole', async () => {
+  const state = earlier('x'.repeat(32_001));
+  await reviewOne(CFG, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
+    run: async () => assert.fail('provider called with incomplete context') });
+  const check = state.calls.find(([method]) => method === 'PATCH')[2];
+  assert.equal(check.conclusion, 'failure');
+  assert.match(check.output.summary, /latest blocking review is too large/);
 });
 
 test('every review is told to report all blocking findings in one pass', () => {
   assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /Report every blocking finding in this one pass/);
 });
 
-test('a re-review limits new blocking findings to PR files changed since the last reviewed head', async () => {
+test('a re-review focuses on PR files changed since the last reviewed head without excusing real defects', async () => {
   const state = earlier('Drops records', { files: [{ filename: 'b<.mjs' }, { filename: 'only-on-main.mjs' }] });
   const prompt = await promptFor(state);
   assert.match(prompt, new RegExp(`already reviewed at ${reviewedHead.slice(0, 7)}`));
   assert.match(prompt, /<changed_since_last_review>\nb&lt;\.mjs\n<\/changed_since_last_review>/);
-  assert.match(prompt, /A security hole, an exposed\s+secret, lost user data or a weakened safety property blocks wherever it is/);
+  assert.match(prompt, /Do not search unlisted files for new edge cases/);
+  assert.match(prompt, /A real defect that meets the blocking bar still blocks wherever it is/);
   assert.ok(state.calls.some(([, path]) => path.endsWith(`/compare/${reviewedHead}...${PR.head.sha}`)));
 });
 
