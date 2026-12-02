@@ -1,6 +1,7 @@
 // One capped full review per change, then follow-ups that only check the findings left open.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { REREVIEW, decide, parseProtectedPaths, reviewOne } from './reviewer.mjs';
 import { readOpenState, writeOpenState } from './followup.mjs';
 import { orchestrateGroupReviews } from './coverage.mjs';
@@ -18,7 +19,8 @@ const reply = (verdict, findings = [], extra = {}) => JSON.stringify({ verdict, 
 const resolved = (...ids) => reply('APPROVE', [], { resolutions: ids.map((n) => ({ id: id(n), state: 'resolved', evidence: 'fixed' })) });
 const rejection = (summary) => ({ id: 3, status: 'completed', conclusion: 'failure', external_id: BINDING,
   output: { title: 'REQUEST_CHANGES by codex', summary } });
-const capped = (findings, size = 10) => rejection(`Report\n\n${writeOpenState({ open: findings, size })}`);
+const print = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24);
+const capped = (findings, size = 10, policy = print(CFG.policy.version)) => rejection(`Report\n\n${writeOpenState({ open: findings, size, policy })}`);
 const approval = { id: 4, status: 'completed', conclusion: 'success', external_id: BINDING, output: { title: 'APPROVE by codex', summary: 'ok' } };
 
 async function review(answer, { earlier = [], existing = [], data = {}, cfg = {} } = {}) {
@@ -163,7 +165,7 @@ test('a large change whose groups raise only minor findings passes and lists the
 // Real collection, so the fingerprint is the one production computes.
 const patch = (body, header = '@@ -1,3 +1,4 @@') => ({ filename: 'src/a.mjs', status: 'modified', patch: `${header}\n${body}` });
 const BODY = ' use();\n+check();\n done();';
-async function collected(files, { earlier = [], existing = [], policy = CFG.policy } = {}) {
+async function collected(files, { earlier = [], existing = [], policy = CFG.policy, accepted = '' } = {}) {
   const calls = [];
   const prompts = [];
   const api = async (path, { method = 'GET', body } = {}) => {
@@ -175,14 +177,14 @@ async function collected(files, { earlier = [], existing = [], policy = CFG.poli
     if (path.includes('/pulls/')) return { head: { sha: PR.head.sha }, base: { ref: 'main', sha: PR.base.sha } };
     return {};
   };
-  await reviewOne({ ...CFG, policy }, 't', PR, { gh: api, run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: reply('APPROVE') }; } });
+  await reviewOne({ ...CFG, policy }, 't', PR, { gh: api, accepted: () => accepted, run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: reply('APPROVE') }; } });
   const check = calls.filter(([method]) => method === 'PATCH').at(-1)[2];
   return { check, prompts, asEarlier: { id: 3, status: 'completed', conclusion: check.conclusion, external_id: BINDING, output: check.output } };
 }
 
 test('an approval is kept, without a model call, when the change itself is unchanged', async () => {
   const first = await collected([patch(BODY)]);
-  const merged = await collected([patch(BODY, '@@ -40,3 +52,4 @@ function moved() {')], { earlier: [first.asEarlier] });
+  const merged = await collected([patch(BODY, '@@ -40,3 +52,4 @@')], { earlier: [first.asEarlier] });
   assert.equal(merged.prompts.length, 0);
   assert.deepEqual([merged.check.conclusion, merged.check.output.title], ['success', 'APPROVE by grok']);
   assert.match(merged.check.output.summary, new RegExp(`no new changes since ${EARLIER.slice(0, 7)}`));
@@ -216,4 +218,38 @@ test('an approval is not kept past a later record on the same head', async () =>
   assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], existing: [moved] })).prompts.length, 1);
   const older = { ...moved, id: 1 };
   assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], existing: [older] })).prompts.length, 0);
+});
+
+test('the same lines under another function or with other counts are reviewed again', async () => {
+  const first = await collected([patch(BODY, '@@ -1,3 +1,4 @@ function testHelper() {')]);
+  for (const header of ['@@ -1,3 +1,4 @@ function production() {', '@@ -1,9 +1,4 @@ function testHelper() {']) {
+    assert.equal((await collected([patch(BODY, header)], { earlier: [first.asEarlier] })).prompts.length, 1, header);
+  }
+  const shifted = await collected([patch(BODY, '@@ -90,3 +91,4 @@ function testHelper() {')], { earlier: [first.asEarlier] });
+  assert.equal(shifted.prompts.length, 0);
+});
+
+test('an approval made under an accepted risk is kept only where that risk is accepted', async () => {
+  const first = await collected([patch(BODY)], { accepted: 'slow start' });
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier] })).prompts.length, 1);
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], accepted: 'something else' })).prompts.length, 1);
+  assert.equal((await collected([patch(BODY)], { earlier: [first.asEarlier], accepted: 'slow start' })).prompts.length, 0);
+});
+
+test('a follow-up runs only under the policy and base branch of its full review', async () => {
+  const stale = await review(reply('APPROVE'), { earlier: [capped([open(1)], 10, print('older policy'))] });
+  assert.doesNotMatch(stale.prompts[0], FOLLOWUP);
+  assert.match(stale.prompts[0], /broken 1/);  // still told what was open
+  const retargeted = { ...capped([open(1)]), external_id: BINDING.replace(':ref:main', ':ref:feature') };
+  assert.doesNotMatch((await review(reply('APPROVE'), { earlier: [retargeted] })).prompts[0], FOLLOWUP);
+});
+
+test('a synthesis that rejects without naming anything is not rescued by group notes', async () => {
+  const group = (verdict, findings) => ({ verdict, summary: 's', findings, contracts: [] });
+  const plan = { ok: true, groups: [{ id: 'group-1', files: [{ filename: 'a' }] }], files: [{ filename: 'a' }] };
+  const minor = { severity: 'non-blocking', level: 'medium', file: 'a', issue: 'narrow case' };
+  const merged = await orchestrateGroupReviews({ plan, reviewGroup: async () => group('APPROVE', [minor]),
+    synthesize: async () => ({ ...group('REQUEST_CHANGES', []), coveredGroupIds: ['group-1'] }) });
+  assert.equal(merged.failed, true);
+  assert.equal(decide(merged).conclusion, 'failure');
 });

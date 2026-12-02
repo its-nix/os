@@ -654,12 +654,15 @@ function cleanup(dir) {
   try { execFileSync('rm', ['-rf', '--', dir], { uid: CLI_UID, gid: CLI_UID, stdio: 'ignore' }); } catch {}
 }
 
-// Identifies the change itself: files and patches, without the line numbers that shift when the base moves. Short
-// enough that redaction of long tokens leaves it alone.
+// Identifies the change itself: files and patches, without the line numbers that shift when the base moves. Line
+// counts and the enclosing function stay, so the same lines moved elsewhere differ. Short enough that redaction of
+// long tokens leaves it alone.
+const HUNK_POSITIONS = /^@@ -\d+((?:,\d+)?) \+\d+((?:,\d+)?) @@/gm;
 const diffFingerprint = (files) => createHash('sha256').update(JSON.stringify(files
-  .map((f) => [f.filename, f.previous_filename ?? '', f.status, f.patch.replace(/^@@.*$/gm, '@@')])
+  .map((f) => [f.filename, f.previous_filename ?? '', f.status, f.patch.replace(HUNK_POSITIONS, '@@ -$1 +$2 @@')])
   .sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 32);
-const policyPrint = (cfg) => createHash('sha256').update(cfg.policy.version).digest('hex').slice(0, 24);
+const print = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24);
+const policyPrint = (cfg) => print(cfg.policy.version);
 
 async function collect(repo, token, pr, policy, api) {
   if (!SHA.test(pr.base.sha)) return { refuse: 'Invalid base SHA.' };
@@ -879,12 +882,12 @@ function followupRound(pr, data, state, accepted) {
 }
 
 // An approval covers the change, not the commit: a merge or rebase that leaves the diff as approved keeps it, unless
-// something else was recorded on this head since (a revoked founder approval, for one).
-function keptApproval(cfg, pr, data, newest, runs) {
+// something else was recorded on this head since, or it relied on a risk the founder has not accepted for this head.
+function keptApproval(cfg, pr, data, newest, runs, accepted) {
   if (newest?.conclusion !== 'success' || !verdictBinding(cfg, pr, newest)) return null;
   if (runs.some((run) => run.status === 'completed' && run.id > newest.id)) return null;
   const state = readState(newest);
-  if (!data.fp || state?.fp !== data.fp || state.policy !== policyPrint(cfg)) return null;
+  if (!data.fp || state?.fp !== data.fp || state.policy !== policyPrint(cfg) || state.risk !== print(accepted)) return null;
   return { title: newest.output.title, summary: `Approval kept: no new changes since ${newest.sha.slice(0, 7)}.\n\n${writeOpenState(state)}` };
 }
 
@@ -892,10 +895,13 @@ function keptApproval(cfg, pr, data, newest, runs) {
 // unless it was explicitly re-requested, grew far beyond a fix, or cannot be shown to the reviewer.
 function planRound(cfg, pr, data, history, { rereview, accepted }) {
   const state = readOpenState(history[0]);
+  // A follow-up applies only what its full review applied: the same policy on the same base branch.
+  const comparable = state && state.policy === policyPrint(cfg) && Boolean(verdictBinding(cfg, pr, history[0]));
   const grown = state && data.size > state.size + (cfg.maxFixLines ?? DEFAULT_MAX_FIX_LINES);
-  const judged = { fp: data.fp, policy: policyPrint(cfg) };
-  const followup = state && !rereview && !grown && followupRound(pr, data, state, accepted);
-  if (followup) return { ...followup, judged };
+  const judged = { fp: data.fp, policy: policyPrint(cfg), risk: print(accepted) };
+  const followup = comparable && !rereview && !grown && followupRound(pr, data, state, accepted);
+  // A follow-up's approval still rests on the risk its full review was given.
+  if (followup) return { ...followup, judged: { ...judged, risk: state.risk } };
   const priorFindings = carriedFindings(history, state);
   const max = cfg.maxBlocking ?? DEFAULT_MAX_BLOCKING;
   return { label: `full review, every critical finding and at most ${max} others block`, data, size: data.size ?? 0, priorFindings, judged,
@@ -992,7 +998,7 @@ export async function reviewOne(cfg, token, pr, deps = {}) {
     (limits.length ? `\n\n${limits.join('\n')}` : '');
   const accepted = (deps.accepted || acceptedRisk)(pr.head.sha);
   const history = await priorVerdicts(cfg, token, pr, api);
-  const kept = !rereview && keptApproval(cfg, pr, data, history[0], runs);
+  const kept = !rereview && keptApproval(cfg, pr, data, history[0], runs, accepted);
   if (kept) return finish('success', kept.title, kept.summary);
   const round = planRound(cfg, pr, data, history, { rereview, accepted });
   if (round.priorFindings === null) return finish('failure', 'Not reviewable', 'The latest blocking review is too large to carry into the next review; split the PR.');

@@ -9,8 +9,8 @@ export function parseMaxFixLines(value) {
 
 // The state lives in the check summary, so no store can drift from what GitHub shows. Angle brackets are encoded so
 // finding text cannot end the comment.
-export function writeOpenState({ open, size, fp, policy }) {
-  const json = JSON.stringify({ open, size, fp, policy }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+export function writeOpenState({ open, size, fp, policy, risk }) {
+  const json = JSON.stringify({ open, size, fp, policy, risk }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
   return `<!-- nix-review:v1 ${json} -->`;
 }
 

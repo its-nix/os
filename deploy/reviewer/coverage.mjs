@@ -106,8 +106,9 @@ function retainFindings(final, results) {
   for (const finding of results.flatMap(({ verdict }) => verdict.findings)) {
     if (!findings.some((f) => f.severity === finding.severity && f.file === finding.file && f.issue === finding.issue)) findings.push(finding);
   }
-  // A group that rejected without naming anything cannot be capped or fixed, so the review does not pass.
-  const unexplained = results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES' && !verdict.findings.length);
+  // A group or synthesis that rejected without naming anything cannot be capped or fixed, so the review does not pass.
+  const unexplained = [final, ...results.map(({ verdict }) => verdict)]
+    .some((verdict) => verdict.verdict === 'REQUEST_CHANGES' && !verdict.findings.length);
   const rejected = unexplained || findings.some((f) => f.severity === 'blocking');
   return { ...final, findings, verdict: rejected ? 'REQUEST_CHANGES' : final.verdict, ...(unexplained ? { failed: true } : {}) };
 }
