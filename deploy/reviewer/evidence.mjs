@@ -99,7 +99,10 @@ export function normalizeFindings(findings) {
   return findings.map((finding) => ({ ...finding, id: findingId(finding) }));
 }
 export function renderFindings(findings) {
-  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${String(f.file ?? '').replace(/[\r\n]/g, ' ')}: ${String(f.issue ?? '').replace(/[\r\n]/g, ' ')} [${f.id}]`).join('\n');
+  const flat = (value) => String(value ?? '').replace(/[\r\n]/g, ' ');
+  const where = (f) => `${flat(f.file)}${f.line ? `:${f.line}` : ''}`;
+  const grade = (f) => (f.level ? `(${f.level}, ${flat(f.category)}) ` : '');
+  return normalizeFindings(findings).map((f) => `- **${f.severity === 'blocking' ? 'blocking' : 'non-blocking'}** ${where(f)}: ${grade(f)}${flat(f.issue)} [${f.id}]`).join('\n');
 }
 export function renderResolutionStates(resolutions = []) {
   return resolutions.map((r) => `[${/^F-[a-f0-9]{16}$/.test(r.id ?? '') ? r.id : 'legacy'}] ${status(r.state, ['resolved', 'unresolved', 'disproved'])}: ${esc(r.evidence ?? '')}`).join('\n');

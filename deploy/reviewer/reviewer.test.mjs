@@ -494,8 +494,8 @@ test('review fails closed when the newest blocking verdict cannot be carried who
   assert.match(check.output.summary, /latest blocking review is too large/);
 });
 
-test('every review is told to report all blocking findings in one pass', () => {
-  assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /Report every blocking finding in this one pass/);
+test('every review is told it is the one full review and must cover every changed file', () => {
+  assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /This is the one full review of this pull request[\s\S]*Look at every changed file/);
 });
 
 const bigFiles = (count, size) => Array.from({ length: count }, (_, i) => ({ filename: `src/big${i}.mjs`, status: 'modified', patch: `+${'z'.repeat(size)}` }));
@@ -1646,14 +1646,12 @@ test('risk rules reject entries the Python classifier also rejects', () => {
   assert.throws(() => compileRiskRules(JSON.stringify({ version: 2, rules: [base] })));
 });
 
-test('only serious defects block; hardening, wording and settled risk do not', () => {
-  const pr = { title: 't', body: 'b' };
-  const prompt = buildPrompt(pr, '+x', 'accepted', 'prior');
-  for (const rule of [/A finding is blocking only when/, /Everything else is non-blocking: report it and still APPROVE/,
-    /hardening against hand-edited or corrupted/, /adds a security hole, exposes secrets, or loses user data/,
-    /weakens a safety property/, /changes behavior without any test/,
-    /Do not request changes because of the accepted risk/,
-    /Still request changes for an implementation defect that meets the blocking bar/,
+test('only serious findings are graded as blocking; hardening, wording and settled risk are not', () => {
+  const prompt = buildPrompt({ title: 't', body: 'b' }, '+x', 'accepted', 'prior');
+  for (const rule of [/"critical": it adds a security hole, exposes secrets, loses user data, or weakens a safety property/,
+    /"high": it does not do what its description claims[\s\S]*changes behavior without any test/,
+    /"medium": a real but narrow problem, such as hand-edited or corrupted state/,
+    /Do not grade the accepted risk above medium/, /Still grade as critical or high an implementation defect/,
     /including one that makes the outcome worse than the accepted risk states/]) assert.match(prompt, rule);
 });
 
@@ -1702,7 +1700,7 @@ test('a high-tier review gets the stricter prompt and prints the tier where carr
   assert.match(prompt, /HIGH-STAKES CHANGE/);
   assert.match(prompt, /- reviewer: The independent reviewer itself/);
   const summary = state.calls.find(([method]) => method === 'PATCH')[2].output.summary;
-  assert.match(summary, /^Reviewer: \*\*grok\*\* \(excluded builder: codex\) · risk tier: \*\*high\*\* \(reviewer\)\n\nRollback loses state\./);
+  assert.match(summary, /^Reviewer: \*\*grok\*\* \(excluded builder: codex\) · risk tier: \*\*high\*\* \(reviewer\) · full review[^\n]*\n\nRollback loses state\./);
 
   const next = { calls: [], headAfter: PR.head.sha, history: { null: { nodes: [], pageInfo: {} } },
     existing: [{ id: 3, app: { id: 1 }, status: 'completed', conclusion: 'failure', output: { title: 'REQUEST_CHANGES by grok', summary },
@@ -1712,7 +1710,7 @@ test('a high-tier review gets the stricter prompt and prints the tier where carr
   assert.match(prompt, /<prior_blocking_findings>\nRollback loses state\.\n<\/prior_blocking_findings>/);
   assert.doesNotMatch(prompt, /risk tier/);
   const plain = next.calls.find(([method]) => method === 'PATCH')[2].output.summary;
-  assert.match(plain, /^Reviewer: \*\*claude\*\* \(excluded builder: codex\)\n\n/);
+  assert.match(plain, /^Reviewer: \*\*claude\*\* \(excluded builder: codex\) · full review[^\n]*\n\n/);
 });
 
 test('medium and low tiers are printed without the stricter prompt', async () => {
@@ -1723,6 +1721,6 @@ test('medium and low tiers are printed without the stricter prompt', async () =>
       run: async (_cmd, args) => { [, prompt] = args; return { ok: true, out: '{"verdict":"APPROVE","summary":"fine","findings":[]}' }; } });
     assert.doesNotMatch(prompt, /HIGH-STAKES/);
     const summary = state.calls.find(([method]) => method === 'PATCH')[2].output.summary;
-    assert.match(summary, new RegExp(`^Reviewer: \\*\\*grok\\*\\* \\(excluded builder: codex\\) · risk tier: \\*\\*${tier}\\*\\*\\n\\n`));
+    assert.match(summary, new RegExp(`^Reviewer: \\*\\*grok\\*\\* \\(excluded builder: codex\\) · risk tier: \\*\\*${tier}\\*\\* · full review[^\\n]*\\n\\n`));
   }
 });
