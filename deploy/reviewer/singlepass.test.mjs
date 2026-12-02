@@ -253,3 +253,35 @@ test('a synthesis that rejects without naming anything is not rescued by group n
   assert.equal(merged.failed, true);
   assert.equal(decide(merged).conclusion, 'failure');
 });
+
+const RULEBOOK = { sha: 'f'.repeat(40), text: '### R-4 No visible duplication\nViolation: v\nInstead: i', blockingIds: ['R-4'], advisoryIds: [] };
+const withRules = { cfg: { rulesMode: 'advisory', rulesSource: { load: async () => RULEBOOK } } };
+const tagged = (category) => ({ level: 'high', category, rule: 'R-4', file: 'a.mjs', issue: 'copied block' });
+
+test('a full review carries the shared rules, names them, and tags findings', async () => {
+  const { check, prompts, summary } = await review(reply('REQUEST_CHANGES', [tagged('maintainability'), found('low', 'nit')]), withRules);
+  assert.match(prompts[0], /<engineering_rules>[\s\S]*R-4 No visible duplication/);
+  assert.match(summary, /· rules: fffffff/);
+  assert.match(summary, /- \*\*non-blocking\*\* a\.mjs: \(medium, maintainability\) \[R-4\] copied block/);
+  assert.equal(check.conclusion, 'success');
+});
+
+test('a rule tag does not excuse a missing test', async () => {
+  const { check, state } = await review(reply('REQUEST_CHANGES', [tagged('test')]), withRules);
+  assert.equal(check.conclusion, 'failure');
+  assert.equal(state.open[0].rule, 'R-4');
+});
+
+test('follow-ups neither fetch nor send the rules', async () => {
+  const never = { cfg: { rulesMode: 'on', rulesSource: { load: async () => assert.fail('fetched') } } };
+  const { prompts, summary } = await review(resolved(1), { earlier: [capped([open(1)])], ...never });
+  assert.doesNotMatch(prompts[0], /engineering_rules/);
+  assert.doesNotMatch(summary, /rules:/);
+});
+
+test('an unreadable rulebook leaves the base review as it is', async () => {
+  const down = { cfg: { rulesMode: 'on', rulesSource: { load: async () => { throw new Error('down'); } } } };
+  const { check, summary } = await review(reply('APPROVE'), down);
+  assert.equal(check.conclusion, 'success');
+  assert.match(summary, /· rules: unavailable/);
+});

@@ -7,6 +7,7 @@ export const MAX_NOTES = 5;
 const BLOCKING_LEVELS = new Set(['critical', 'high']);
 const LEGACY_LEVELS = { blocking: 'high', 'non-blocking': 'low' };
 const FINDING_ID = /^F-[a-f0-9]{16}$/;
+const RULE_ID = /^[RA]-\d{1,3}$/;
 
 function levelOf(raw) {
   if (raw.level !== undefined) return String(raw.level).toLowerCase();
@@ -16,6 +17,7 @@ function levelOf(raw) {
 const optional = (raw) => ({
   ...(Number.isSafeInteger(raw.line) && raw.line > 0 ? { line: raw.line } : {}),
   ...(FINDING_ID.test(raw.id || '') ? { id: raw.id } : {}),
+  ...(RULE_ID.test(raw.rule || '') ? { rule: raw.rule } : {}),
 });
 
 // A model's finding in the reviewer's shape, or null when it is not one.
