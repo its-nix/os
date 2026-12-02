@@ -75,7 +75,7 @@ function validVerdict(v) {
     Array.isArray(v.findings) && v.findings.every((f) => f && ['blocking', 'non-blocking'].includes(f.severity) &&
       typeof f.file === 'string' && typeof f.issue === 'string');
 }
-const failure = (summary, findings = []) => ({ verdict: 'REQUEST_CHANGES', summary, findings });
+const failure = (summary, findings = []) => ({ verdict: 'REQUEST_CHANGES', summary, findings, failed: true });
 function validPlan(plan) {
   return plan?.ok && Array.isArray(plan.groups) && plan.groups.length;
 }
@@ -103,8 +103,10 @@ function completeSynthesis(final, results) {
 function retainBlocking(final, blocking, results) {
   const findings = [...final.findings];
   for (const finding of blocking) if (!findings.some((f) => f.severity === finding.severity && f.file === finding.file && f.issue === finding.issue)) findings.push(finding);
-  const rejected = findings.some((f) => f.severity === 'blocking') || results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES');
-  return { ...final, findings, verdict: rejected ? 'REQUEST_CHANGES' : final.verdict };
+  // A group that rejected without naming anything cannot be capped or fixed, so the review does not pass.
+  const unexplained = results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES' && !verdict.findings.length);
+  const rejected = unexplained || findings.some((f) => f.severity === 'blocking') || results.some(({ verdict }) => verdict.verdict === 'REQUEST_CHANGES');
+  return { ...final, findings, verdict: rejected ? 'REQUEST_CHANGES' : final.verdict, ...(unexplained ? { failed: true } : {}) };
 }
 export async function orchestrateGroupReviews({ plan, reviewGroup, synthesize }) {
   const error = coverageError(plan);

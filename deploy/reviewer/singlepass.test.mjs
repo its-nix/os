@@ -1,0 +1,149 @@
+// One capped full review per change, then follow-ups that only check the findings left open.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { REREVIEW, parseProtectedPaths, reviewOne } from './reviewer.mjs';
+import { readOpenState, writeOpenState } from './followup.mjs';
+import { orchestrateGroupReviews } from './coverage.mjs';
+
+const PR = { number: 5, title: 't', body: 'Builder: codex', draft: false, base: { ref: 'main', sha: 'c'.repeat(40) },
+  head: { sha: 'd'.repeat(40), repo: { full_name: 'its-nix/os' } } };
+const CFG = { repo: 'its-nix/os', defaultBranch: 'main', appId: '1', pool: ['grok'], timeoutMs: 1000, maxBlocking: 2,
+  policy: parseProtectedPaths('/.github/ @o\n') };
+const BINDING = `${CFG.policy.version}:ordinary:${PR.base.sha}:repo:${CFG.repo}:ref:main:pr:5`;
+const EARLIER = 'a'.repeat(40);
+const id = (n) => `F-${String(n).padStart(16, '0')}`;
+const open = (n) => ({ id: id(n), severity: 'blocking', level: 'high', category: 'bug', file: `f${n}.mjs`, issue: `broken ${n}` });
+const found = (level, issue) => ({ level, category: 'bug', file: 'a.mjs', issue });
+const reply = (verdict, findings = [], extra = {}) => JSON.stringify({ verdict, summary: 'because', findings, ...extra });
+const resolved = (...ids) => reply('APPROVE', [], { resolutions: ids.map((n) => ({ id: id(n), state: 'resolved', evidence: 'fixed' })) });
+const rejection = (summary) => ({ id: 3, status: 'completed', conclusion: 'failure', external_id: BINDING,
+  output: { title: 'REQUEST_CHANGES by codex', summary } });
+const capped = (findings, size = 10) => rejection(`Report\n\n${writeOpenState({ open: findings, size })}`);
+const approval = { id: 4, status: 'completed', conclusion: 'success', external_id: BINDING, output: { title: 'APPROVE by codex', summary: 'ok' } };
+
+async function review(answer, { earlier = [], existing = [], data = {}, cfg = {} } = {}) {
+  const calls = [];
+  const prompts = [];
+  const api = async (path, { method = 'GET', body } = {}) => {
+    calls.push([method, path, body]);
+    if (path === '/graphql') return { data: { repository: { pullRequest: { timelineItems: { nodes: earlier.length ? [{ commit: { oid: EARLIER } }] : [], pageInfo: {} } } } } };
+    if (path.includes('/check-runs?')) {
+      const runs = path.includes(EARLIER) ? earlier : existing;
+      return { check_runs: runs.map((run) => ({ app: { id: 1 }, ...run })) };
+    }
+    if (method === 'POST') return { id: 7 };
+    if (path.includes('/pulls/')) return { head: { sha: PR.head.sha }, base: { ref: 'main', sha: PR.base.sha } };
+    return {};
+  };
+  await reviewOne({ ...CFG, ...cfg }, 't', PR, { gh: api, collect: async () => ({ diff: '+x', commits: [], size: 10, ...data }),
+    run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: answer }; } });
+  const check = calls.filter(([method]) => method === 'PATCH').at(-1)[2];
+  const state = readOpenState({ conclusion: check.conclusion, output: check.output });
+  return { check, prompts, state, summary: check.output.summary, blocking: (check.output.summary.match(/^- \*\*blocking\*\*/gm) || []).length };
+}
+
+const FOLLOWUP = /Check only whether each finding listed below is fixed/;
+
+test('only the first N most serious findings block, and they are recorded as open', async () => {
+  const answer = reply('REQUEST_CHANGES', [found('low', 'nit'), found('high', 'h1'), found('high', 'h2'), found('high', 'h3')]);
+  const { check, blocking, state, summary } = await review(answer);
+  assert.equal(check.conclusion, 'failure');
+  assert.equal(check.output.title, 'REQUEST_CHANGES by grok');
+  assert.equal(blocking, 2);
+  assert.deepEqual(state.open.map((f) => f.issue), ['h1', 'h2']);
+  assert.equal(state.size, 10);
+  assert.match(summary, /- \*\*non-blocking\*\*[^\n]*h3/);
+});
+
+test('code decides the result from the capped findings, not from the model verdict word', async () => {
+  const lenient = await review(reply('REQUEST_CHANGES', [found('medium', 'm')]));
+  assert.deepEqual([lenient.check.conclusion, lenient.check.output.title], ['success', 'APPROVE by grok']);
+  const strict = await review(reply('APPROVE', [found('high', 'h')]));
+  assert.deepEqual([strict.check.conclusion, strict.check.output.title], ['failure', 'REQUEST_CHANGES by grok']);
+  const dialled = await review(reply('REQUEST_CHANGES', [found('high', 'h')]), { cfg: { maxBlocking: 0 } });
+  assert.equal(dialled.check.conclusion, 'success');
+});
+
+test('a rejection with nothing to point at fails and leaves no open list', async () => {
+  const { check, state } = await review(reply('REQUEST_CHANGES'));
+  assert.equal(check.conclusion, 'failure');
+  assert.equal(state, null);
+});
+
+test('the full review asks for graded, ordered findings and lists what not to report', async () => {
+  const { prompts } = await review(reply('APPROVE'));
+  for (const text of [/"level":"critical"\|"high"\|"medium"\|"low"/, /Order findings from most to least serious/,
+    /already present before this pull request/, /a linter or compiler would catch/]) assert.match(prompts[0], text);
+});
+
+test('a push after a rejection is only checked against the open findings', async () => {
+  const { check, prompts } = await review(resolved(1, 2), { earlier: [capped([open(1), open(2)])] });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], FOLLOWUP);
+  assert.deepEqual([check.conclusion, check.output.title], ['success', 'APPROVE by grok']);
+});
+
+test('a follow-up keeps what is not shown fixed and ignores anything new', async () => {
+  const answer = reply('REQUEST_CHANGES', [found('critical', 'something new')], { resolutions: [{ id: id(1), state: 'resolved', evidence: 'fixed' }] });
+  const { check, state, summary, blocking } = await review(answer, { earlier: [capped([open(1), open(2)], 33)] });
+  assert.equal(check.conclusion, 'failure');
+  assert.equal(blocking, 1);
+  assert.deepEqual(state.open.map((f) => f.id), [id(2)]);
+  assert.equal(state.size, 33);  // still measured from the full review
+  assert.doesNotMatch(summary, /something new/);
+});
+
+test('a new head after an approval gets a full review', async () => {
+  const { prompts } = await review(reply('APPROVE'), { earlier: [approval, capped([open(1)])] });
+  assert.doesNotMatch(prompts[0], FOLLOWUP);
+  assert.doesNotMatch(prompts[0], /broken 1/);
+});
+
+test('an explicit re-review is a full review that still sees the open findings', async () => {
+  const requested = { id: 9, status: 'queued', external_id: BINDING, output: { title: REREVIEW } };
+  const { prompts } = await review(reply('APPROVE'), { earlier: [capped([open(1)])], existing: [requested] });
+  assert.doesNotMatch(prompts[0], FOLLOWUP);
+  assert.match(prompts[0], /<prior_blocking_findings>[\s\S]*broken 1/);
+});
+
+test('a rejection from before this format gets a full review that carries its findings', async () => {
+  const { prompts } = await review(reply('APPROVE'), { earlier: [rejection('Why\n\n- **blocking** a.mjs: old style defect')] });
+  assert.doesNotMatch(prompts[0], FOLLOWUP);
+  assert.match(prompts[0], /old style defect/);
+});
+
+test('a push that grows the change far beyond a fix gets a full review', async () => {
+  const grown = await review(reply('APPROVE'), { earlier: [capped([open(1)], 10)], data: { size: 411 } });
+  assert.doesNotMatch(grown.prompts[0], FOLLOWUP);
+  const fix = await review(resolved(1), { earlier: [capped([open(1)], 10)], data: { size: 410 } });
+  assert.match(fix.prompts[0], FOLLOWUP);
+});
+
+test('a follow-up of a large change reads the cited files, or falls back to a full review', async () => {
+  const patches = [{ filename: 'f1.mjs', status: 'modified', patch: '+cited' }, { filename: 'big.mjs', status: 'modified', patch: '+y' }];
+  const narrow = await review(resolved(1), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(130_000), patches } });
+  assert.match(narrow.prompts[0], FOLLOWUP);
+  assert.match(narrow.prompts[0], /\+cited/);
+  const huge = await review(reply('APPROVE'), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(130_000) } });
+  assert.equal(huge.prompts.length, 0);  // the full review cannot fit either, and says so
+  assert.equal(huge.check.output.title, 'Not reviewable');
+});
+
+test('long file paths do not break the recorded open list', async () => {
+  const long = `src/routes/${'nested/'.repeat(12)}page.server.ts`;
+  const { state } = await review(reply('REQUEST_CHANGES', [{ ...found('high', 'h'), file: long }]));
+  assert.equal(state.open.length, 1);
+});
+
+test('incomplete group coverage fails even when every finding is minor', async () => {
+  const plan = { ok: true, groups: [{ id: 'group-1', files: [{ filename: 'a' }] }], files: [{ filename: 'a' }] };
+  const minor = { verdict: 'APPROVE', summary: 's', findings: [], contracts: [] };
+  const cases = [
+    { reviewGroup: async () => null, synthesize: async () => minor },
+    { reviewGroup: async () => minor, synthesize: async () => ({ ...minor, coveredGroupIds: [] }) },
+    { reviewGroup: async () => ({ ...minor, verdict: 'REQUEST_CHANGES' }), synthesize: async () => ({ ...minor, coveredGroupIds: ['group-1'] }) },
+  ];
+  for (const callbacks of cases) assert.equal((await orchestrateGroupReviews({ plan, ...callbacks })).failed, true);
+  const fine = await orchestrateGroupReviews({ plan, reviewGroup: async () => minor, synthesize: async () => ({ ...minor, coveredGroupIds: ['group-1'] }) });
+  assert.equal(fine.failed, undefined);
+});
