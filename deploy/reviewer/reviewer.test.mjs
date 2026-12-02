@@ -86,7 +86,7 @@ function fakeApi(state) {
       return { check_runs: runs.map((run) => ({ app: { id: 1 }, ...run })) };
     }
     if (method === 'POST') return { id: 7 };
-    if (path.includes('/compare/')) return { status: state.compareStatus, files: state.files, commits: [] };
+    if (path.includes('/compare/')) return { files: state.files, commits: [] };
     if (path.includes('/pulls/')) return { head: { sha: state.headAfter }, base: { ref: 'main', sha: state.baseAfter || 'c'.repeat(40) } };
     return {};
   };
@@ -474,7 +474,7 @@ const earlier = (text, extra = {}) => ({ calls: [], headAfter: PR.head.sha,
 const rejects = '{"verdict":"REQUEST_CHANGES","summary":"s","findings":[]}';
 async function promptFor(state, deps = {}) {
   const prompts = [];
-  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [], files: ['a.mjs', 'b<.mjs'] }),
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
     run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: rejects }; }, ...deps });
   return prompts[0];
 }
@@ -496,44 +496,6 @@ test('review fails closed when the newest blocking verdict cannot be carried who
 
 test('every review is told to report all blocking findings in one pass', () => {
   assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /Report every blocking finding in this one pass/);
-});
-
-test('a re-review focuses on PR files changed since the last reviewed head without excusing real defects', async () => {
-  const state = earlier('Drops records', { compareStatus: 'ahead', files: [{ filename: 'b<.mjs' }, { filename: 'only-on-main.mjs' }] });
-  const prompt = await promptFor(state);
-  assert.match(prompt, new RegExp(`already reviewed at ${reviewedHead.slice(0, 7)}`));
-  assert.match(prompt, /<changed_since_last_review>\nb&lt;\.mjs\n<\/changed_since_last_review>/);
-  assert.match(prompt, /Do not search unlisted files for new edge cases/);
-  assert.match(prompt, /A real defect that meets the blocking bar still blocks wherever it is/);
-  assert.ok(state.calls.some(([, path]) => path.endsWith(`/compare/${reviewedHead}...${PR.head.sha}`)));
-});
-
-test('a re-review stays unlimited when the changes since the last review are unknown', async () => {
-  const unlisted = earlier('Drops records');
-  const api = fakeApi(unlisted);
-  const failing = (path, options) => path.includes('/compare/') ? Promise.reject(new Error('gone')) : api(path, options);
-  assert.doesNotMatch(await promptFor(unlisted, { gh: failing }), /changed_since_last_review/);
-  for (const compareStatus of ['diverged', 'behind']) {  // a rewritten history can hide a changed file
-    assert.doesNotMatch(await promptFor(earlier('Drops records', { compareStatus, files: [{ filename: 'a.mjs' }] })), /changed_since_last_review/);
-  }
-  const huge = earlier('Drops records', { compareStatus: 'ahead', files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` })) });
-  assert.doesNotMatch(await promptFor(huge), /changed_since_last_review/);
-  const retargeted = earlier('Drops records', { compareStatus: 'ahead', files: [] });
-  retargeted.priorRuns[reviewedHead][0].external_id = ordinaryId + prBinding.replace(':ref:main', ':ref:feature');
-  assert.doesNotMatch(await promptFor(retargeted), /changed_since_last_review/);
-});
-
-test('a re-review is unlimited when the earlier verdict covered another base commit or policy', async () => {
-  for (const id of [`${CFG.policy.version}:ordinary:${'9'.repeat(40)}`, `other-policy:ordinary:${PR.base.sha}`]) {
-    const state = earlier('Drops records', { compareStatus: 'ahead', files: [{ filename: 'a.mjs' }] });
-    state.priorRuns[reviewedHead][0].external_id = id + prBinding;
-    assert.doesNotMatch(await promptFor(state), /changed_since_last_review/);
-  }
-});
-
-test('an explicit re-review request is a full review', async () => {
-  const state = earlier('Drops records', { files: [], existing: [{ id: 9, status: 'queued', output: { title: REREVIEW }, external_id: ordinaryId + prBinding }] });
-  assert.doesNotMatch(await promptFor(state), /changed_since_last_review/);
 });
 
 const bigFiles = (count, size) => Array.from({ length: count }, (_, i) => ({ filename: `src/big${i}.mjs`, status: 'modified', patch: `+${'z'.repeat(size)}` }));
