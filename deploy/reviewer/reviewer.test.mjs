@@ -467,16 +467,138 @@ test('approved A, rejected B, back to A: the old approval is not reused', async 
   assert.equal(await reviewOne(CFG, 't', PR, { gh: fakeApi(quiet) }), null);
 });
 
-test('review fails closed when the newest blocking verdict alone exceeds the budget', async () => {
-  const old = 'a'.repeat(40);
-  const state = { calls: [], headAfter: PR.head.sha,
-    history: { null: { nodes: [{ commit: { oid: old } }], pageInfo: {} } },
-    priorRuns: { [old]: [priorRun(1, 'codex', 'x'.repeat(8_001))] } };
+const reviewedHead = 'a'.repeat(40);
+const earlier = (text, extra = {}) => ({ calls: [], headAfter: PR.head.sha,
+  history: { null: { nodes: [{ commit: { oid: reviewedHead } }], pageInfo: {} } },
+  priorRuns: { [reviewedHead]: [{ ...priorRun(1, 'codex', text), external_id: ordinaryId + prBinding }] }, ...extra });
+const rejects = '{"verdict":"REQUEST_CHANGES","summary":"s","findings":[]}';
+async function promptFor(state, deps = {}) {
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
+    run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: rejects }; }, ...deps });
+  return prompts[0];
+}
+
+test('a long newest verdict is carried whole, every finding in full', async () => {
+  const items = Array.from({ length: 60 }, (_, i) => `finding ${i} ${'x'.repeat(450)} end${i}`);
+  const prompt = await promptFor(earlier(items.join('\n- **blocking** `a.mjs`: ')));
+  for (const item of items) assert.ok(prompt.includes(item), item.slice(0, 12));
+});
+
+test('review fails closed when the newest blocking verdict cannot be carried whole', async () => {
+  const state = earlier('x'.repeat(32_001));
   await reviewOne(CFG, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
     run: async () => assert.fail('provider called with incomplete context') });
   const check = state.calls.find(([method]) => method === 'PATCH')[2];
   assert.equal(check.conclusion, 'failure');
   assert.match(check.output.summary, /latest blocking review is too large/);
+});
+
+test('every review is told to report all blocking findings in one pass', () => {
+  assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /Report every blocking finding in this one pass/);
+});
+
+const bigFiles = (count, size) => Array.from({ length: count }, (_, i) => ({ filename: `src/big${i}.mjs`, status: 'modified', patch: `+${'z'.repeat(size)}` }));
+
+test('a large diff with large single files is reviewed in groups that fit the prompt', async () => {
+  const state = { calls: [], headAfter: PR.head.sha, files: bigFiles(3, 50_000), history: { null: { nodes: [], pageInfo: {} } } };
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), run: async (_cmd, args) => {
+    prompts.push(args[1]);
+    const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
+    return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
+  } });
+  assert.equal(prompts.length, 4);
+  for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000);
+  assert.equal(state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].conclusion, 'success');
+});
+
+async function reviewGroups(state, pr = PR) {
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', pr, { gh: fakeApi(state), run: async (_cmd, args) => {
+    prompts.push(args[1]);
+    const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
+    return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
+  } });
+  for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000, `${Buffer.byteLength(prompt)}`);
+  assert.equal(state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].conclusion, 'success');
+  return prompts;
+}
+
+test('groups are sized as rendered, so escape-heavy diffs still fit', async () => {
+  const files = bigFiles(8, 14_000).map((f) => ({ ...f, patch: `+${'&'.repeat(14_000)}` }));
+  assert.ok((await reviewGroups({ calls: [], headAfter: PR.head.sha, files, history: { null: { nodes: [], pageInfo: {} } } })).length > 2);
+});
+
+test('a small diff that only overflows once encoded is reviewed in groups instead of refused', async () => {
+  const files = bigFiles(2, 14_000).map((f) => ({ ...f, patch: `+${'&'.repeat(14_000)}` }));
+  const prompts = await reviewGroups({ calls: [], headAfter: PR.head.sha, files, history: { null: { nodes: [], pageInfo: {} } } });
+  assert.equal(prompts.length, 3);  // one group per file, then the synthesis
+});
+
+test('groups shrink to leave room for a long prior verdict', async () => {
+  const state = earlier('p'.repeat(31_000), { files: bigFiles(4, 40_000) });
+  const prompts = await reviewGroups(state, { ...PR, body: 'd'.repeat(30_000) });
+  assert.equal(prompts.length, 5);  // four single-file groups, then the synthesis
+  assert.ok(prompts.every((prompt) => prompt.includes('p'.repeat(31_000))));
+});
+
+const WITH_EVIDENCE = /Use the attached evidence/;
+async function route({ files, prior, body = 'b', evidence = false }) {
+  const state = prior ? earlier(prior, { files }) : { calls: [], headAfter: PR.head.sha, files, history: { null: { nodes: [], pageInfo: {} } } };
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'], evidence }, 't', { ...PR, body }, { gh: fakeApi(state), run: async (_cmd, args) => {
+    prompts.push(args[1]);
+    const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
+    return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
+  } });
+  for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000, `${Buffer.byteLength(prompt)}`);
+  return { prompts, title: state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].output.title };
+}
+const escaped = (count) => bigFiles(count, 14_000).map((f) => ({ ...f, patch: `+${'&'.repeat(14_000)}` }));
+
+for (const [shape, files, calls] of [['a small diff', bigFiles(2, 5_000), 1],
+  ['a small diff that overflows once encoded', escaped(2), 3], ['a large diff', bigFiles(3, 50_000), 4]]) {
+  for (const prior of ['short finding', 'p'.repeat(31_000)]) {
+    for (const evidence of [false, true]) {
+      test(`size routing: ${shape}, ${prior.length} prior characters, evidence ${evidence}`, async () => {
+        const { prompts, title } = await route({ files, prior, evidence });
+        assert.equal(title, 'APPROVE by grok');
+        assert.equal(prompts.length, calls);
+        for (const prompt of prompts) assert.equal(WITH_EVIDENCE.test(prompt), evidence);
+      });
+    }
+  }
+}
+
+test('size routing: a file larger than the room left is refused without a model call', async () => {
+  for (const files of [bigFiles(3, 50_000), bigFiles(1, 130_000)]) {
+    const { prompts, title } = await route({ files, prior: 'p'.repeat(31_000), body: 'd'.repeat(40_000), evidence: true });
+    assert.deepEqual([prompts.length, title], [0, 'Not reviewable']);
+  }
+});
+
+// The most the 16 KB planner accepted: 16 groups of one escape-heavy file each, under its 240 KB total.
+test('size routing: everything the earlier limits accepted is still reviewed', async () => {
+  for (const evidence of [false, true]) {
+    const { prompts, title } = await route({ files: escaped(16), evidence });
+    assert.deepEqual([title, prompts.length], ['APPROVE by grok', 17]);
+  }
+});
+
+test('size routing: a single pass gives up optional evidence before it splits', async () => {
+  const files = bigFiles(2, 5_000);
+  const bare = Buffer.byteLength((await route({ files })).prompts[0]);
+  const { prompts } = await route({ files, body: 'b'.repeat(1 + 120_000 - bare - 100), evidence: true });
+  assert.equal(prompts.length, 1);
+  assert.doesNotMatch(prompts[0], WITH_EVIDENCE);
+});
+
+test('a group that cannot fit the prompt is refused up front instead of retried', async () => {
+  const state = { calls: [], headAfter: PR.head.sha, files: bigFiles(3, 50_000), history: { null: { nodes: [], pageInfo: {} } } };
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', { ...PR, body: 'b'.repeat(80_000) }, { gh: fakeApi(state),
+    run: async () => assert.fail('provider called with an oversized group') });
+  assert.equal(state.calls.find(([m]) => m === 'PATCH')[2].output.title, 'Not reviewable');
 });
 
 test('a verdict bound to another PR on the same head and base is not reused', async () => {

@@ -7,7 +7,7 @@ Existing decisions in `its-nix/os` with a matching policy and base remain valid.
 
 - **Selection.** One reviewer per head SHA, chosen pseudo-randomly from the eligible subscription pool, keyed by the head SHA and a secret seed, so reruns keep the same reviewer and a builder cannot predict it. The PR's builders are excluded: `Builder: <provider>` lines, which `skills/t3-delegate` requires, or co-author trailers. Several builders are all excluded while at least two reviewers remain; if naming them would leave fewer, nobody is excluded, so a builder cannot pick its reviewer. An unavailable provider falls through to the next. If none answers, the check fails.
 - **Blocking bar.** Only serious defects block: the change does not do what it claims, breaks working behavior, adds a security hole, exposes secrets, loses user data, weakens a safety property, or changes behavior without a test. Hardening, rare edge cases, wording and style are reported as non-blocking (founder decision for speed, 2026-12-02).
-- **Re-review.** A new head carries forward blocking findings from the App's earlier checks on the same PR. The next reviewer judges each against the current diff and the blocking bar, and states the evidence. The newest blocking verdict is always carried in full (the check fails closed if it alone exceeds 8,000 characters). Reviewers must restate every prior finding they did not see resolved, so older verdicts are added only while they fit. A failed review also pauses automatic branch updates.
+- **Re-review.** A new head carries forward blocking findings from the App's earlier checks on the same PR. The next reviewer judges each against the current diff and the blocking bar, and states the evidence. Reviewers report every blocking finding in one pass. The newest blocking verdict is always carried in full (the check fails closed if it alone exceeds 32,000 characters). Older verdicts are added only while the total stays under 8,000 characters. A failed review also pauses automatic branch updates.
 - **Isolation.** It runs in `nixos-reviewer`: the pinned T3 image, but its own container, network (`nixos-review`) and login home (`/srv/nix-clean/reviewer/home`). Builders in `nixos-t3` can't read its logins or its App key. No ports.
 - **Untrusted input.** It never checks out PR code. The diff comes from the compare API and goes to the CLI in an empty directory, with tools disabled or plan-only.
 - **Key isolation.** The orchestrator (root in the container, only SETUID/SETGID/CHOWN/KILL) reads the App key, selection seed and webhook secret (root-owned files with mode 0400 in the read-only secrets mount). Reviewer CLIs run as uid 10010. Published summaries are redacted for anything token-shaped.
@@ -149,9 +149,9 @@ schedules an immediate live-state recheck. An old verdict is never reused for th
 
 Same-repository stacked PRs are reviewed against their selected base. Policy is still pinned to
 the default branch; every automatic merge, branch update and auto-merge arming path remains
-restricted to default-branch PRs. Drafts and forks remain excluded. Large text diffs may be
-reviewed in bounded file groups followed by cross-file synthesis; all groups and the final
-coverage attestation must be valid. Each group supplies structured cross-file contract evidence
+restricted to default-branch PRs. Drafts and forks remain excluded. Large text diffs, and smaller
+ones whose encoded prompt does not fit, are reviewed in bounded file groups followed by
+cross-file synthesis; all groups and the final coverage attestation must be valid. Each group supplies structured cross-file contract evidence
 for synthesis. A review has a 20-minute overall budget in addition to per-call timeouts. Missing patches, oversized individual files, 250 or more
 files, or exceeded total/group budgets are refused explicitly. No PR code is executed.
 

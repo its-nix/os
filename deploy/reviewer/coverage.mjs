@@ -21,15 +21,15 @@ export async function resolvePolicySource({ repo, defaultBranch, pr, api, token 
 const bytes = (value) => Buffer.byteLength(value, 'utf8');
 function coverageOptions(options) {
   const { maxGroupBytes = 80000, maxTotalBytes = 800000, maxGroups = 16, maxFiles = 1000,
-    isProtected = () => false } = options;
-  return { maxGroupBytes, maxTotalBytes, maxGroups, maxFiles, isProtected };
+    isProtected = () => false, sizeOf = bytes } = options;
+  return { maxGroupBytes, maxTotalBytes, maxGroups, maxFiles, isProtected, sizeOf };
 }
 export function planFileGroups(files, options = {}) {
-  const { maxGroupBytes, maxTotalBytes, maxGroups, maxFiles, isProtected } = coverageOptions(options);
+  const { maxGroupBytes, maxTotalBytes, maxGroups, maxFiles, isProtected, sizeOf } = coverageOptions(options);
   const refuse = (reason) => ({ ok: false, reason, groups: [], files: [], totalBytes: 0 });
   if (![maxGroupBytes, maxTotalBytes, maxGroups, maxFiles].every((x) => Number.isSafeInteger(x) && x > 0)) return refuse('Invalid coverage limits');
   if (!Array.isArray(files) || !files.length || files.length > maxFiles) return refuse('File coverage limit exceeded or no files');
-  const normalized = normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected });
+  const normalized = normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected, sizeOf });
   if (normalized.error) return refuse(normalized.error);
   const grouped = groupFiles(normalized.entries, { maxGroupBytes, maxGroups });
   if (grouped.error) return refuse(grouped.error);
@@ -40,7 +40,7 @@ function fileError(file, seen) {
   if (typeof file.patch !== 'string' || !file.patch.length) return `Missing patch: ${file.filename}`;
   return null;
 }
-function normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected }) {
+function normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected, sizeOf }) {
   const entries = [], seen = new Set();
   let totalBytes = 0;
   for (const file of files) {
@@ -48,9 +48,10 @@ function normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected }) {
     if (error) return { error };
     seen.add(file.filename);
     const entry = { ...file, protected: Boolean(isProtected(file)) };
-    const size = bytes(JSON.stringify(entry));
+    const serialized = JSON.stringify(entry);
+    const size = sizeOf(serialized);
     if (size > maxGroupBytes) return { error: `Single file exceeds group budget: ${file.filename}` };
-    totalBytes += size;
+    totalBytes += bytes(serialized);
     if (totalBytes > maxTotalBytes) return { error: 'Total coverage byte limit exceeded' };
     entries.push({ entry, size });
   }
