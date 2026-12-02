@@ -1530,7 +1530,9 @@ test('only serious defects block; hardening, wording and settled risk do not', (
   for (const rule of [/A finding is blocking only when/, /Everything else is non-blocking: report it and still APPROVE/,
     /hardening against hand-edited or corrupted/, /adds a security hole, exposes secrets, or loses user data/,
     /weakens a safety property/, /changes behavior without any test/,
-    /Do not request changes because of the accepted risk/]) assert.match(prompt, rule);
+    /Do not request changes because of the accepted risk/,
+    /Still request changes for an implementation defect that meets the blocking bar/,
+    /including one that makes the outcome worse than the accepted risk states/]) assert.match(prompt, rule);
 });
 
 test('only a high tier adds the extra, escaped review instructions to the prompt', () => {
