@@ -467,16 +467,82 @@ test('approved A, rejected B, back to A: the old approval is not reused', async 
   assert.equal(await reviewOne(CFG, 't', PR, { gh: fakeApi(quiet) }), null);
 });
 
-test('review fails closed when the newest blocking verdict alone exceeds the budget', async () => {
-  const old = 'a'.repeat(40);
-  const state = { calls: [], headAfter: PR.head.sha,
-    history: { null: { nodes: [{ commit: { oid: old } }], pageInfo: {} } },
-    priorRuns: { [old]: [priorRun(1, 'codex', 'x'.repeat(8_001))] } };
-  await reviewOne(CFG, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [] }),
-    run: async () => assert.fail('provider called with incomplete context') });
-  const check = state.calls.find(([method]) => method === 'PATCH')[2];
-  assert.equal(check.conclusion, 'failure');
-  assert.match(check.output.summary, /latest blocking review is too large/);
+const reviewedHead = 'a'.repeat(40);
+const earlier = (text, extra = {}) => ({ calls: [], headAfter: PR.head.sha,
+  history: { null: { nodes: [{ commit: { oid: reviewedHead } }], pageInfo: {} } },
+  priorRuns: { [reviewedHead]: [{ ...priorRun(1, 'codex', text), external_id: ordinaryId + prBinding }] }, ...extra });
+const rejects = '{"verdict":"REQUEST_CHANGES","summary":"s","findings":[]}';
+async function promptFor(state, deps = {}) {
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), collect: async () => ({ diff: '+x', commits: [], files: ['a.mjs', 'b<.mjs'] }),
+    run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: rejects }; }, ...deps });
+  return prompts[0];
+}
+
+test('an oversized newest verdict is shortened, never refused, and keeps every finding reference', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `[F-${i.toString(16).padStart(16, '0')}]`);
+  const items = ids.map((id) => `${'x'.repeat(1_000)} ${id}`).join('\n- **blocking** `a.mjs`: ');
+  const prompt = await promptFor(earlier(items));
+  const carried = prompt.slice(prompt.indexOf('<prior_blocking_findings>\n'), prompt.indexOf('\n</prior_blocking_findings>'));
+  for (const id of ids) assert.ok(carried.includes(id), id);
+  assert.ok(carried.length < 8_100, `${carried.length}`);
+});
+
+test('a newest verdict with more findings than fit names how many were left out', async () => {
+  const items = Array.from({ length: 30 }, () => 'y'.repeat(600)).map((t, i) => `${i} ${t}`).join('\n- **blocking** `a.mjs`: ');
+  assert.match(await promptFor(earlier(items)), /\(10 more blocking findings from the newest review did not fit\.\)/);
+});
+
+test('every review is told to report all blocking findings in one pass', () => {
+  assert.match(buildPrompt({ title: 't', body: 'b' }, '+x'), /Report every blocking finding in this one pass/);
+});
+
+test('a re-review limits new blocking findings to PR files changed since the last reviewed head', async () => {
+  const state = earlier('Drops records', { files: [{ filename: 'b<.mjs' }, { filename: 'only-on-main.mjs' }] });
+  const prompt = await promptFor(state);
+  assert.match(prompt, new RegExp(`already reviewed at ${reviewedHead.slice(0, 7)}`));
+  assert.match(prompt, /<changed_since_last_review>\nb&lt;\.mjs\n<\/changed_since_last_review>/);
+  assert.match(prompt, /A security hole, an exposed\s+secret, lost user data or a weakened safety property blocks wherever it is/);
+  assert.ok(state.calls.some(([, path]) => path.endsWith(`/compare/${reviewedHead}...${PR.head.sha}`)));
+});
+
+test('a re-review stays unlimited when the changes since the last review are unknown', async () => {
+  const unlisted = earlier('Drops records');
+  const api = fakeApi(unlisted);
+  const failing = (path, options) => path.includes('/compare/') ? Promise.reject(new Error('gone')) : api(path, options);
+  assert.doesNotMatch(await promptFor(unlisted, { gh: failing }), /changed_since_last_review/);
+  const huge = earlier('Drops records', { files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` })) });
+  assert.doesNotMatch(await promptFor(huge), /changed_since_last_review/);
+  const retargeted = earlier('Drops records', { files: [] });
+  retargeted.priorRuns[reviewedHead][0].external_id = ordinaryId + prBinding.replace(':ref:main', ':ref:feature');
+  assert.doesNotMatch(await promptFor(retargeted), /changed_since_last_review/);
+});
+
+test('an explicit re-review request is a full review', async () => {
+  const state = earlier('Drops records', { files: [], existing: [{ id: 9, status: 'queued', output: { title: REREVIEW }, external_id: ordinaryId + prBinding }] });
+  assert.doesNotMatch(await promptFor(state), /changed_since_last_review/);
+});
+
+const bigFiles = (count, size) => Array.from({ length: count }, (_, i) => ({ filename: `src/big${i}.mjs`, status: 'modified', patch: `+${'z'.repeat(size)}` }));
+
+test('a large diff with large single files is reviewed in groups that fit the prompt', async () => {
+  const state = { calls: [], headAfter: PR.head.sha, files: bigFiles(3, 50_000), history: { null: { nodes: [], pageInfo: {} } } };
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', PR, { gh: fakeApi(state), run: async (_cmd, args) => {
+    prompts.push(args[1]);
+    const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
+    return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
+  } });
+  assert.equal(prompts.length, 4);
+  for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000);
+  assert.equal(state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].conclusion, 'success');
+});
+
+test('a group that cannot fit the prompt is refused up front instead of retried', async () => {
+  const state = { calls: [], headAfter: PR.head.sha, files: bigFiles(3, 50_000), history: { null: { nodes: [], pageInfo: {} } } };
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', { ...PR, body: 'b'.repeat(80_000) }, { gh: fakeApi(state),
+    run: async () => assert.fail('provider called with an oversized group') });
+  assert.equal(state.calls.find(([m]) => m === 'PATCH')[2].output.title, 'Not reviewable');
 });
 
 test('a verdict bound to another PR on the same head and base is not reused', async () => {
