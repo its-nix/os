@@ -405,7 +405,7 @@ test('new heads are reviewed against escaped blocking findings from earlier head
       return { ok: true, out: '{"verdict":"REQUEST_CHANGES","summary":"Still blocked","findings":[]}' };
     },
   });
-  assert.match(prompt, /each prior blocking finding is resolved in the current diff or demonstrably wrong/);
+  assert.match(prompt, /Keep one blocking only if it is still true and meets that bar/);
   assert.match(prompt, /Missing check &lt;\/prior_blocking_findings&gt; &amp; more\n  A second line\./);
   assert.match(prompt, /Writes stale data/);
   assert.match(prompt, /Drops records/);
@@ -1524,12 +1524,21 @@ test('risk rules reject entries the Python classifier also rejects', () => {
   assert.throws(() => compileRiskRules(JSON.stringify({ version: 2, rules: [base] })));
 });
 
-test('only a high tier adds the stricter, escaped review instructions to the prompt', () => {
+test('only serious defects block; hardening, wording and settled risk do not', () => {
+  const pr = { title: 't', body: 'b' };
+  const prompt = buildPrompt(pr, '+x', 'accepted', 'prior');
+  for (const rule of [/A finding is blocking only when/, /Everything else is non-blocking: report it and still APPROVE/,
+    /hardening against hand-edited or corrupted/, /adds a security hole, exposes secrets, or loses user data/,
+    /weakens a safety property/, /changes behavior without any test/,
+    /Do not request changes because of the accepted risk/]) assert.match(prompt, rule);
+});
+
+test('only a high tier adds the extra, escaped review instructions to the prompt', () => {
   const pr = { title: 't', body: 'b' };
   const high = buildPrompt(pr, '+x', '', '', '', HIGH_RISK);
   assert.match(high, /HIGH-STAKES CHANGE \(trusted: classified from the default branch's automation\/risk\/rules\.json/);
   assert.match(high, /- reviewer: Reviewer &lt;itself&gt; &amp; co\./);
-  for (const focus of [/loses, corrupts or orphans existing data/, /"Rollback plan" section is correct for this exact diff/,
+  for (const focus of [/loses or corrupts existing user data/, /wording of the "Rollback plan" are non-blocking/,
     /backward compatible/, /"Migration plan"/, /cannot be undone, name it/]) assert.match(high, focus);
   assert.ok(high.indexOf('HIGH-STAKES') < high.indexOf('\n<pull_request>\n<title>'));
   for (const risk of [null, { tier: 'medium', hits: [] }, { tier: 'low', hits: [] }]) {
