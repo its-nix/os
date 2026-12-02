@@ -28,8 +28,8 @@ const MAX_PATCH_CHARS = 100_000;
 const MAX_PROMPT_BYTES = 120_000;
 const MAX_PRIOR_FINDINGS_CHARS = 8_000;
 const MAX_NEWEST_FINDINGS_CHARS = 32_000;  // the newest verdict is carried whole
-// Large diffs are reviewed in groups, sized as they appear in the prompt (entity-encoded). A group shrinks further
-// when the instructions around it need more of MAX_PROMPT_BYTES.
+// Large diffs are reviewed in groups, each sized as it appears in the prompt (entity-encoded); the total counts plain
+// bytes. A group shrinks further when the instructions around it need more of MAX_PROMPT_BYTES.
 const COVERAGE_LIMITS = { maxGroupBytes: 84_000, maxTotalBytes: 640_000, maxGroups: 16 };
 const MAX_ADDENDUM_BYTES = 8_192;
 const MAX_FILES = 250;

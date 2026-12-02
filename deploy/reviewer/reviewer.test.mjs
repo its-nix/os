@@ -578,6 +578,14 @@ test('size routing: a file larger than the room left is refused without a model 
   }
 });
 
+// The most the 16 KB planner accepted: 16 groups of one escape-heavy file each, under its 240 KB total.
+test('size routing: everything the earlier limits accepted is still reviewed', async () => {
+  for (const evidence of [false, true]) {
+    const { prompts, title } = await route({ files: escaped(16), evidence });
+    assert.deepEqual([title, prompts.length], ['APPROVE by grok', 17]);
+  }
+});
+
 test('size routing: a single pass gives up optional evidence before it splits', async () => {
   const files = bigFiles(2, 5_000);
   const bare = Buffer.byteLength((await route({ files })).prompts[0]);

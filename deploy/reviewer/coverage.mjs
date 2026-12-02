@@ -48,9 +48,10 @@ function normalizeFiles(files, { maxGroupBytes, maxTotalBytes, isProtected, size
     if (error) return { error };
     seen.add(file.filename);
     const entry = { ...file, protected: Boolean(isProtected(file)) };
-    const size = sizeOf(JSON.stringify(entry));
+    const serialized = JSON.stringify(entry);
+    const size = sizeOf(serialized);
     if (size > maxGroupBytes) return { error: `Single file exceeds group budget: ${file.filename}` };
-    totalBytes += size;
+    totalBytes += bytes(serialized);
     if (totalBytes > maxTotalBytes) return { error: 'Total coverage byte limit exceeded' };
     entries.push({ entry, size });
   }
