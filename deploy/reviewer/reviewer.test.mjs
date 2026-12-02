@@ -86,7 +86,7 @@ function fakeApi(state) {
       return { check_runs: runs.map((run) => ({ app: { id: 1 }, ...run })) };
     }
     if (method === 'POST') return { id: 7 };
-    if (path.includes('/compare/')) return { files: state.files, commits: [] };
+    if (path.includes('/compare/')) return { status: state.compareStatus, files: state.files, commits: [] };
     if (path.includes('/pulls/')) return { head: { sha: state.headAfter }, base: { ref: 'main', sha: state.baseAfter || 'c'.repeat(40) } };
     return {};
   };
@@ -499,7 +499,7 @@ test('every review is told to report all blocking findings in one pass', () => {
 });
 
 test('a re-review focuses on PR files changed since the last reviewed head without excusing real defects', async () => {
-  const state = earlier('Drops records', { files: [{ filename: 'b<.mjs' }, { filename: 'only-on-main.mjs' }] });
+  const state = earlier('Drops records', { compareStatus: 'ahead', files: [{ filename: 'b<.mjs' }, { filename: 'only-on-main.mjs' }] });
   const prompt = await promptFor(state);
   assert.match(prompt, new RegExp(`already reviewed at ${reviewedHead.slice(0, 7)}`));
   assert.match(prompt, /<changed_since_last_review>\nb&lt;\.mjs\n<\/changed_since_last_review>/);
@@ -513,9 +513,12 @@ test('a re-review stays unlimited when the changes since the last review are unk
   const api = fakeApi(unlisted);
   const failing = (path, options) => path.includes('/compare/') ? Promise.reject(new Error('gone')) : api(path, options);
   assert.doesNotMatch(await promptFor(unlisted, { gh: failing }), /changed_since_last_review/);
-  const huge = earlier('Drops records', { files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` })) });
+  for (const compareStatus of ['diverged', 'behind']) {  // a rewritten history can hide a changed file
+    assert.doesNotMatch(await promptFor(earlier('Drops records', { compareStatus, files: [{ filename: 'a.mjs' }] })), /changed_since_last_review/);
+  }
+  const huge = earlier('Drops records', { compareStatus: 'ahead', files: Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` })) });
   assert.doesNotMatch(await promptFor(huge), /changed_since_last_review/);
-  const retargeted = earlier('Drops records', { files: [] });
+  const retargeted = earlier('Drops records', { compareStatus: 'ahead', files: [] });
   retargeted.priorRuns[reviewedHead][0].external_id = ordinaryId + prBinding.replace(':ref:main', ':ref:feature');
   assert.doesNotMatch(await promptFor(retargeted), /changed_since_last_review/);
 });
@@ -538,6 +541,30 @@ test('a large diff with large single files is reviewed in groups that fit the pr
   assert.equal(prompts.length, 4);
   for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000);
   assert.equal(state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].conclusion, 'success');
+});
+
+async function reviewGroups(state, pr = PR) {
+  const prompts = [];
+  await reviewOne({ ...CFG, pool: ['grok'] }, 't', pr, { gh: fakeApi(state), run: async (_cmd, args) => {
+    prompts.push(args[1]);
+    const ids = [...args[1].matchAll(/"id":"(group-\d+)"/g)].map((m) => m[1]);
+    return { ok: true, out: JSON.stringify({ verdict: 'APPROVE', summary: 'ok', findings: [], contracts: [], coveredGroupIds: ids }) };
+  } });
+  for (const prompt of prompts) assert.ok(Buffer.byteLength(prompt) <= 120_000, `${Buffer.byteLength(prompt)}`);
+  assert.equal(state.calls.filter(([m]) => m === 'PATCH').at(-1)[2].conclusion, 'success');
+  return prompts;
+}
+
+test('groups are sized as rendered, so escape-heavy diffs still fit', async () => {
+  const files = bigFiles(8, 14_000).map((f) => ({ ...f, patch: `+${'&'.repeat(14_000)}` }));
+  assert.ok((await reviewGroups({ calls: [], headAfter: PR.head.sha, files, history: { null: { nodes: [], pageInfo: {} } } })).length > 2);
+});
+
+test('groups shrink to leave room for a long prior verdict', async () => {
+  const state = earlier('p'.repeat(31_000), { files: bigFiles(4, 40_000) });
+  const prompts = await reviewGroups(state, { ...PR, body: 'd'.repeat(30_000) });
+  assert.equal(prompts.length, 5);  // four single-file groups, then the synthesis
+  assert.ok(prompts.every((prompt) => prompt.includes('p'.repeat(31_000))));
 });
 
 test('a group that cannot fit the prompt is refused up front instead of retried', async () => {
