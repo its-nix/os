@@ -838,10 +838,12 @@ function priorBlockingFindings(verdicts) {
   return findings.join('\n\n') + (omitted ? '\n\n(Older prior findings omitted for length; the newest verdict above had to restate any that remained open.)' : '');
 }
 
-// The PR files changed since the newest verdict against the same base branch. Null means unknown: review everything.
+// The PR files changed since the newest verdict on the same base commit and policy. Null means unknown: review
+// everything. A moved base can bring code into the PR diff that no head-to-head comparison lists.
 async function changedSinceReview(cfg, token, pr, verdicts, prFiles, api) {
-  const last = verdicts.find((check) => check.external_id?.endsWith(prBinding(cfg, pr)));
-  if (!last) return null;
+  const last = verdicts.find((check) => verdictBinding(cfg, pr, check));
+  const current = ['ordinary', 'protected'].map((scope) => verdictId(cfg, pr, scope));
+  if (!last || !current.includes(verdictBinding(cfg, pr, last).replace(RETRY_BINDING, ''))) return null;
   if (last.sha === pr.head.sha) return { sha: last.sha, files: [] };
   let compared;
   try { compared = await api(`/repos/${cfg.repo}/compare/${last.sha}...${pr.head.sha}`, { token }); } catch { return null; }

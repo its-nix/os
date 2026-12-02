@@ -523,6 +523,14 @@ test('a re-review stays unlimited when the changes since the last review are unk
   assert.doesNotMatch(await promptFor(retargeted), /changed_since_last_review/);
 });
 
+test('a re-review is unlimited when the earlier verdict covered another base commit or policy', async () => {
+  for (const id of [`${CFG.policy.version}:ordinary:${'9'.repeat(40)}`, `other-policy:ordinary:${PR.base.sha}`]) {
+    const state = earlier('Drops records', { compareStatus: 'ahead', files: [{ filename: 'a.mjs' }] });
+    state.priorRuns[reviewedHead][0].external_id = id + prBinding;
+    assert.doesNotMatch(await promptFor(state), /changed_since_last_review/);
+  }
+});
+
 test('an explicit re-review request is a full review', async () => {
   const state = earlier('Drops records', { files: [], existing: [{ id: 9, status: 'queued', output: { title: REREVIEW }, external_id: ordinaryId + prBinding }] });
   assert.doesNotMatch(await promptFor(state), /changed_since_last_review/);
