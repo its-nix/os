@@ -75,7 +75,7 @@
   },
   "deploy/reviewer/reviewer.mjs": {
     "JS/complexity": 13,
-    "JS/no-empty": 3
+    "JS/no-empty": 1
   },
   "deploy/reviewer/reviewer.test.mjs": {
     "JS/complexity": 2,
