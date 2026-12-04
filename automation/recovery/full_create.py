@@ -29,7 +29,7 @@ spec = importlib.util.spec_from_file_location('full_restore', HERE / 'full_resto
 state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 Refusal = state.Refusal
-CONTAINERS = ['nixos-hermes', 'nixos-t3', 'nixos-reviewer', 'nixos-hindsight']  # Paperclip retired: archived state only
+CONTAINERS = ['nixos-hermes', 'nixos-t3', 'nixos-hindsight']  # Paperclip retired: archived state only
 CRM_CONTAINERS = ['nixos-twenty-worker', 'nixos-twenty-server', 'nixos-twenty-db', 'nixos-twenty-redis']
 # Probe image for a restored Twenty database, independent of whether the profile is active now
 # (a test keeps it equal to deploy/compose.yaml).
@@ -348,10 +348,10 @@ def deployment_model(root, versions, deployed_source):
                             'config', '--format', 'json'], env=env))
     # Every running OS service is cross-checked against the compose model: image pin, and exactly
     # the declared binds under the captured root (no anonymous volumes, nothing outside it).
-    checked = ['hermes', 't3', 'reviewer', 'hindsight'] + (CRM_SERVICES if crm_enabled(root) else [])
+    checked = ['hermes', 't3', 'hindsight'] + (CRM_SERVICES if crm_enabled(root) else [])
     for name in checked:
         actual = json.loads(run(['docker', 'inspect', model['services'][name]['container_name']]))[0]
-        expected = versions.get(name, {}).get('image') or model['services'][name]['image']  # t3/reviewer: local build
+        expected = versions.get(name, {}).get('image') or model['services'][name]['image']  # t3: local build
         if actual['Config']['Image'] != expected:
             raise Refusal('Running runtime differs from the immutable OS image pins')
         environment = dict(row.split('=', 1) for row in actual['Config']['Env'] if '=' in row)
