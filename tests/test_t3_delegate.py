@@ -622,6 +622,10 @@ class ReviewReadinessTests(unittest.TestCase):
         self.assertIn('clean worktree before editing', text)
         launch_message = next(line for line in text.splitlines() if line.lstrip().startswith('- `message`:'))
         self.assertIn('Builder: codex', launch_message)
+        self.assertIn('Merge conditions verbatim', launch_message)
+        conditions = text.split('### Merge conditions', 1)[1].split('## Follow and verify', 1)[0]
+        for rule in ('pinned to the head', 'Missing checks', 'Disarm auto-merge', 'labeled `hold`'):
+            self.assertIn(rule, conditions)
         self.assertIn('Register every contributing session', text)
         self.assertIn('deterministic CI', text)
         self.assertIn('Disarm auto-merge', text)

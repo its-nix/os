@@ -23,8 +23,8 @@ T3 Code runs the coding harnesses (Claude Code, Codex, OpenCode, Grok, Antigravi
    - `title`: `"<card id>: <short goal>"` (it lets a human find the thread; the guard does not depend on it)
    - `runtimeMode: "full-access"`; the container is the boundary
    - `workspaceStrategy`: `{type: "worktree", branch: <the "branch" the guard returned, verbatim, including any -r<n>>, baseRef: "origin/main", startFromOrigin: true}`, so every task gets its own worktree
-   - `modelSelection`: use Codex native patch edits on T3. The trusted pack is mounted at `/opt/nixkit`. Register the implementation session before editing.
-   - `message`: include the brief below, the intended PR base and the acceptance checks. Have the implementation thread install the clone's pre-push hook and run NixKit pre-push-review's `begin` command in the clean worktree before editing. Keep the requirements file outside the checkout. Use upstream Superpowers for development, independent review, remediation and verification. Open the PR after the reviewed push. Include a separate `Builder: codex` line in its description for the ledger. Own the PR through CI and merge unless the brief requires a draft or hold.
+   - `modelSelection`: select a Codex instance from `orchestrator_capabilities` and use native patch edits on T3. The trusted pack is mounted at `/opt/nixkit`. Register the implementation session before editing.
+   - `message`: include the brief below and its Merge conditions verbatim, the intended PR base and the acceptance checks. Have the implementation thread install the clone's pre-push hook and run NixKit pre-push-review's `begin` command in the clean worktree before editing. Keep the requirements file outside the checkout. Use upstream Superpowers for development, independent review, remediation and verification. Open the PR after the reviewed push. Include a separate `Builder: codex` line in its description for the ledger. Own the PR through CI and merge unless the brief requires a draft or hold.
 5. In the same step run `python3 scripts/launch_guard.py launched --venture <venture id> --card <card id> --attempt <attempt> --thread-id <threadId> --project <projectId> --branch <branch> --provider <provider> --link <thread link>` and put the thread id and link on the Kanban card. `launched` is refused if the project or branch differs from what `begin` issued for this attempt, or if the thread id belongs to an earlier attempt. If the launch call failed or its reply was lost, run `begin` again and follow its `next` (step 3); never relaunch on your own.
 
 ## Brief template
@@ -39,12 +39,16 @@ Put these in the launch `message`. Keep it short; a delegate that cannot fill a 
 - **Risky transitions first.** When the change touches persisted state, recovery, queues or ordering, put the riskiest transitions in the acceptance checks up front (e.g. a restore of an older format, a record that changes between check and use, a request whose execution record is missing). Reuse existing regression tests as the model.
 - **Task packs.** List the task packs selected for this worktree (core packs are always present). Skills outside them are not available; do not tell the delegate to use one.
 
-## Follow and verify
-- `t3_thread_wait` (bounded) or a later `t3_thread_read`. If T3 restarted, read the thread before resending anything.
-- Completion evidence is `pull_request_read` showing the PR, its head SHA and **green required checks**, plus the independent review result. The thread saying "done" is not evidence.
+### Merge conditions
+
 - Preserve the checks that judge the change. Never weaken CI or bypass a failed check to merge. Send CI failures to the owning thread. Use upstream receiving-code-review for review findings. Changes to the reviewed range require another local pass.
 - Before arming automatic merge, confirm the live PR head and target match the local review and the ruleset requires the repository's expected deterministic CI. Use native squash auto-merge pinned to the head. Leave drafts and PRs labeled `hold` open. Disarm auto-merge before applying a hold or retargeting a PR, and revalidate review and checks before rearming.
 - Where native auto-merge is unavailable, the existing owning thread waits for all expected CI checks to succeed for the reviewed head, re-reads draft, hold, head and base, and squash-merges with a matching head constraint. Missing checks or unverifiable review evidence keep the PR open.
+
+## Follow and verify
+- `t3_thread_wait` (bounded) or a later `t3_thread_read`. If T3 restarted, read the thread before resending anything.
+- Completion evidence is `pull_request_read` showing the PR, its head SHA and **green required checks**, plus the independent review result. The thread saying "done" is not evidence.
+
 
 ## Outcome receipt
 When the PR is open and again when its state changes, record the evidence and paste the output of `python3 scripts/launch_guard.py receipt --venture <venture id> --card <card id>` as a comment on the Kanban card:
