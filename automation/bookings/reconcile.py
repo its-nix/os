@@ -31,7 +31,7 @@ def money(value):
 def net_collected(booking):
     amounts = {}
     if not isinstance(booking["receipts"], list):
-        raise ValueError("receipts must be a complete list of booking transactions")
+        raise TypeError("receipts must be a complete list of booking transactions")
     for receipt in booking["receipts"]:
         key = required(receipt, "transaction")
         kind = receipt["kind"]
