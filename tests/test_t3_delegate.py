@@ -620,6 +620,8 @@ class ReviewReadinessTests(unittest.TestCase):
     def test_skill_requires_local_review_before_ci_merge(self):
         text = SKILL.read_text()
         self.assertIn('clean worktree before editing', text)
+        launch_message = next(line for line in text.splitlines() if line.lstrip().startswith('- `message`:'))
+        self.assertIn('Builder: codex', launch_message)
         self.assertIn('Register every contributing session', text)
         self.assertIn('deterministic CI', text)
         self.assertIn('Disarm auto-merge', text)
