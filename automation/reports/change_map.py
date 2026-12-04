@@ -14,7 +14,7 @@ import re
 
 from .common import (chip, clip, esc, fmt, is_num, link, page, split_bar, worst)
 
-REQUIRED_CHECKS = ('verify', 'independent-review')
+REQUIRED_CHECKS = ('verify',)
 COMPARE_FILE_CAP = 300
 FILES_PER_AREA = 40
 CONTAINERS = {'skills', 'automation', 'deploy', 'profiles', 'config', 'scripts'}

@@ -42,7 +42,7 @@ Put these in the launch `message`. Keep it short; a delegate that cannot fill a 
 ## Follow and verify
 - `t3_thread_wait` (bounded) or a later `t3_thread_read`. If T3 restarted, read the thread before resending anything.
 - Completion evidence is `pull_request_read` showing the PR, its head SHA and **green required checks**, plus the independent review result. The thread saying "done" is not evidence.
-- Send CI failures to the owning thread. Use upstream receiving-code-review for review findings. Changes to the reviewed range require another local pass.
+- Preserve the checks that judge the change. Never weaken CI or bypass a failed check to merge. Record the builder provider in the PR description for the ledger. Send CI failures to the owning thread. Use upstream receiving-code-review for review findings. Changes to the reviewed range require another local pass.
 - Before arming automatic merge, confirm the live PR head and target match the local review and the ruleset requires the repository's expected deterministic CI. Use native squash auto-merge pinned to the head. Leave drafts and PRs labeled `hold` open. Disarm auto-merge before applying a hold or retargeting a PR, and revalidate review and checks before rearming.
 - Where native auto-merge is unavailable, the existing owning thread waits for all expected CI checks to succeed for the reviewed head, re-reads draft, hold, head and base, and squash-merges with a matching head constraint. Missing checks or unverifiable review evidence keep the PR open.
 

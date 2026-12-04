@@ -210,7 +210,7 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
         self.assertIn('.github/workflows', names)
         self.assertEqual('ok', model['tests'][0])
         self.assertEqual('medium', model['risk']['tier'])  # label beats the body line
-        self.assertEqual([row['name'] for row in model['checks']], ['independent-review', 'verify', 'lint-extra'])
+        self.assertEqual([row['name'] for row in model['checks']], ['verify', 'independent-review', 'lint-extra'])
         self.assertEqual('ok', model['checks'][0]['state'])  # re-run with the higher id wins
         self.assertEqual('pending', model['checks'][2]['state'])
         self.assertFalse(model['truncated'])
@@ -241,7 +241,7 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
         red = {'check_runs': [{'id': 1, 'name': 'verify', 'status': 'completed', 'conclusion': 'failure'}]}
         html = change_map.build_change_map(compare, red, {})
         self.assertIn('Required checks not green', html)
-        self.assertIn('Not reported', html)  # independent-review missing
+        self.assertIn('Not reported', change_map.build_change_map(compare, {}, {}))
         green = {'check_runs': [{'id': i, 'name': n, 'status': 'completed', 'conclusion': 'success'}
                                 for i, n in enumerate(change_map.REQUIRED_CHECKS)]}
         self.assertIn('Required checks green', change_map.build_change_map(compare, green, {}))

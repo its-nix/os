@@ -124,7 +124,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 
 The destination contains `state/`, mode-600 `compose.json` with the actual captured native environment and portable bind paths, and `manifest.json` with immutable image/input revisions. Empty-target checks refuse replacement of existing state; a failed extraction leaves partial scratch data that must be discarded before retrying.
 
-**Prerequisite before any start command below:** disable the previous host's bots **and its reviewer**, and stop its Twenty CRM. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, the restored bots would hold duplicate sessions, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
+**Prerequisite before any start command below:** disable the previous host's bots and stop its Twenty CRM. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, the restored bots would hold duplicate sessions, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
 
 Then inspect Compose locally without logging its private environment and start the services (retired Paperclip is not started; its state under `state/paperclip/` stays archived):
 
@@ -166,7 +166,7 @@ SEC="--network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVE
 docker run --rm $SEC "$image" verify
 docker run --rm $SEC --mount type=bind,source="$R",target=/restore "$image" restore --destination /restore
 # Presence and size/mode only; never print file contents. Any missing path aborts (set -e).
-for path in hermes/config.yaml t3/home/.t3/userdata reviewer/home reviewer/secrets/app.pem \
+for path in hermes/config.yaml t3/home/.t3/userdata \
             twenty/db/PG_VERSION twenty/ENABLED; do
   [ -e "$R/state/$path" ] || { echo "MISSING: $path"; exit 1; }
   stat -c '%a %s %n' "$R/state/$path"
@@ -174,14 +174,14 @@ done
 python3 - "$R" <<'PY'
 import json, sys
 services = set(json.load(open(sys.argv[1] + '/compose.json'))['services'])
-need = {'hermes', 't3', 'reviewer', 'twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker'}
+need = {'hermes', 't3', 'hindsight', 'twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker'}
 assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
 echo "restore proof PASSED"
 ```
 
-Expected for a capture taken with the reviewer and CRM running: every listed path exists, and `compose.json` lists the `reviewer` and `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
+Expected for a capture taken with CRM running: every listed path exists, and `compose.json` lists the core services and the `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
 
 ## Google Drive credential
 

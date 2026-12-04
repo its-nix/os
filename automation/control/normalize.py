@@ -26,7 +26,7 @@ CLOSED_QUEUE = ('expired', 'closed')
 
 # GitHub check titles published by deploy/reviewer/reviewer.mjs.
 REVIEW_CHECK = 'independent-review'
-REQUIRED_CHECKS = ('verify', REVIEW_CHECK)
+REQUIRED_CHECKS = ('verify',)
 TRANSIENT_TITLES = ('No reviewer available', 'Base moved', 'Head moved', 'Re-review requested')
 FOUNDER_TITLE = 'Founder approval required'
 FAILED = ('failure', 'timed_out', 'action_required', 'cancelled', 'startup_failure', 'stale')
@@ -161,7 +161,7 @@ def review_state(draft, decision, checks):
         if check['status'] == 'completed' and check['conclusion'] in FAILED and not transient:
             return 'failing'
     if all(checks.get(n, {}).get('status') == 'completed' and checks[n].get('conclusion') == 'success'
-           for n in REQUIRED_CHECKS):
+           for n in (*REQUIRED_CHECKS, *((REVIEW_CHECK,) if review else ()))):
         return 'green_awaiting_merge'
     return 'waiting'
 
