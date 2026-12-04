@@ -70,3 +70,43 @@ class BookingRehearsal(unittest.TestCase):
             self.check()
         with sqlite3.connect(self.inbox) as db:
             self.assertEqual(db.execute("SELECT active FROM inbox").fetchall(), [(1,)])
+
+    def test_poll_after_downtime_and_acknowledge_on_restart(self):
+        folder = self.inbox.parent / "snapshots"
+        folder.mkdir()
+        (folder / "broken.json").write_text("{")
+        snapshot = folder / "lesson.json"
+        snapshot.write_text(json.dumps(self.booking))
+        base = [sys.executable, "-m", "automation.bookings.worker", "--inbox", str(self.inbox)]
+
+        def run(*args, status=0):
+            result = subprocess.run([*base, *args], cwd=ROOT, text=True, capture_output=True)
+            self.assertEqual(result.returncode, status, result.stderr)
+            return json.loads(result.stdout) if result.stdout else None
+
+        poll = ["poll", str(folder), "--at", "2026-12-04T10:15:00Z"]
+        self.assertEqual(run(*poll, status=1)["processed"], 1)
+        (folder / "broken.json").unlink()
+        queue = ["list", "--owner", "duty-coordinator"]
+        case, = run(*queue)
+        self.assertEqual(timestamp(case["detected_at"]) - timestamp(case["due"]),
+                         timestamp("2026-12-04T10:15:00Z") - timestamp("2026-12-04T10:00:00Z"))
+        ack = ["ack", "--owner", "duty-coordinator", str(case["id"])]
+        run("ack", "--owner", "someone-else", str(case["id"]), status=1)
+        run(*ack)
+        acknowledged, = run(*queue)
+        self.assertIsNotNone(acknowledged["acknowledged_at"])
+        run(*poll)
+        run(*ack)
+        self.assertEqual(run(*queue), [acknowledged])
+        self.booking.update(state="assigned", assignee="tutor-1")
+        snapshot.write_text(json.dumps(self.booking))
+        run(*poll)
+        self.assertEqual(run(*queue), [])
+        self.booking.update(state="booked")
+        snapshot.write_text(json.dumps(self.booking))
+        run(*poll)
+        reopened, = run(*queue)
+        self.assertNotEqual(reopened["id"], case["id"])
+        self.assertIsNone(reopened["acknowledged_at"])
+        run(*ack, status=1)

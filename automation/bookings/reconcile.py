@@ -77,20 +77,41 @@ def assess(booking, now):
             "obligations": obligations}
 
 
+def initialize(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS inbox (
+        venture TEXT, booking TEXT, step TEXT, owner TEXT, due TEXT, active INTEGER,
+        PRIMARY KEY (venture, booking, step))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS delivery (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, venture TEXT, booking TEXT, step TEXT,
+        owner TEXT, due TEXT, detected_at TEXT, acknowledged_at TEXT, closed_at TEXT)""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS open_delivery
+        ON delivery(venture, booking, step) WHERE closed_at IS NULL""")
+
+
 def reconcile(booking, now, database):
     report = assess(booking, now)
     scope = (report["venture"], report["booking"])
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS inbox (
-            venture TEXT, booking TEXT, step TEXT, owner TEXT, due TEXT, active INTEGER,
-            PRIMARY KEY (venture, booking, step))""")
+        initialize(db)
+        # Acquire the writer lock before comparing the previous set with this snapshot.
         db.execute("UPDATE inbox SET active = 0 WHERE venture = ? AND booking = ?", scope)
+        observed_at = now.isoformat()
         for step, item in report["obligations"].items():
             if item["overdue"]:
+                values = (*scope, step, item["owner"], item["due"])
                 db.execute("""INSERT INTO inbox VALUES (?, ?, ?, ?, ?, 1)
                     ON CONFLICT (venture, booking, step) DO UPDATE SET
-                    owner = excluded.owner, due = excluded.due, active = 1""",
-                           (*scope, step, item["owner"], item["due"]))
+                    owner = excluded.owner, due = excluded.due, active = 1""", values)
+        db.execute("""UPDATE delivery SET closed_at = ? WHERE venture = ? AND booking = ?
+            AND closed_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM inbox i WHERE i.venture = delivery.venture AND i.booking = delivery.booking
+                AND i.step = delivery.step AND i.owner = delivery.owner AND i.due = delivery.due
+                AND i.active = 1)""", (observed_at, *scope))
+        db.execute("""INSERT INTO delivery(venture, booking, step, owner, due, detected_at)
+            SELECT venture, booking, step, owner, due, ? FROM inbox
+            WHERE venture = ? AND booking = ? AND active = 1
+            ON CONFLICT(venture, booking, step) WHERE closed_at IS NULL DO NOTHING""",
+                   (observed_at, *scope))
         db.row_factory = sqlite3.Row
         report["open_cases"] = [dict(row) for row in db.execute(
             "SELECT step, owner, due FROM inbox WHERE venture = ? AND booking = ? "
