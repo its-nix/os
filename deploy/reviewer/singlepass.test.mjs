@@ -38,7 +38,7 @@ async function review(answer, { earlier = [], existing = [], data = {}, cfg = {}
     return {};
   };
   await reviewOne({ ...CFG, ...cfg }, 't', PR, { gh: api, collect: async () => ({ diff: '+x', commits: [], size: 10, ...data }),
-    run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: answer }; } });
+    run: async (_cmd, _args, _t, _env, opts) => { prompts.push(opts.input); return { ok: true, out: answer }; } });
   const check = calls.filter(([method]) => method === 'PATCH').at(-1)[2];
   const state = readOpenState({ conclusion: check.conclusion, output: check.output });
   return { check, prompts, state, summary: check.output.summary, blocking: (check.output.summary.match(/^- \*\*blocking\*\*/gm) || []).length };
@@ -123,10 +123,10 @@ test('a push that grows the change far beyond a fix gets a full review', async (
 
 test('a follow-up of a large change reads the cited files, or falls back to a full review', async () => {
   const patches = [{ filename: 'f1.mjs', status: 'modified', patch: '+cited' }, { filename: 'big.mjs', status: 'modified', patch: '+y' }];
-  const narrow = await review(resolved(1), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(130_000), patches } });
+  const narrow = await review(resolved(1), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(320_000), patches } });
   assert.match(narrow.prompts[0], FOLLOWUP);
   assert.match(narrow.prompts[0], /\+cited/);
-  const huge = await review(reply('APPROVE'), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(130_000) } });
+  const huge = await review(reply('APPROVE'), { earlier: [capped([open(1)])], data: { diff: 'z'.repeat(320_000) } });
   assert.equal(huge.prompts.length, 0);  // the full review cannot fit either, and says so
   assert.equal(huge.check.output.title, 'Not reviewable');
 });
@@ -177,7 +177,7 @@ async function collected(files, { earlier = [], existing = [], policy = CFG.poli
     if (path.includes('/pulls/')) return { head: { sha: PR.head.sha }, base: { ref: 'main', sha: PR.base.sha } };
     return {};
   };
-  await reviewOne({ ...CFG, policy }, 't', PR, { gh: api, accepted: () => accepted, run: async (_cmd, args) => { prompts.push(args[1]); return { ok: true, out: reply('APPROVE') }; } });
+  await reviewOne({ ...CFG, policy }, 't', PR, { gh: api, accepted: () => accepted, run: async (_cmd, _args, _t, _env, opts) => { prompts.push(opts.input); return { ok: true, out: reply('APPROVE') }; } });
   const check = calls.filter(([method]) => method === 'PATCH').at(-1)[2];
   return { check, prompts, asEarlier: { id: 3, status: 'completed', conclusion: check.conclusion, external_id: BINDING, output: check.output } };
 }
