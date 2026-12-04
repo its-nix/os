@@ -17,8 +17,8 @@ class PackTests(unittest.TestCase):
     def test_pack_union_matches_locked_catalog(self):
         manifest = json.loads((pack.HERE / 'packs.json').read_text())
         names = pack.selection(manifest, ['engineering', 'core', *DOMAIN_PACKS, 'core'])
-        self.assertEqual(names, sorted(manifest['kit_lock']['skills']))
-        self.assertEqual(len(manifest['packs']['core']), 7)
+        self.assertEqual(names, sorted(set(manifest['kit_lock']['skills']) | set(manifest['local_skills'])))
+        self.assertIn('pre-push-review', manifest['packs']['core'])
 
     def test_each_domain_pack_adds_a_small_locked_selection_to_core(self):
         manifest = json.loads((pack.HERE / 'packs.json').read_text())

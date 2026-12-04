@@ -8,7 +8,11 @@
       "handoff",
       "verification-before-completion",
       "requesting-code-review",
-      "executing-plans"
+      "executing-plans",
+      "receiving-code-review",
+      "writing-plans",
+      "using-superpowers",
+      "pre-push-review"
     ],
     "engineering": [
       "using-git-worktrees",
@@ -208,7 +212,25 @@
         "repo": "its-nix/kit",
         "ref": "a24db53de681fd3bfe8e5ab8a13ef2cf01c6ae2e",
         "sha256": "ef59860663b06d318fee28ceb0b7b79507a8a5f154b93e2696817bfcdfd54913"
+      },
+      "receiving-code-review": {
+        "repo": "obra/superpowers",
+        "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "sha256": "119b9d4b92e6b773811ec6fd35dc2a60a4f8504d27386c7d3cc00e466304a7cc"
+      },
+      "writing-plans": {
+        "repo": "obra/superpowers",
+        "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "sha256": "2a725fdcabcc7293812072fee84c5a004e9149d77e39aa45eee0bc14c8ad3b42"
+      },
+      "using-superpowers": {
+        "repo": "obra/superpowers",
+        "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "sha256": "f2cc3d00146e41aab23606672394cb65bcf651fa1dd3c020bae6f8cf3f3600d6"
       }
     }
-  }
+  },
+  "local_skills": [
+    "pre-push-review"
+  ]
 }

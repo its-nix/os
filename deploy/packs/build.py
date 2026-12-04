@@ -80,7 +80,11 @@ def build(checkout, destination, packs, runtime=False):
         prefix.mkdir()
         run('node', kit / 'install.mjs', '--apply', '--skills', '--agent', 'hermes', '--prefix', prefix,
             *(arg for name in names for arg in ('--skill', name)))
-        expected = {name: manifest['kit_lock']['skills'][name] for name in names}
+        local = set(names).intersection(manifest['local_skills'])
+        for name in local:
+            if tree(kit / 'skills' / name) != tree(prefix / 'skills' / name):
+                raise ValueError(f'Installed local skill differs from pinned Kit checkout: {name}')
+        expected = {name: manifest['kit_lock']['skills'][name] for name in names if name not in local}
         if json.loads((kit / 'skills-lock.json').read_text()) != {'version': 2, 'skills': expected}:
             raise ValueError('Fetched skill provenance or content differs from reviewed Kit lock')
         binary = skillshare(work)
