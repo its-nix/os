@@ -6,9 +6,9 @@
 // and resets + cleans (`git reset --hard && git clean -fdx`) before and after every review.
 
 import { execFile } from 'node:child_process';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 const SHA = /^[0-9a-f]{40}$/;
 const SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -28,6 +28,33 @@ function parseRepo(repo) {
 function ensureDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o755 });
   chmodSync(dir, 0o755);
+}
+
+function isContainedTarget(realRoot, full) {
+  try {
+    const target = realpathSync(full);
+    if (target !== realRoot && !target.startsWith(realRoot + sep)) return false;
+    return !relative(realRoot, target).split(sep).includes('.git');
+  } catch {
+    return false;
+  }
+}
+
+export function pruneExternalSymlinks(root) {
+  const realRoot = realpathSync(root);
+  const stack = [realRoot];
+  while (stack.length) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue;
+      const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (!isContainedTarget(realRoot, full)) rmSync(full, { force: true });
+      } else if (entry.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
 }
 
 // Ensures unprivileged reviewer CLIs can traverse and read the checkout even when root's umask is
@@ -65,14 +92,8 @@ export function buildGitEnv(url, token) {
     configEnv[`GIT_CONFIG_VALUE_${index}`] = value;
   }
   return {
-    PATH: process.env.PATH,
-    HOME: '/tmp',
-    LANG: 'C.UTF-8',
-    TZ: 'UTC',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ASKPASS: '/bin/false',
+    PATH: process.env.PATH, HOME: '/tmp', LANG: 'C.UTF-8', TZ: 'UTC',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '/bin/false',
     ...configEnv,
   };
 }
@@ -109,6 +130,7 @@ async function syncSlot({ slotDir, url, commits, headSha, env, exec, depth, time
     { cwd: slotDir, env, timeoutMs });
   await exec(['checkout', '--force', '--quiet', '--detach', headSha], { cwd: slotDir, env, timeoutMs });
   await resetAndClean(slotDir, headSha, env, exec, timeoutMs);
+  pruneExternalSymlinks(slotDir);
   makeWorldReadable(slotDir);
 }
 
@@ -167,6 +189,7 @@ export function createCheckoutPool({
     let released = false;
     const clean = async () => {
       await resetAndClean(slotDir, headSha, cleanEnv, exec, timeoutMs);
+      pruneExternalSymlinks(slotDir);
       makeWorldReadable(slotDir);
     };
     return {

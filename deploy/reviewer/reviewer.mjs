@@ -15,6 +15,7 @@ import { chmodSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, wr
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createCheckoutPool } from './checkout.mjs';
 import { createScheduler, createProviderLimiter } from './scheduler.mjs';
 import { reviewEligibility, resolvePolicySource, planFileGroups, orchestrateGroupReviews } from './coverage.mjs';
@@ -39,7 +40,9 @@ const MAX_NEWEST_FINDINGS_CHARS = 32_000;  // the newest verdict is carried whol
 // bytes. A group shrinks further when the instructions around it need more of MAX_PROMPT_BYTES.
 const COVERAGE_LIMITS = { maxGroupBytes: 220_000, maxTotalBytes: 2_000_000, maxGroups: 16 };
 const MAX_ADDENDUM_BYTES = 8_192;
-const MAX_FILES = 500;
+// GitHub's compare endpoint returns at most 300 file entries total; cap strictly below 300 so any
+// potentially truncated compare response fails closed before path protection or verdict publication.
+const MAX_FILES = 250;
 const SHA = /^[0-9a-f]{40}$/;
 const OS_REPO = 'its-nix/os';
 const APPROVALS = '/run/reviewer-approvals';
@@ -123,10 +126,16 @@ export function acceptedRisk(sha, approved = hasFounderApproval, read = readFile
 
 // Headless invocations. Prompts arrive via stdin (or a root-owned scratch file when Antigravity
 // exceeds Linux's single-argument limit), never in process argv for stdin-capable CLIs.
+const READONLY_MCP_SCRIPT = fileURLToPath(new URL('./readonly-mcp.mjs', import.meta.url));
 const OPENCODE_READ_TOOLS = new Set(['read', 'grep', 'glob', 'list']);
 const READ_TOOLS_OPENCODE = JSON.stringify({
+  permission: {
+    external_directory: 'deny',
+    read: 'allow', grep: 'allow', glob: 'allow', list: 'allow',
+    bash: 'deny', edit: 'deny', webfetch: 'deny', websearch: 'deny', codesearch: 'deny', task: 'deny', skill: 'deny',
+  },
   tools: Object.fromEntries(
-    ['bash', 'edit', 'write', 'read', 'grep', 'glob', 'list', 'patch', 'todowrite', 'todoread', 'webfetch', 'websearch', 'task', 'skill']
+    ['bash', 'edit', 'write', 'read', 'grep', 'glob', 'list', 'patch', 'todowrite', 'todoread', 'webfetch', 'websearch', 'codesearch', 'task', 'skill']
       .map((t) => [t, OPENCODE_READ_TOOLS.has(t)])),
   mcp: {},
   // OpenCode Go only: the built-in `opencode` provider is pointed at the Go endpoint, so a review
@@ -139,6 +148,11 @@ const READ_TOOLS_OPENCODE = JSON.stringify({
 export function opencodeModel(value = process.env.OPENCODE_REVIEW_MODEL) {
   return /^opencode\/[A-Za-z0-9._-]+$/.test(value || '') ? value : 'opencode/kimi-k3.1-pro';
 }
+const CLAUDE_SETTINGS = JSON.stringify({
+  permissions: {
+    deny: ['Read(/var/lib/t3/**)', 'Grep(/var/lib/t3/**)', 'Glob(/var/lib/t3/**)'],
+  },
+});
 const AGY_SETTINGS = JSON.stringify({
   permissions: {
     deny: [
@@ -146,26 +160,48 @@ const AGY_SETTINGS = JSON.stringify({
       'sed_file(*)', 'notebook_edit(*)', 'notebook_execution(*)', 'read_url(*)', 'read_url_content(*)',
       'search_web(*)', 'open_browser_url(*)', 'read_browser_page(*)', 'execute_url(*)', 'download_url(*)',
       'mcp(*)', 'call_mcp_tool(*)', 'invoke_subagent(*)', 'define_subagent(*)', 'browser_subagent(*)',
+      'view_file(/var/lib/t3/**)', 'read_file(/var/lib/t3/**)', 'grep_search(/var/lib/t3/**)',
+      'find_by_name(/var/lib/t3/**)', 'list_dir(/var/lib/t3/**)',
     ],
   },
 });
+
+function codexArgs(cwd) {
+  const base = [
+    'exec', '--no-daemon', '--ephemeral', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules',
+    '--sandbox', 'read-only',
+    '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
+    '--disable', 'hooks', '--disable', 'plugins', '--disable', 'multi_agent',
+    '--disable', 'web_search_request', '--disable', 'web_search_cached',
+    '--disable', 'browser_use', '--disable', 'computer_use',
+    '--disable', 'image_generation', '--disable', 'view_image',
+    '-c', 'web_search="disabled"',
+  ];
+  if (!cwd) return [...base, '-'];
+  const mcp = `mcp_servers.repo={command=${JSON.stringify(process.execPath)},args=${JSON.stringify([READONLY_MCP_SCRIPT, cwd])},env_vars=[]}`;
+  return [...base, '-c', mcp, '-'];
+}
+
 export const PROVIDERS = {
-  // Safe restricted mode with Read,Grep,Glob only; empty strict MCP config = no MCP tools; prompt via stdin.
-  claude: () => ['claude', ['-p', '--safe-mode', '--restricted', '--tools', 'Read,Grep,Glob', '--max-turns', '25', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']],
-  // nixos-reviewer container is the sandbox (nested bwrap fails in hardened Docker); prompt via stdin ('-').
-  codex: () => ['codex', ['exec', '--ephemeral', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', '-']],
-  // Pure mode ignores repo plugins/configs; read/grep/glob/list enabled; prompt via stdin.
+  // Safe restricted mode with Read,Grep,Glob only, denying /var/lib/t3 login reads; empty strict MCP config = no MCP tools; prompt via stdin.
+  claude: () => ['claude', ['-p', '--safe-mode', '--restricted', '--disable-slash-commands', '--tools', 'Read,Grep,Glob', '--settings', CLAUDE_SETTINGS, '--max-turns', '25', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']],
+  // Read-only sandbox with shell/exec/apps/web tools disabled; repository reads go through the checkout-jailed,
+  // zero-network readonly-mcp.mjs helper (realpathSync-confined to cwd, blocking /var/lib/t3 login files).
+  codex: (_prompt, opts) => ['codex', codexArgs(opts?.cwd)],
+  // Pure mode ignores repo plugins/configs; external_directory denied; read/grep/glob/list enabled; prompt via stdin.
   opencode: () => ['opencode', ['run', '--pure', '-m', opencodeModel()],
     { OPENCODE_CONFIG_CONTENT: READ_TOOLS_OPENCODE }],
-  // Plan mode enables read/search tools while blocking edits/shell; prompt via stdin.
+  // Plan mode enables read/search tools while blocking edits/shell/web/subagents; prompt via stdin.
   grok: () => ['grok', ['-p', '--max-turns', '25', '--permission-mode', 'plan', '--no-subagents', '--disable-web-search', '--no-memory']],
   // Google AI subscriptions run through Antigravity CLI (Gemini CLI dropped them on 2026-06-18).
-  // Deny rules block shell, write, URL, browser, subagent and MCP tools while allowing repository
-  // file/search tools. Session-only settings, never saved.
-  antigravity: (prompt, promptFile) => promptFile
-    ? ['agy', ['--add-dir', promptFile.dir, '--disable-slash-commands', '--settings', AGY_SETTINGS,
-        '-p', `Read the full review prompt in ${promptFile.file} (using ContentOffset if truncated), inspect the repository in the current working directory as needed, and reply with ONLY the final JSON object it specifies.`]]
-    : ['agy', ['--disable-slash-commands', '--settings', AGY_SETTINGS, '-p', prompt]],
+  // Deny rules block shell, write, URL, browser, subagent, MCP and /var/lib/t3 login reads. Session-only settings.
+  antigravity: (prompt, opts) => {
+    const promptFile = opts?.file ? opts : opts?.promptFile;
+    return promptFile
+      ? ['agy', ['--add-dir', promptFile.dir, '--disable-slash-commands', '--settings', AGY_SETTINGS,
+          '-p', `Read the full review prompt in ${promptFile.file} (using ContentOffset if truncated), inspect the repository in the current working directory as needed, and reply with ONLY the final JSON object it specifies.`]]
+      : ['agy', ['--disable-slash-commands', '--settings', AGY_SETTINGS, '-p', prompt]];
+  },
 };
 
 const SHARED_LIMIT_SIGNALS = [
@@ -714,41 +750,61 @@ export async function invokeProvider(provider, text, timeoutMs, cwd, exec = run)
     promptFile = { dir: scratch, file };
   }
   try {
-    const [cmd, args, env] = PROVIDERS[provider](text, promptFile);
+    const [cmd, args, env] = PROVIDERS[provider](text, { promptFile, cwd });
+    const execCwd = provider === 'codex' ? undefined : cwd;
     const stdin = provider === 'antigravity' ? '' : text;
-    return await exec(cmd, args, timeoutMs, env, { cwd, input: text, stdin });
+    return await exec(cmd, args, timeoutMs, env, { cwd: execCwd, repoCwd: cwd, input: text, stdin });
   } finally {
     if (scratch) cleanup(scratch);
   }
 }
 
 // Identifies the change itself: files and patches, without the line numbers that shift when the base moves. Line
-// counts and the enclosing function stay, so the same lines moved elsewhere differ. Files without an inline text
-// patch fall back to their Git blob SHA when available, or disable kept-approval matching otherwise.
-const OMITTED_PATCH = '(no inline text patch from GitHub compare API — binary, rename-only, or large file; inspect in the repository checkout)';
+// counts and the enclosing function stay, so the same lines moved elsewhere differ. Any file without an inline
+// patch lacks preimage context across base movements, so kept approvals are disabled (`fp: null`).
+const OMITTED_PATCH = '(no inline text patch from GitHub compare API — binary, rename-only, or large file; inspect current file in the repository checkout)';
 const HUNK_POSITIONS = /^@@ -\d+((?:,\d+)?) \+\d+((?:,\d+)?) @@/gm;
-const fileFingerprint = (f) => f.patch ? f.patch.replace(HUNK_POSITIONS, '@@ -$1 +$2 @@') : `sha:${f.sha}`;
-const diffFingerprint = (files) => files.every((f) => f.patch || f.sha)
+const diffFingerprint = (files) => files.every((f) => Boolean(f.patch))
   ? createHash('sha256').update(JSON.stringify(files
-    .map((f) => [f.filename, f.previous_filename ?? '', f.status, fileFingerprint(f)])
+    .map((f) => [f.filename, f.previous_filename ?? '', f.status, f.patch.replace(HUNK_POSITIONS, '@@ -$1 +$2 @@')])
     .sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 32)
   : null;
 const print = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24);
 const policyPrint = (cfg) => print(cfg.policy.version);
 
+function isCompleteCompare(pr, files) {
+  if (!files.length || files.length >= MAX_FILES) return false;
+  return !(Number.isInteger(pr?.changed_files) && pr.changed_files > files.length);
+}
+
+// Returns changed-line count when every file has an inline patch, or null when any patchless file makes growth
+// relative to a prior full review unbounded (forcing a full review instead of a narrow follow-up).
+const diffLineCount = (files) => files.every((f) => Boolean(f.patch))
+  ? files.reduce((lines, f) => lines + changedLines(f.patch).length, 0)
+  : null;
+
+function validateCompareFile(f) {
+  if (!f.filename || (f.status === 'renamed' && !f.previous_filename)) {
+    return 'Diff has incomplete file metadata.';
+  }
+  if (!f.patch && f.status === 'removed') {
+    return 'Diff omits patch for a removed file; cannot inspect deleted content in head checkout.';
+  }
+  return null;
+}
+
 export async function collect(repo, token, pr, policy, api) {
   if (!SHA.test(pr.base.sha)) return { refuse: 'Invalid base SHA.' };
   const cmp = await api(`/repos/${repo}/compare/${pr.base.sha}...${pr.head.sha}`, { token });
   const files = cmp.files || [];
-  if (!files.length || files.length >= MAX_FILES) return { refuse: 'Diff is empty or too large to review completely; split the PR.' };
+  if (!isCompleteCompare(pr, files)) return { refuse: 'Diff is empty or too large to review completely; split the PR.' };
   let size = 0;
   const parts = [];
   const normalized = [];
   const protectedPaths = new Set();
   for (const f of files) {
-    if (!f.filename || (f.status === 'renamed' && !f.previous_filename)) {
-      return { refuse: 'Diff has incomplete file metadata.' };
-    }
+    const invalid = validateCompareFile(f);
+    if (invalid) return { refuse: invalid };
     if (isProtectedChange(policy, f)) {
       for (const path of [f.filename, f.previous_filename].filter(Boolean)) protectedPaths.add(path);
     }
@@ -765,7 +821,7 @@ export async function collect(repo, token, pr, policy, api) {
     if (!coverage.ok) return { refuse: coverage.reason };
   }
   return { coverage, regroup, diff: parts.join('\n\n'), commits: (cmp.commits || []).map((c) => c.commit.message), protectedPaths: [...protectedPaths],
-    patches: normalized, fp: diffFingerprint(files), size: files.reduce((lines, f) => lines + changedLines(f.patch || '').length, 0),
+    patches: normalized, fp: diffFingerprint(files), size: diffLineCount(files),
     risk: classifyRisk(policy.risk, files) };
 }
 
@@ -965,20 +1021,23 @@ function keptApproval(cfg, pr, data, newest, runs, accepted) {
   return { title: newest.output.title, summary: `Approval kept: no new changes since ${newest.sha.slice(0, 7)}.\n\n${writeOpenState(state)}` };
 }
 
+function canFollowup(cfg, pr, data, history, state, rereview) {
+  if (!state || rereview || !Number.isInteger(state.size) || !Number.isInteger(data.size)) return false;
+  if (state.policy !== policyPrint(cfg) || !verdictBinding(cfg, pr, history[0])) return false;
+  return data.size <= state.size + (cfg.maxFixLines ?? DEFAULT_MAX_FIX_LINES);
+}
+
 // One full review per change. A push after a capped rejection is only checked against what that review left open,
-// unless it was explicitly re-requested, grew far beyond a fix, or cannot be shown to the reviewer.
+// unless it was explicitly re-requested, grew far beyond a fix, has unbounded patchless changes, or cannot fit.
 function planRound(cfg, pr, data, history, { rereview, accepted }) {
   const state = readOpenState(history[0]);
-  // A follow-up applies only what its full review applied: the same policy on the same base branch.
-  const comparable = state && state.policy === policyPrint(cfg) && Boolean(verdictBinding(cfg, pr, history[0]));
-  const grown = state && data.size > state.size + (cfg.maxFixLines ?? DEFAULT_MAX_FIX_LINES);
   const judged = { fp: data.fp, policy: policyPrint(cfg), risk: print(accepted) };
-  const followup = comparable && !rereview && !grown && followupRound(pr, data, state, accepted);
+  const followup = canFollowup(cfg, pr, data, history, state, rereview) && followupRound(pr, data, state, accepted);
   // A follow-up's approval still rests on the risk its full review was given.
   if (followup) return { ...followup, judged: { ...judged, risk: state.risk } };
   const priorFindings = carriedFindings(history, state);
   const max = cfg.maxBlocking ?? DEFAULT_MAX_BLOCKING;
-  return { label: `full review, every critical finding and at most ${max} others block`, data, size: data.size ?? 0, priorFindings, judged,
+  return { label: `full review, every critical finding and at most ${max} others block`, data, size: data.size, priorFindings, judged,
     full: true,
     build: (diff, rules) => buildPrompt(pr, diff, accepted, priorFindings, cfg.policy.addendum, data.risk || null, rules),
     settle: (verdict) => capFindings(verdict, max) };
