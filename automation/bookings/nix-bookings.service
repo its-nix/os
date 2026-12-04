@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile local venture booking snapshots
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/nix-os
+StateDirectory=nix-bookings
+UMask=0077
+ExecStart=/usr/bin/python3 -m automation.bookings.worker --inbox ${STATE_DIRECTORY}/inbox.sqlite poll ${STATE_DIRECTORY}/snapshots
