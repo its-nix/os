@@ -33,7 +33,7 @@ LOCAL_APPROVAL = ('queued-local', 'submitting')
 APPROVAL_STATES = LOCAL_APPROVAL + ('awaiting-founder', 'expired', 'closed')
 BACKUP_STATES = ('running', 'published', 'verified_local', 'failed')
 PROVIDERS = ('claude', 'codex', 'opencode', 'grok', 'antigravity')
-SERVICES = ('hermes', 't3', 'hindsight', 'reviewer',
+SERVICES = ('hermes', 't3', 'hindsight',
             'twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker')
 
 
@@ -113,15 +113,6 @@ def snapshot_problems(data, now):
             for provider in PROVIDERS:
                 if auth.get(provider) is False:
                     problems.append(f'T3 provider {provider}: missing auth state')
-    pool = data.get('reviewer_pool')
-    cooldowns = data.get('reviewer_cooldowns')
-    if isinstance(pool, list) and isinstance(cooldowns, dict):
-        resets = {p: parse(cooldowns.get(p)) for p in PROVIDERS if p in pool}
-        if not resets:
-            problems.append('Reviewer pool has no configured providers')
-        elif all(reset and reset > now for reset in resets.values()):
-            timing = ', '.join(f'{p} until {reset.isoformat()}' for p, reset in resets.items())
-            problems.append(f'Reviewer cooldowns exhausted the pool: {timing}')
     expiry = data.get('builder_pat_expires_on')
     if isinstance(expiry, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', expiry):
         expires = parse(expiry)

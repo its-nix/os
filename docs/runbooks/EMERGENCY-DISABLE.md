@@ -27,26 +27,18 @@ SSH access is the `nixos` operator alias used by the other guides. GitHub steps 
 
 ## 1. Hold PR auto-merge
 
-This is an auto-merge freeze, not a merge block.
-
-Holding takes effect on the reviewer's next poll (about a minute); an already-armed PR whose checks finish inside that window can still merge. **Converting to a draft is the guarantee**: GitHub never merges drafts.
+Convert each affected PR to a draft, disable native auto-merge if armed, and label it so its owner can see the hold. Verify draft state and an empty auto-merge request before treating the PR as frozen.
 
 ```bash
-gh pr list --state open --base main          # every PR to hold
-gh pr edit <number> --add-label hold         # per PR
-gh pr ready <number> --undo                  # per PR, when the guarantee matters
+gh pr ready <number> --undo
+gh pr merge <number> --disable-auto
+gh pr edit <number> --add-label hold
+gh pr view <number> --json isDraft,autoMergeRequest
 ```
 
-- Scope (`deploy/reviewer/reviewer.mjs`): every eligible PR — same repository, base `main`, not a draft. `HOLD_LABEL` is `hold`.
-- **Per-PR only.** This disarms exactly the PRs listed above: a PR opened or retargeted to `main` while the reviewer runs is armed on its next poll (about a minute), and a merge that slipped in just before the hold can still be deploying — the deploy pause is layer 6.
-- This layer stops **automatic** merges only. Anyone with write access (including an agent using the founder's token) can still merge an eligible PR by hand; if that is the risk, revoke the token (layer 7) or add a temporary ruleset restriction, and verify it with `gh api repos/its-nix/os/rulesets`.
-- For a sustained auto-merge freeze, first record the current setting (`gh api repos/its-nix/os -q .allow_auto_merge`, keep the value for resume), then turn auto-merge off at the repository level and draft the already-armed PRs. This is the freeze; do not rely on a stopped reviewer instead, because a deploy starts `nixos-reviewer` again:
-  - A repo settings change (Settings → General → Allow auto-merge): `gh api -X PATCH repos/its-nix/os -F allow_auto_merge=false` (restore with `-F allow_auto_merge=true`; `-F` sends a boolean, `-f` would send a string). Verify with `gh api repos/its-nix/os -q .allow_auto_merge`, which must print `false`.
-  - It does not disarm PRs already armed; draft those (`gh pr ready <number> --undo`).
-  - Stopping `nixos-reviewer` (`docker stop --time 90 nixos-reviewer`) is optional on top: it stops new reviews, but it is not a freeze on its own.
-- A merge freeze never pauses the deploy pipeline itself: the scheduled 05:17 UTC reconcile deploys current `main` regardless of merges. Apply and verify the deploy pause in layer 6 independently.
-- **Verify**: each open PR shows the `hold` label (and draft state where applied); `gh pr view <number> --json autoMergeRequest -q '.autoMergeRequest == null'` prints `true` once a PR is disarmed.
-- **Resume**: `gh pr edit <number> --remove-label hold` and `gh pr ready <number>`. A PR that was already green gets a fresh independent review before auto-merge re-arms; the ruleset gate is never skipped ([AUTHORITY](../AUTHORITY.md)).
+For a sustained freeze, record the repository's current auto-merge setting and disable it with `gh api -X PATCH repos/its-nix/os -F allow_auto_merge=false`. Draft already-armed PRs and verify the repository setting. A freeze covers automatic merges. If the incident requires blocking manual merges, restrict write access. Pause deployment separately in layer 6.
+
+To resume, restore the recorded repository setting, remove the hold, and mark each PR ready. Its owner verifies the local review for the current base and head and re-arms auto-merge behind required CI.
 
 ## 2. Stop the founder approval worker timer
 
@@ -137,27 +129,28 @@ gh run cancel <run-id>
 **The runtimes.**
 
 ```bash
-docker stop --time 90 nixos-t3 nixos-reviewer
+docker stop --time 90 nixos-t3
 docker stop --time 90 nixos-hermes nixos-hindsight
 ```
 
 - `--time 90` matches the deploy's own stop grace; Hermes and T3 shut down gracefully inside it. A forced kill after the timeout still loses no state.
 - **Verify**: `docker ps --filter name=nixos-` lists nothing running.
-- **Resume**: once the repository-level merge freeze is verified (layer 1), start the core runtimes — `docker start nixos-hindsight nixos-hermes nixos-t3 nixos-reviewer` — and the Twenty containers **only after the `ENABLED` marker is back** (layer 5 resume); started without it, the next deploy stops them again and the nightly capture refuses. Then `sudo systemctl enable --now nixos-recovery.timer` — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running — and lift the GitHub deploy pause above. The reviewed alternative to all of it is one deploy of current main, which starts and health-checks the whole stack. **After a bearer compromise** leave `nixos-t3` out of the `docker start`, and keep the deploy pause in place until layer 7 step 3 ends. The recovery timer may be resumed once T3 is running again so the capture has all required services.
+- **Resume**: once the repository-level merge freeze is verified (layer 1), start the core runtimes — `docker start nixos-hindsight nixos-hermes nixos-t3` — and the Twenty containers **only after the `ENABLED` marker is back** (layer 5 resume); started without it, the next deploy stops them again and the nightly capture refuses. Then `sudo systemctl enable --now nixos-recovery.timer` — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running — and lift the GitHub deploy pause above. The reviewed alternative to all of it is one deploy of current main, which starts and health-checks the whole stack. **After a bearer compromise** leave `nixos-t3` out of the `docker start`, and keep the deploy pause in place until layer 7 step 3 ends. The recovery timer may be resumed once T3 is running again so the capture has all required services.
 - Stopped containers and everything on disk survive. Unpushed commits in T3 worktrees are only at risk on host loss, not on a stop.
 
 ## 7. Revoke credentials at the provider
+
+For a pre-cutover host or recovery image, treat `reviewer/secrets/app.pem` and the logins under `reviewer/home` as exposed until revoked. Delete the App registration or its signing keys in the organization's GitHub App settings and revoke the dedicated sessions at their providers. Once the replacement deployment is healthy, stop and remove the old `nixos-reviewer` container and verify it is absent with `docker ps -a --filter name=^/nixos-reviewer$`.
 
 Last resort: this breaks the stack until each credential is re-issued. Do it when a credential itself is the incident (leak, compromise). Rotate, then use [PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md) to restore logins.
 
 | Credential | Where it lives | Revoke at the provider | Resume |
 | --- | --- | --- | --- |
-| Reviewer GitHub App key | `/srv/nix-clean/reviewer/secrets/app.pem` | GitHub App settings: **delete the compromised private key** — regenerating adds a new one and every old key stays valid until deleted. If the App itself is compromised, suspend or uninstall the installation instead. `independent-review` then fails closed, so nothing merges | install the new key per [deploy/reviewer](../../deploy/reviewer/README.md) and recreate the reviewer container |
 | Founder GitHub token (used by agents and the orchestrator for PRs) | `gh` logins on the operator's machine and any agent environment the founder signed in | GitHub → Settings → Developer settings → revoke the personal access token(s), and Settings → Applications → revoke the `gh` CLI OAuth grant; run `gh auth status` on each machine that held it | verify revocation: `gh api user` with that token must return 401 and an attempted `gh pr merge` must fail; then sign in again with a new token |
 | Todoist API token (founder account) | `/srv/nix-clean/todoist/token` (root-only) | revoke the token in Todoist settings; also remove the file on the VPS | provision a fresh token via operator-controlled transfer and run the worker check ([FOUNDER-APPROVAL-QUEUE](../FOUNDER-APPROVAL-QUEUE.md)) |
 | Twenty API key (per venture lead, `TWENTY_API_KEY`) | lead profile environment | delete the workspace API key in Twenty's settings | issue a new least-privilege key and configure it for the lead |
 | Google Drive grant (gws, D17) | the Hermes home, `/opt/data/.config/gws` inside `nixos-hermes` | revoke the app's access in the founder's Google account (Security → Third-party access); it is account-wide, so do this first on suspicion | repeat the gws sign-in ([KNOWLEDGE-VAULT](../KNOWLEDGE-VAULT.md)) |
-| Harness logins (Claude Code, Codex, OpenCode, Antigravity, Grok) | `t3/home` and `reviewer/home` | sign out / revoke the device at each provider; a dead login drops that provider from the reviewer rotation | [PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md) |
+| Harness logins (Claude Code, Codex, OpenCode, Antigravity, Grok) | `t3/home` | sign out / revoke the device at each provider | [PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md) |
 
 ### Suspected compromise of the Hermes→T3 bearer
 
@@ -183,9 +176,9 @@ Every layer above is a pause. The venture registry, cron stores, Kanban boards, 
 
 Resume in this order, not in any order — the Twenty marker, the containers and the timers interact:
 
-1. Re-issue revoked credentials that need nothing running: provider logins and the Todoist token ([PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md)). Install a new reviewer GitHub App key on disk but do **not** recreate the reviewer yet. Credentials that need a running service wait for it: a new Twenty API key after step 3 starts Twenty, the reviewer recreate after step 3's merge-freeze check, and the Hermes→T3 bearer rotation only when layer 7's containment ends (layer 7 step 4).
+1. Re-issue revoked credentials that need nothing running: provider logins and the Todoist token ([PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md)). Credentials that need a running service wait for it: a new Twenty API key after step 3 starts Twenty, and the Hermes→T3 bearer rotation only when layer 7's containment ends (layer 7 step 4).
 2. Restore the Twenty `ENABLED` marker (layer 5 resume) if the CRM was enabled before the incident, and verify it. This comes before any deploy or container start: with the marker absent, the deploy stops the CRM again (`crm_enabled` in `scripts/deploy-os.py`).
-3. Before anything below can restart the reviewer, confirm the merge freeze is the repository-level one: `gh api repos/its-nix/os -q .allow_auto_merge` prints `false` (layer 1). Then start the containers (layer 6 resume): the core runtimes, then the Twenty containers — only after step 2. A single deploy of current main starts and health-checks the whole stack instead. If the Hermes→T3 bearer was compromised (layer 7), keep `nixos-t3` stopped and skip the deploy option, steps 4 (recovery timer) and 5 until the old bearer's revocation or expiry is verified. A deploy can start T3 again, and recovery requires T3 to be running.
+3. Before resuming the stack, confirm the merge freeze is the repository-level one: `gh api repos/its-nix/os -q .allow_auto_merge` prints `false` (layer 1). Then start the containers (layer 6 resume): the core runtimes, then the Twenty containers — only after step 2. A single deploy of current main starts and health-checks the whole stack instead. If the Hermes→T3 bearer was compromised (layer 7), keep `nixos-t3` stopped and skip the deploy option, steps 4 (recovery timer) and 5 until the old bearer's revocation or expiry is verified. A deploy can start T3 again, and recovery requires T3 to be running.
 4. Re-enable the host timers: the approval timer (layer 2), then the recovery timer — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running.
 5. Lift the GitHub deploy pause (layer 6): restore the `vps` environment's protection exactly as `vps-environment-before.json` recorded it — the full required-reviewer list (re-add any you removed, drop any you added), the wait timer and the admin-bypass setting — then fetch `gh api repos/its-nix/os/environments/vps` and compare `protection_rules` and `can_admins_bypass` field by field with the snapshot. Or re-enable the `ci` workflow if it was disabled outright.
 6. Lift the merge freeze (layer 1): set repo auto-merge back to the value recorded before the freeze (`-F allow_auto_merge=<recorded value>`, verify it), then unhold and mark ready each PR.

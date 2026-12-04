@@ -67,7 +67,7 @@ The PR `review_state` comes from the latest check runs, matched to the titles in
 - `Founder approval required` gives `founder_approval`, and the PR also appears under needs-founder.
 - `REQUEST_CHANGES by …`, or a GitHub `CHANGES_REQUESTED` decision, gives `changes_requested`.
 - Any other completed failure gives `failing`. The transient titles (`No reviewer available`, `Base moved`, `Head moved`, `Re-review requested`) are excluded, because they re-run on their own.
-- `verify` and `independent-review` both succeeding gives `green_awaiting_merge`.
+- A passing `verify` check (and a passing historical review check when present) gives `green_awaiting_merge`.
 - Anything else gives `waiting`.
 
 ## Run locally

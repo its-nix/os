@@ -1,5 +1,5 @@
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import importlib.util
 import io
 import json
@@ -65,8 +65,6 @@ class DeploymentTests(unittest.TestCase):
                 name = argv[-1].removeprefix('nixos-')
                 if name == 't3':
                     return 'nixos-t3:' + deployment.t3_build_tag(ROOT) + ' healthy'
-                if name == 'reviewer':
-                    return 'nixos-t3:' + deployment.t3_build_tag(ROOT) + ' running'
                 if name == 'hindsight':
                     return deployment.HINDSIGHT_IMAGE + ' healthy'
                 return images[name]['image'] + ' healthy'
@@ -1004,8 +1002,6 @@ class DeploymentTests(unittest.TestCase):
             ])
             now = datetime.now(timezone.utc)
             stamp = now.isoformat()
-            active_reset = now + timedelta(hours=1)
-            long_reset = now + timedelta(days=30)  # long cooldowns still count toward pool exhaustion
             auth_home = state / 't3/home'
             generation = 'a' * 64
             core = state / 'pack-releases' / generation
@@ -1016,13 +1012,6 @@ class DeploymentTests(unittest.TestCase):
                 state / 'recovery/last-success.json': json.dumps({'completed_at': stamp}),
                 state / 'recovery/last-attempt.json': json.dumps({'status': 'published'}),
                 state / 'approvals/state/last-success.json': json.dumps({'completed_at': stamp}),
-                state / 'reviewer/reviewer.env': 'REVIEW_POOL="codex, gemini"\n',
-                state / 'reviewer/state/cooldowns.json': json.dumps({
-                    'codex': {'reason': 'usage-limit', 'untilEpochMs': int(active_reset.timestamp() * 1000),
-                              'extra': 'private-marker'},
-                    'claude': {'reason': 'usage-limit', 'untilEpochMs': int(now.timestamp() * 1000)},
-                    'opencode': {'reason': 'usage-limit', 'untilEpochMs': int(long_reset.timestamp() * 1000)},
-                }),
                 state / 'packs.compose.json': json.dumps({'services': {'t3': {'volumes': [
                     {'source': str(core), 'target': '/opt/nixkit'}
                 ]}}}),
@@ -1034,29 +1023,24 @@ class DeploymentTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
             docker = subprocess.CompletedProcess([], 1, '/nixos-hermes running healthy\n'
-                                                  '/nixos-t3 exited unhealthy\n/nixos-reviewer running\n')
+                                                  '/nixos-t3 exited unhealthy\n')
             with patch.object(deployment.subprocess, 'run', return_value=docker) as inspect:
                 deployment.publish_health(state, recovery=state / 'recovery', pat_expiry=state / 'builder-pat-expiry')
                 inspect.assert_called_once()
-                self.assertEqual(['nixos-hermes', 'nixos-t3', 'nixos-hindsight', 'nixos-reviewer'],
+                self.assertEqual(['nixos-hermes', 'nixos-t3', 'nixos-hindsight'],
                                  inspect.call_args.args[0][5:])
             output = (state / 'hermes/nix/health.json').read_text()
             self.assertNotIn('private-marker', output)
             self.assertNotIn(str(core), output)
             snapshot = json.loads(output)
             self.assertEqual({
-                'hermes': 'healthy', 't3': 'exited', 'hindsight': 'unavailable', 'reviewer': 'running',
+                'hermes': 'healthy', 't3': 'exited', 'hindsight': 'unavailable',
                 **dict.fromkeys(('twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker'), 'disabled'),
             }, snapshot['containers'])
             self.assertEqual(stamp, snapshot['backup_last_success'])
             self.assertEqual(stamp, snapshot['approval_worker_last_success'])
             self.assertEqual('failed', snapshot['deploy_attempt_status'])
             self.assertEqual('b' * 40, snapshot['deployed_revision'])
-            self.assertEqual(['antigravity', 'codex'], snapshot['reviewer_pool'])
-            reset = datetime.fromtimestamp(int(active_reset.timestamp() * 1000) / 1000, timezone.utc)
-            long = datetime.fromtimestamp(int(long_reset.timestamp() * 1000) / 1000, timezone.utc)
-            self.assertEqual({'codex': reset.isoformat(), 'opencode': long.isoformat()},
-                             snapshot['reviewer_cooldowns'])
             self.assertEqual({'claude': False, 'codex': True, 'opencode': False, 'grok': False,
                               'antigravity': True}, snapshot['t3_provider_auth'])
             self.assertEqual(generation, snapshot['pack_sync']['generation'])
@@ -1087,59 +1071,6 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('history', (state / 'paperclip/archived.db').read_text())
         self.assertNotIn('paperclip:', (ROOT / 'deploy/compose.yaml').read_text())
 
-    def test_reviewer_state_script_and_isolation(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            apply('8' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            root = state / 'reviewer'
-            self.assertEqual((ROOT / 'deploy/reviewer/reviewer.mjs').read_text(), (root / 'app/reviewer.mjs').read_text())
-            for module in (ROOT / 'deploy/reviewer').glob('*.mjs'):
-                if module.name.endswith('.test.mjs'):
-                    self.assertFalse((root / 'app' / module.name).exists())
-                else:
-                    self.assertEqual(module.read_text(), (root / 'app' / module.name).read_text())
-            self.assertEqual((ROOT / '.github/CODEOWNERS').read_text(), (root / 'app/CODEOWNERS').read_text())
-            self.assertEqual(0o700, (root / 'approvals').stat().st_mode & 0o777)
-            self.assertEqual(os.getuid(), (root / 'approvals').stat().st_uid)
-            self.assertEqual(0o700, (root / 'state').stat().st_mode & 0o777)
-            self.assertEqual(os.getuid(), (root / 'state').stat().st_uid)
-            run = (root / 'run').stat()
-            self.assertEqual((os.getuid(), os.getgid(), 0o750), (run.st_uid, run.st_gid, run.st_mode & 0o777))
-            secret = root / 'secrets/webhook-secret'
-            self.assertFalse(secret.exists())
-            secret.write_text('operator-provided test value\n')
-            secret.chmod(0o400)
-            self.assertIn('REVIEW_POOL=', (root / 'reviewer.env').read_text())
-            self.assertIn('# REVIEW_ONLY_REPOS=', (root / 'reviewer.env').read_text())
-            self.assertIn('# REVIEW_RECONCILE_INTERVAL_MS=', (root / 'reviewer.env').read_text())
-            (root / 'reviewer.env').write_text('REVIEW_APP_ID=42\n')
-            apply('9' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            self.assertEqual('REVIEW_APP_ID=42\n', (root / 'reviewer.env').read_text())  # settings never overwritten
-            self.assertEqual('operator-provided test value\n', secret.read_text())
-            self.assertEqual(0o400, secret.stat().st_mode & 0o777)
-        reviewer = (ROOT / 'deploy/compose.yaml').read_text().split('  reviewer:', 1)[1].split('\n  # Optional CRM', 1)[0]
-        for required in ('networks: [review]', 'cap_drop: [ALL]',
-                         '/reviewer/state\n        target: /var/lib/reviewer',
-                         '/reviewer/run\n        target: /run/nix-reviewer\n        bind: {create_host_path: false}',
-                         '/reviewer/secrets\n        target: /run/reviewer\n        read_only: true',
-                         'target: /run/reviewer-approvals\n        read_only: true'):
-            self.assertIn(required, reviewer)
-        for forbidden in ('ports:', 'docker.sock', '/t3/home', 'network_mode', 'webhook-secret'):
-            self.assertNotIn(forbidden, reviewer)
-
-    def test_reviewer_rejects_insecure_socket_directory(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = Path(td)
-            deployment.ensure_reviewer_state(ROOT, state)
-            path = state / 'reviewer/run'
-            path.chmod(0o777)
-            with self.assertRaisesRegex(ValueError, 'socket directory must be root-owned'):
-                deployment.ensure_reviewer_state(ROOT, state)
-            path.rmdir()
-            path.symlink_to(state, target_is_directory=True)
-            with self.assertRaisesRegex(ValueError, 'not a plain directory'):
-                deployment.ensure_reviewer_state(ROOT, state)
-
     def test_launcher_rejects_shell_commands_refs_and_malformed_hashes(self):
         for value in ('main', 'a' * 39, 'a' * 41, 'a' * 40 + '; id', '--help', '$(id)'):
             with self.subTest(value=value):
@@ -1152,7 +1083,7 @@ class DriveCredentialIsolationTests(unittest.TestCase):
     def test_only_hermes_can_reach_the_drive_credential(self):
         import re
         compose = (ROOT / 'deploy/compose.yaml').read_text()
-        for service in ('t3', 'reviewer', 'hindsight'):
+        for service in ('t3', 'hindsight'):
             section = re.search(rf'^  {service}:\n(.*?)(?=^  [\w-]+:|\Z)', compose, re.M | re.S)[1]
             mounts = re.findall(r'^        source: (.+)$', section, re.M)
             self.assertTrue(mounts, service)

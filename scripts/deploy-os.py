@@ -101,53 +101,6 @@ def ensure_t3_state(state):
 
 
 ROOT_UID = ROOT_GID = 0
-REVIEWER_ENV_TEMPLATE = '''# Rotating independent reviewer (non-secret settings). Credentials live in reviewer/secrets/.
-# REVIEW_APP_ID=<GitHub App id>
-REVIEW_POOL=claude,codex,opencode,grok,antigravity
-# OPENCODE_REVIEW_MODEL=opencode/<Go model id>  (default opencode/kimi-k3.1-pro, via the Go endpoint)
-# REVIEW_ONLY_REPOS=  (comma-separated owner/repo names to keep review-only even with CI)
-# REVIEW_WEBHOOK_SOCKET=/run/nix-reviewer/webhook.sock
-# REVIEW_RECONCILE_INTERVAL_MS=1800000  (with webhooks)
-# REVIEW_INTERVAL_MS=60000  (polling-only fallback)
-'''
-
-
-def ensure_reviewer_state(source, state):
-    """Reviewer state dirs (new ones only), non-secret settings template, and the deployment-owned
-    reviewer script. The App private key and optional webhook secret are operator-provided."""
-    root = state / 'reviewer'
-    for path, owner, mode in ((root, (ROOT_UID, ROOT_GID), 0o755), (root / 'home', (T3_UID, T3_GID), 0o700),
-                              (root / 'app', (ROOT_UID, ROOT_GID), 0o755), (root / 'secrets', (ROOT_UID, ROOT_GID), 0o700),
-                              (root / 'approvals', (ROOT_UID, ROOT_GID), 0o700), (root / 'state', (ROOT_UID, ROOT_GID), 0o700),
-                              (root / 'run', (ROOT_UID, ROOT_GID), 0o750)):
-        if path.is_symlink() or (path.exists() and not path.is_dir()):
-            raise ValueError('Reviewer state path is not a plain directory')
-        if not path.exists():
-            path.mkdir(mode=mode)
-            os.chown(path, *owner)
-            if path == root / 'run':
-                path.chmod(mode)
-        if path == root / 'run':
-            info = path.stat()
-            if (info.st_uid, info.st_gid, info.st_mode & 0o7777) != (*owner, mode):
-                raise ValueError('Reviewer socket directory must be root-owned with mode 0750')
-    if not (root / 'reviewer.env').exists():
-        _root_write(root, 'reviewer.env', REVIEWER_ENV_TEMPLATE, 0o644)
-    if not (root / 'secrets' / 'seed').exists():
-        import secrets as _secrets  # selection seed: a builder must not be able to predict its reviewer
-        _root_write(root / 'secrets', 'seed', _secrets.token_hex(32) + '\n', 0o400)
-    changed = False
-    runtime = sorted(path.relative_to(source).as_posix() for path in (source / 'deploy/reviewer').glob('*.mjs')
-                     if not path.name.endswith('.test.mjs'))
-    for relative in (*runtime, '.github/CODEOWNERS'):
-        payload = (source / relative).read_text()
-        current = root / 'app' / Path(relative).name
-        if not current.is_file() or current.is_symlink() or current.read_text() != payload:
-            _root_write(root / 'app', current.name, payload, 0o644)
-            changed = True
-    return changed  # a bind-mounted file change does not recreate the container by itself
-
-
 def _token_module():
     spec = importlib.util.spec_from_file_location('hermes_token', Path(__file__).resolve().parents[1] / 'deploy/t3/hermes_token.py')
     module = importlib.util.module_from_spec(spec)
@@ -892,7 +845,7 @@ def _root_write(directory, name, text, mode):
         raise
 
 
-HEALTH_SERVICES = ('hermes', 't3', 'hindsight', 'reviewer',
+HEALTH_SERVICES = ('hermes', 't3', 'hindsight',
                    'twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker')
 AUTH_FILES = {
     'claude': '.claude/.credentials.json',
@@ -963,28 +916,6 @@ def t3_auth_presence(home):
     return auth
 
 
-def reviewer_health(state, now):
-    reviewer = state / 'reviewer'
-    env = health_metadata(reviewer / 'reviewer.env', 65536)
-    match = re.search(r'^\s*REVIEW_POOL\s*=\s*([^\n#]*)', env, re.M)
-    pool = match[1].strip().strip('"\'') if match else ''
-    pool = {part.strip() for part in pool.split(',')} if pool else set(AUTH_FILES)
-    if 'gemini' in pool:
-        pool.add('antigravity')
-    pool = sorted(pool.intersection(AUTH_FILES))
-    entries = health_record(reviewer / 'state/cooldowns.json')
-    cooldowns = {}
-    for provider in AUTH_FILES:
-        entry = entries.get(provider)
-        if not isinstance(entry, dict) or entry.get('reason') != 'usage-limit':
-            continue
-        reset = entry.get('untilEpochMs')
-        # Any future reset is an active cooldown, however long; dropping long ones would hide pool exhaustion.
-        if type(reset) is int and reset > now.timestamp() * 1000:
-            cooldowns[provider] = datetime.fromtimestamp(reset / 1000, timezone.utc).isoformat()
-    return pool, cooldowns
-
-
 def pack_health(state):
     override = state / 'packs.compose.json'
     try:
@@ -1010,7 +941,6 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
         receipt = receipt if receipt is not None else health_record(state / 'deployment-attempt.json')
         success = health_record(recovery / 'last-success.json')
         attempt = health_record(recovery / 'last-attempt.json')
-        pool, cooldowns = reviewer_health(state, now)
         status = {'deployed_revision': previous.get('revision'), 'deployed_at': previous.get('completed_at'),
                   'deploy_attempt_status': receipt.get('status'), 'deploy_attempt_revision': receipt.get('revision'),
                   'backup_last_success': success.get('completed_at'),
@@ -1018,7 +948,6 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
                   'observed_at': now.isoformat(), 'containers': container_health(crm_enabled(state)),
                   'approval_worker_last_success': health_record(
                       state / 'approvals/state/last-success.json').get('completed_at'),
-                  'reviewer_pool': pool, 'reviewer_cooldowns': cooldowns,
                   'pack_sync': pack_health(state), 't3_provider_auth': t3_auth_presence(state / 't3/home')}
         expiry = health_metadata(pat_expiry, 11).strip()
         if re.fullmatch(r'\d{4}-\d{2}-\d{2}', expiry):
@@ -1124,7 +1053,6 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         ensure_t3_state(state)
         ensure_approval_state(state)
         ensure_hindsight_state(state)
-        reviewer_changed = ensure_reviewer_state(source, state)
         candidate.chmod(0o600)
         crm = crm_enabled(state)
         if crm:
@@ -1144,8 +1072,6 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         memory_preflight(source, state, hermes_image, run)
         redaction(source, hermes_image, run)  # before up: a failure changes nothing running
         run(compose + ['up', '--detach', '--wait', '--wait-timeout', '300'])
-        if reviewer_changed:  # the evaluator's new code must actually be the code that runs
-            run(compose + ['up', '--detach', '--no-deps', '--force-recreate', 'reviewer'])
         # Paperclip is retired (no work since 2026-11-23): stop, never remove; its state stays under
         # NIX_CLEAN_ROOT/paperclip and in every recovery image for rollback.
         if run(['docker', 'ps', '--quiet', '--filter', 'name=^nixos-paperclip$']).strip():
@@ -1156,9 +1082,6 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         if run(['docker', 'inspect', '--format', '{{.Config.Image}} {{.State.Health.Status}}', 'nixos-t3']) \
                 != 'nixos-t3:' + t3_build_tag(source) + ' healthy':
             raise ValueError('T3 image or health readback differs from the declared deployment')
-        if run(['docker', 'inspect', '--format', '{{.Config.Image}} {{.State.Status}}', 'nixos-reviewer']) \
-                != 'nixos-t3:' + t3_build_tag(source) + ' running':
-            raise ValueError('Reviewer image or state readback differs from the declared deployment')
         if run(['docker', 'inspect', '--format', '{{.Config.Image}} {{.State.Health.Status}}', 'nixos-hindsight']) \
                 != HINDSIGHT_IMAGE + ' healthy':
             raise ValueError('Hindsight image or health readback differs from the declared deployment')

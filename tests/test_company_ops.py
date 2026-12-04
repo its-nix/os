@@ -301,7 +301,7 @@ class HealthTests(unittest.TestCase):
         self.write('nix/health.json', dict(json.loads(path.read_text()), **updates))
 
     def test_container_health_and_each_missing_auth_are_reported(self):
-        self.host_status(containers={'hermes': 'healthy', 'reviewer': 'running', 't3': 'exited',
+        self.host_status(containers={'hermes': 'healthy', 't3': 'exited',
                                      'twenty-server': 'disabled'},
                          t3_provider_auth={'codex': True, **dict.fromkeys(
                              ('claude', 'opencode', 'grok', 'antigravity'), False)})
@@ -310,14 +310,6 @@ class HealthTests(unittest.TestCase):
             [f'T3 provider {p}: missing auth state' for p in ('claude', 'opencode', 'grok', 'antigravity')],
             self.run_check(),
         )
-
-    def test_reviewer_alerts_only_when_the_configured_pool_is_exhausted(self):
-        future = (NOW + timedelta(hours=1)).isoformat()
-        past = (NOW - timedelta(minutes=1)).isoformat()
-        self.host_status(reviewer_pool=['claude', 'codex'], reviewer_cooldowns={'claude': future, 'codex': past})
-        self.assertEqual([], self.run_check())
-        self.host_status(reviewer_pool=['claude'], reviewer_cooldowns={'claude': future})
-        self.assertEqual([f'Reviewer cooldowns exhausted the pool: claude until {future}'], self.run_check())
 
     def test_healthy_freshness_and_pat_reminders(self):
         self.host_status(observed_at=NOW.isoformat(), approval_worker_last_success=NOW.isoformat(),

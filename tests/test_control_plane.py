@@ -66,6 +66,8 @@ class GithubTests(unittest.TestCase):
             checks = {'verify': {'status': 'completed', 'conclusion': 'success'},
                       'independent-review': {'status': 'completed', 'conclusion': conclusion, 'title': title}}
             return normalize.review_state(False, None, checks)
+        self.assertEqual(normalize.review_state(False, None, {'verify': {'status': 'completed', 'conclusion': 'success'}}),
+                         'green_awaiting_merge')
         for title in ('No reviewer available', 'Base moved', 'Head moved', 'Re-review requested'):
             self.assertEqual(state(title), 'waiting', title)
         self.assertEqual(state('Not reviewable'), 'failing')
