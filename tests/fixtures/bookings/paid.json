@@ -1,0 +1,18 @@
+{
+  "venture": "demo-tutoring",
+  "booking": "lesson-001",
+  "operator": "duty-coordinator",
+  "currency": "ILS",
+  "price_minor": 12000,
+  "state": "booked",
+  "deadlines": {
+    "assign": "2026-12-04T10:00:00Z",
+    "deliver": "2026-12-04T14:00:00Z",
+    "collect": "2026-12-04T09:00:00Z",
+    "refund": "2026-12-05T12:00:00Z",
+    "reconcile_cash": "2026-12-05T12:00:00Z"
+  },
+  "receipts": [
+    {"transaction": "sandbox-charge-1", "kind": "charge", "currency": "ILS", "amount_minor": 12000}
+  ]
+}
