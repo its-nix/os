@@ -140,6 +140,8 @@ docker stop --time 90 nixos-hermes nixos-hindsight
 
 ## 7. Revoke credentials at the provider
 
+For a pre-cutover host or recovery image, treat `reviewer/secrets/app.pem` and the logins under `reviewer/home` as exposed until revoked. Delete the App registration or its signing keys in the organization's GitHub App settings and revoke the dedicated sessions at their providers. Once the replacement deployment is healthy, stop and remove the old `nixos-reviewer` container and verify it is absent with `docker ps -a --filter name=^/nixos-reviewer$`.
+
 Last resort: this breaks the stack until each credential is re-issued. Do it when a credential itself is the incident (leak, compromise). Rotate, then use [PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md) to restore logins.
 
 | Credential | Where it lives | Revoke at the provider | Resume |

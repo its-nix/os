@@ -130,6 +130,12 @@ Then inspect Compose locally without logging its private environment and start t
 
 ```bash
 # T3 is a locally built image: rebuild it from the OS repository at the manifest's os_revision.
+# Older captures include the retired App. Remove only its service and network from the
+# extracted model before any pull or up, including a later CRM start.
+model=/srv/nixos-restored/compose.json
+clean_model=$(mktemp /srv/nixos-restored/compose.XXXXXXXX)
+jq 'del(.services.reviewer, .networks.review)' "$model" > "$clean_model" && mv "$clean_model" "$model" || exit 1
+jq -e '.services.t3 and .services.hermes and (.services | has("reviewer") | not)' "$model" >/dev/null || exit 1
 rev=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/manifest.json"))["os_revision"])')
 git clone https://github.com/its-nix/os /tmp/nix-os && git -C /tmp/nix-os checkout "$rev"
 tag=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"]["t3"]["image"])')

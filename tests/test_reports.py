@@ -211,7 +211,7 @@ class ChangeMapTests(SafetyMixin, unittest.TestCase):
         self.assertEqual('ok', model['tests'][0])
         self.assertEqual('medium', model['risk']['tier'])  # label beats the body line
         self.assertEqual([row['name'] for row in model['checks']], ['verify', 'independent-review', 'lint-extra'])
-        self.assertEqual('ok', model['checks'][0]['state'])  # re-run with the higher id wins
+        self.assertEqual('ok', model['checks'][1]['state'])  # historical review re-run with the higher id wins
         self.assertEqual('pending', model['checks'][2]['state'])
         self.assertFalse(model['truncated'])
 
