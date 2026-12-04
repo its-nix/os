@@ -430,7 +430,7 @@ class NixKitOverrideTests(unittest.TestCase):
                 calls.append(argv)
                 if argv[:3] == ['docker', 'compose', '-f'] and 'config' in argv:
                     services = {}
-                    for name in ['hermes', 't3', 'reviewer', 'hindsight']:
+                    for name in ['hermes', 't3', 'hindsight']:
                         extra = [{'type': 'bind', 'source': str(root / 'pack-releases/k/skill'), 'target': '/skills/skill', 'read_only': True}] if name == 'hermes' else []
                         services[name] = {'container_name': 'nixos-' + name, 'image': 'img',
                                           'volumes': [{'type': 'bind', 'source': str(root / name), 'target': '/data'}] + extra}
@@ -514,7 +514,7 @@ class CrmCoverageTests(unittest.TestCase):
             (root / 'twenty/ENABLED').write_text('')
             (root / 'packs.compose.json').write_text('{}')
             services = {}
-            for name in ['hermes', 't3', 'reviewer', 'hindsight'] + module.CRM_SERVICES:
+            for name in ['hermes', 't3', 'hindsight'] + module.CRM_SERVICES:
                 services[name] = {'container_name': 'nixos-' + name, 'image': f'img-{name}',
                                   'volumes': [{'type': 'bind', 'source': str(root / name), 'target': '/data'}]}
             inspected = []
@@ -530,7 +530,7 @@ class CrmCoverageTests(unittest.TestCase):
             (Path(td) / 'src/deploy/t3/Dockerfile').write_text('FROM x\n')
             with patch.object(module, 'run', side_effect=command):
                 model = module.deployment_model(root, versions, Path(td) / 'src')
-            self.assertEqual(['hermes', 't3', 'reviewer', 'hindsight'] + module.CRM_SERVICES, inspected)
+            self.assertEqual(['hermes', 't3', 'hindsight'] + module.CRM_SERVICES, inspected)
             self.assertEqual({'A': '1'}, model['services']['twenty-db']['environment'])
             # a CRM container running another image, or with an unexpected mount, is refused
             def wrong_image(argv, **kwargs):
@@ -556,4 +556,4 @@ class CrmCoverageTests(unittest.TestCase):
             inspected.clear()
             with patch.object(module, 'run', side_effect=command):
                 module.deployment_model(root, versions, Path(td) / 'src')
-            self.assertEqual(['hermes', 't3', 'reviewer', 'hindsight'], inspected)
+            self.assertEqual(['hermes', 't3', 'hindsight'], inspected)

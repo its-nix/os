@@ -5,7 +5,6 @@ Operator runbook for expired or revoked logins. Per section: symptom, how to con
 | Login | Where it lives | Who uses it |
 | --- | --- | --- |
 | Claude Code, Codex, OpenCode, Antigravity (`agy`), Grok | `t3/home` in the T3 container | T3 coding agents |
-| Same five CLIs, separate logins | `reviewer/home` in the reviewer container | the independent PR reviewer |
 | Extraction login (`openai-codex`) | `hindsight/codex` in Hindsight state | memory extraction |
 | Shared model login | Hermes native store | all Hermes profiles |
 | Hermes→T3 bearer (`MCP_T3_API_KEY`) | Hermes' private `.env` | venture leads delegating to T3 |
@@ -13,8 +12,6 @@ Operator runbook for expired or revoked logins. Per section: symptom, how to con
 
 Ground rules:
 
-- T3 and the reviewer use the **same pinned image but separate login homes**. Re-login in both containers when both need the provider; never copy login files between them, between profiles, or into Git or shell arguments.
-- In `nixos-t3` the CLIs run as the default user `t3` (uid 10010). In `nixos-reviewer` the orchestrator runs as root, so every CLI needs `-u t3`.
 - API keys are an alternative to subscription logins for unattended T3 use, subject to each provider's terms; set them in T3's provider settings.
 
 ## Harness logins inside T3
@@ -31,21 +28,9 @@ ssh -t -l nixos vps 'docker exec -it nixos-t3 agy'                     # open th
 
 Logins persist in `t3/home`. Verify with another one-line task in the cockpit: a model reply means the login is live.
 
-## Harness logins inside the reviewer
+## Local independent review
 
-Symptom: the `independent-review` check fails or names skipped providers; `docker logs nixos-reviewer` prints one line per failure (never PR contents). A provider without a working login simply drops out of rotation; if none answers, the check fails and retries after 30 minutes.
-
-```bash
-ssh -t -l nixos vps 'docker exec -it -u t3 nixos-reviewer claude'                  # /login (Claude Pro)
-ssh -t -l nixos vps 'docker exec -it -u t3 nixos-reviewer codex login --device-auth'   # ChatGPT Plus
-ssh -t -l nixos vps 'docker exec -it -u t3 nixos-reviewer opencode auth login'      # provider "OpenCode", paste the OpenCode Go key
-ssh -t -l nixos vps 'docker exec -it -u t3 nixos-reviewer grok'                    # SuperGrok sign-in
-ssh -t -l nixos vps 'docker exec -it -u t3 nixos-reviewer agy'                     # Google AI Pro: open the printed URL, paste the code back
-```
-
-Verify: on the next poll the check-run summary names the re-logged-in provider as the reviewer instead of skipping it, and `docker logs nixos-reviewer` stays quiet for it. These logins are separate from T3's on purpose ([deploy/reviewer](../../deploy/reviewer/README.md)): builders running in T3 can never reuse a reviewer session.
-
-OpenCode specifics: reviews always go to the OpenCode Go endpoint, never pay-as-you-go; the review model defaults to `opencode/kimi-k3.1-pro` and can be changed with `OPENCODE_REVIEW_MODEL` in `reviewer.env`.
+Use the development host’s Claude Code subscription. Confirm the login with `claude auth status` as the implementation user and retry the NixKit pre-push review. The gate requires a fresh context and a different eligible model.
 
 ## Hermes shared model login
 
