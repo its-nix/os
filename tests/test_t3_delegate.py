@@ -617,9 +617,8 @@ class ReviewReadinessTests(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertEqual(action, readiness.route(head, run_head, status, conclusion, title)['action'])
 
-    def test_skill_requires_local_review_before_ci_merge(self):
+    def test_skill_routes_review_results_before_forwarding_ci_failures(self):
         text = SKILL.read_text()
-        self.assertIn('clean worktree before editing', text)
-        self.assertIn('Register every contributing session', text)
-        self.assertIn('deterministic CI', text)
-        self.assertIn('Disarm auto-merge', text)
+        self.assertLess(text.index('Classify `independent-review` first'), text.index('Other failed checks (CI)'))
+        self.assertIn('never send it to the builder', text)
+        self.assertIn('never local ref names', text)

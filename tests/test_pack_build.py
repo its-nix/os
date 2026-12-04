@@ -51,6 +51,21 @@ class PackTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 pack.build(Path(tmp) / 'missing-kit', Path(tmp), ['core'])
 
+    def test_installed_local_skill_matches_content_and_executable_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned, installed = Path(tmp) / 'source', Path(tmp) / 'installed'
+            for root in (pinned, installed):
+                root.mkdir()
+                (root / 'gate').write_text('original')
+            pack.verify_local_skill(pinned, installed)
+            (installed / 'gate').chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                pack.verify_local_skill(pinned, installed)
+            (installed / 'gate').chmod(0o644)
+            (installed / 'gate').write_text('modified')
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                pack.verify_local_skill(pinned, installed)
+
     def test_copy_verification_rejects_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'SKILL.md').symlink_to('/missing')

@@ -16,7 +16,11 @@
     ],
     "engineering": [
       "using-git-worktrees",
-      "finishing-a-development-branch"
+      "finishing-a-development-branch",
+      "test-driven-development",
+      "systematic-debugging",
+      "subagent-driven-development",
+      "dispatching-parallel-agents"
     ],
     "product": [
       "write-product-spec",
@@ -227,6 +231,26 @@
         "repo": "obra/superpowers",
         "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
         "sha256": "f2cc3d00146e41aab23606672394cb65bcf651fa1dd3c020bae6f8cf3f3600d6"
+      },
+      "test-driven-development": {
+        "repo": "NousResearch/hermes-agent",
+        "ref": "5141460529ad320140f9916be0b88ab1f0af563e",
+        "sha256": "981b33cc80d72bef64f9357d579566fd01c4714141bf41eac5f0bddc296b4d6e"
+      },
+      "systematic-debugging": {
+        "repo": "NousResearch/hermes-agent",
+        "ref": "5141460529ad320140f9916be0b88ab1f0af563e",
+        "sha256": "27c8b39fa760806bd3450aed8afb4050d1940da1f2d39eff7722986fd0bcc695"
+      },
+      "subagent-driven-development": {
+        "repo": "obra/superpowers",
+        "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "sha256": "9054185aed3d0c440c90b54164a82a8abd027f9614754183cd61f84005ef6961"
+      },
+      "dispatching-parallel-agents": {
+        "repo": "obra/superpowers",
+        "ref": "bb92a77741419a4ab5f06e711a283343f1ada0c3",
+        "sha256": "54aa24d0de7656fb1f0ef5b8ebcbbc461b7b310ebf9c8b3d9baa97e8312d3b37"
       }
     }
   },
