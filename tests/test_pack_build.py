@@ -17,8 +17,8 @@ class PackTests(unittest.TestCase):
     def test_pack_union_matches_locked_catalog(self):
         manifest = json.loads((pack.HERE / 'packs.json').read_text())
         names = pack.selection(manifest, ['engineering', 'core', *DOMAIN_PACKS, 'core'])
-        self.assertEqual(names, sorted(manifest['kit_lock']['skills']))
-        self.assertEqual(len(manifest['packs']['core']), 7)
+        self.assertEqual(names, sorted(set(manifest['kit_lock']['skills']) | set(manifest['local_skills'])))
+        self.assertIn('pre-push-review', manifest['packs']['core'])
 
     def test_each_domain_pack_adds_a_small_locked_selection_to_core(self):
         manifest = json.loads((pack.HERE / 'packs.json').read_text())
@@ -50,6 +50,21 @@ class PackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileExistsError):
                 pack.build(Path(tmp) / 'missing-kit', Path(tmp), ['core'])
+
+    def test_installed_local_skill_matches_content_and_executable_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned, installed = Path(tmp) / 'source', Path(tmp) / 'installed'
+            for root in (pinned, installed):
+                root.mkdir()
+                (root / 'gate').write_text('original')
+            pack.verify_local_skill(pinned, installed)
+            (installed / 'gate').chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                pack.verify_local_skill(pinned, installed)
+            (installed / 'gate').chmod(0o644)
+            (installed / 'gate').write_text('modified')
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                pack.verify_local_skill(pinned, installed)
 
     def test_copy_verification_rejects_links(self):
         with tempfile.TemporaryDirectory() as tmp:

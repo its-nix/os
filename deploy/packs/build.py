@@ -51,6 +51,11 @@ def tree(root):
     return files
 
 
+def verify_local_skill(pinned, installed):
+    if tree(pinned) != tree(installed):
+        raise ValueError(f'Installed local skill differs from pinned Kit checkout: {pinned.name}')
+
+
 def build(checkout, destination, packs, runtime=False):
     manifest = json.loads((HERE / 'packs.json').read_text())
     names = selection(manifest, manifest['packs'] if runtime else packs)
@@ -80,7 +85,10 @@ def build(checkout, destination, packs, runtime=False):
         prefix.mkdir()
         run('node', kit / 'install.mjs', '--apply', '--skills', '--agent', 'hermes', '--prefix', prefix,
             *(arg for name in names for arg in ('--skill', name)))
-        expected = {name: manifest['kit_lock']['skills'][name] for name in names}
+        local = set(names).intersection(manifest['local_skills'])
+        for name in local:
+            verify_local_skill(kit / 'skills' / name, prefix / 'skills' / name)
+        expected = {name: manifest['kit_lock']['skills'][name] for name in names if name not in local}
         if json.loads((kit / 'skills-lock.json').read_text()) != {'version': 2, 'skills': expected}:
             raise ValueError('Fetched skill provenance or content differs from reviewed Kit lock')
         binary = skillshare(work)
