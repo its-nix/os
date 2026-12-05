@@ -993,6 +993,29 @@ def install_gate_scripts(source, state, run=run):
             _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
 
 
+NIXKIT_SKILLS = '/opt/data/skills/nixkit'
+
+
+def share_core_skills(state, run=run):
+    """Give each venture lead the NixKit core skills: add the default profile's read-only core mount
+    to its `skills.external_dirs`, keeping any other entries. Profile-local skills still win."""
+    hermes = state / 'hermes'
+    for target in os_skill_targets(state):
+        if target.parent == hermes:
+            continue
+        cli = ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p', target.parent.name]
+        key = 'skills.external_dirs'
+        current = _config_value(run, cli, key)
+        current = [current] if isinstance(current, str) else (current or [])
+        if not isinstance(current, list) or not all(isinstance(entry, str) for entry in current):
+            raise ValueError('A venture skills.external_dirs value is not a list of paths')
+        if NIXKIT_SKILLS in current:
+            continue
+        run(cli + ['config', 'set', key, json.dumps(current + [NIXKIT_SKILLS])])
+        if NIXKIT_SKILLS not in (_config_value(run, cli, key) or []):
+            raise ValueError('Hermes did not record the NixKit skills directory for a venture lead')
+
+
 def install_company_scripts(source, state):
     """Deployment-owned copies for Hermes' no-agent crons (scripts/nix-os/)."""
     hermes = state / 'hermes'
@@ -1120,6 +1143,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         sync_os_skills(source, state)
         install_company_scripts(source, state)
         install_gate_scripts(source, state, run)
+        share_core_skills(state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.

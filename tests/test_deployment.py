@@ -70,6 +70,8 @@ class DeploymentTests(unittest.TestCase):
                 return images[name]['image'] + ' healthy'
             if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
                 return '{"url": "http://127.0.0.1:3773/mcp", "enabled": true}'
+            if argv[-4:] == ['config', 'get', '--json', 'skills.external_dirs']:
+                return json.dumps([deployment.NIXKIT_SKILLS])
             if argv == ['ss', '-lntH']:
                 return '\n'.join('LISTEN 0 128 127.0.0.1:' + port + ' 0.0.0.0:*'
                                  for port in ('18642', '19119', '13100', '3773', '18888'))
@@ -856,6 +858,38 @@ class DeploymentTests(unittest.TestCase):
                              {p.name for p in (hermes / 'scripts/nix-os').iterdir()})
             self.assertEqual((ROOT / 'automation/quality/metrics.py').read_bytes(),
                              (hermes / 'scripts/nix-os/drift_metrics.py').read_bytes())
+
+    def test_venture_leads_get_the_nixkit_core_skills_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            hermes = state / 'hermes'
+            (hermes / 'skills').mkdir()
+            for name, owner in (('acme', 'acme'), ('beta', 'beta'), ('gamma', 'gamma'), ('clone', 'acme')):
+                (hermes / f'profiles/{name}/skills').mkdir(parents=True)
+                (hermes / f'profiles/{name}/nix-venture.json').write_text(json.dumps({'venture': owner}))
+            stored = {'acme': [], 'beta': ['/srv/own'], 'gamma': [deployment.NIXKIT_SKILLS]}
+            calls = []
+
+            def runner(argv, input=None):
+                calls.append(argv)
+                profile, command = argv[7], argv[8:]
+                if command[:3] == ['config', 'get', '--json']:
+                    return json.dumps(stored[profile])
+                if command[:2] == ['config', 'set']:
+                    stored[profile] = json.loads(command[3])
+                return ''
+            deployment.share_core_skills(state, runner)
+            self.assertEqual({'acme': [deployment.NIXKIT_SKILLS], 'beta': ['/srv/own', deployment.NIXKIT_SKILLS],
+                              'gamma': [deployment.NIXKIT_SKILLS]}, stored)
+            self.assertTrue(all(c[:7] == ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p'] for c in calls))
+            self.assertEqual({'acme', 'beta', 'gamma'}, {c[7] for c in calls})  # never the default or a copied marker
+            self.assertEqual(['acme', 'beta'], [c[7] for c in calls if c[8:10] == ['config', 'set']])
+            stored['acme'] = {'not': 'a list'}
+            with self.assertRaises(ValueError):
+                deployment.share_core_skills(state, runner)
+            stored['acme'] = []
+            with self.assertRaises(ValueError):  # a set that does not read back fails the deployment
+                deployment.share_core_skills(state, lambda argv, input=None: '[]' if 'get' in argv else '')
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:

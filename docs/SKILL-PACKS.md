@@ -21,7 +21,7 @@ A failed target can be discarded by the caller.
 | --- | --- |
 | Private input prefix | Kit installer, disposable per build |
 | Fresh copy target | Skillshare, configured via an isolated config and home |
-| Hermes `$HERMES_HOME/skills` | Map fresh copies under a dedicated category. Preserve identical existing native skills and refuse conflicting names |
+| Hermes `$HERMES_HOME/skills` | Map fresh copies under a dedicated category. Preserve identical existing native skills and refuse conflicting names. Each deploy adds that category (`/opt/data/skills/nixkit`) to every venture lead's `skills.external_dirs`, so leads see core without their own mounts; profile-local skills keep precedence |
 | T3 Codex `~/.agents/skills` | Expose immutable core copies when starting the container |
 | Claude `~/.claude/skills`, OpenCode `~/.config/opencode/skills`, agy `~/.gemini/antigravity-cli/skills` | Skillshare built-in global paths. Check shared discovery before adding equivalent mounts |
 | Project targets | Select role/task membership before starting a new worktree session. Never re-sync its running session |
