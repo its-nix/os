@@ -712,6 +712,58 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual((False, {'status': 'unavailable'}), (wake, bundle['github']))
         self.assertEqual({'status': 'disabled'}, self.run_gate('improvement', self.root)[0]['github'])
 
+    def guard(self, *argv):
+        """Write launch records with the real T3 launch guard, as a venture lead would."""
+        tool = ROOT / 'skills/t3-delegate/scripts/launch_guard.py'
+        run = subprocess.run([sys.executable, '-I', str(tool), *argv], capture_output=True, text=True,
+                             env={**os.environ, 'HERMES_HOME': str(self.root)})
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def launch_card(self, card, pattern, *completes):
+        brief = self.root / 'brief.md'
+        brief.write_text('Ship the refund export.\n\nCheck: export test passes')
+        common = ('--venture', 'acme', '--card', card)
+        self.guard('begin', *common, '--project', 'p', '--instruction-file', str(brief),
+                   '--acceptance', 'Check: export test passes', '--pattern', pattern)
+        self.guard('launched', *common, '--attempt', '1', '--project', 'p', '--branch', f'acme/{card}',
+                   '--thread-id', f'thr-{card}', '--message-file', str(brief), '--model', 'gpt-6.2-sol')
+        for extra in completes:
+            self.guard('complete', *common, '--attempt', '1', '--pr', 'https://github.com/x/y/pull/1', *extra)
+
+    def test_improvement_gate_summarizes_orchestration_and_wakes_on_ineffective_patterns(self):
+        attested = f'Independent-review: APPROVE by claude-sonnet-5-5 at {"a" * 40} builders=gpt-6.2-sol'
+        self.launch_card('t_bv', 'builder-verifier', ('--ci', 'red'),
+                         ('--ci', 'green', '--review', 'approved', '--review-attestation', attested, '--merge', 'merged',
+                          '--tokens', '90000', '--cost-usd', '0.8'))
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertFalse(wake, bundle['wake_reasons'])  # one failure that ended merged is not a pattern
+        row = bundle['orchestration']['by_pattern'][0]
+        self.assertEqual(('builder-verifier', 1, 1, 1, 0, 90000, 0.8), tuple(row[k] for k in (
+            'pattern', 'runs', 'merged', 'verification_failures', 'recoveries', 'tokens', 'cost_usd')))
+        self.assertIsInstance(row['median_minutes_to_merge'], int)
+        self.assertEqual('gpt-6.2-sol', bundle['orchestration']['by_model'][0]['model'])
+        self.assertNotIn('refund', json.dumps(bundle))  # instructions and briefs never reach the bundle
+        self.launch_card('t_n1', 'best-of-n', ('--ci', 'red'))
+        self.launch_card('t_n2', 'best-of-n')
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((True, ['orchestration evidence'], ['no_outcome:best-of-n']),
+                         (wake, bundle['wake_reasons'], bundle['orchestration']['signals']))
+        self.launch_card('t_n3', 'best-of-n', ('--ci', 'red'))
+        self.assertIn('rework:best-of-n', self.run_gate('improvement', self.root)[0]['orchestration']['signals'])
+        self.assertEqual({'status': 'disabled'}, self.run_gate('distill', self.root)[0]['orchestration'])
+
+    def test_orchestration_records_fail_open_and_flag_unverified_merges(self):
+        records = self.root / 'ventures/acme/t3'
+        records.mkdir(parents=True)
+        (records / 't_old.json').write_text(json.dumps({  # a launch made before the invariants existed
+            'status': 'completed', 'attempt': 1, 'updatedAt': NOW.isoformat(), 'receipt': {'merge': 'merged'}}))
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((['unverified_merge'], 'unrecorded'),
+                         (bundle['orchestration']['signals'], bundle['orchestration']['by_pattern'][0]['pattern']))
+        (records / 't_bad.json').write_text('{not json')
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertIn('orchestration records unreadable', bundle['wake_reasons'])
+
     def test_cli_uses_installed_name_profile_location_and_ends_with_the_gate_line(self):
         fake = self.root / 'hermes'
         fake.write_text(f'#!{sys.executable}\nprint("[]")\n')

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Idempotent launch guard and outcome receipt for T3 coding threads (one Kanban card, one thread).
 
-  launch_guard.py begin    --venture V --card C --project P [--branch B] [--recover --attempt N --reason TEXT [--confirm-no-thread]]
-  launch_guard.py launched --venture V --card C --attempt N --project P --branch B --thread-id T [--provider P] [--link URL]
-  launch_guard.py complete --venture V --card C --attempt N --pr URL [--ci S] [--review S] [--merge S] [--deploy S] [--evidence TEXT]
+  launch_guard.py begin    --venture V --card C --project P --instruction-file F --acceptance CHECK [--acceptance CHECK ...]
+                           [--pattern NAMES] [--branch B] [--recover --attempt N --reason TEXT [--confirm-no-thread]]
+  launch_guard.py launched --venture V --card C --attempt N --project P --branch B --thread-id T --message-file F
+                           [--provider P] [--model M] [--link URL]
+  launch_guard.py complete --venture V --card C --attempt N --pr URL [--ci S] [--review S] [--merge S] [--deploy S]
+                           [--review-attestation LINE] [--tokens N] [--cost-usd X] [--evidence TEXT]
   launch_guard.py show     --venture V --card C
   launch_guard.py receipt  --venture V --card C
 
@@ -25,6 +28,15 @@ instead needs `--confirm-no-thread`, stating that a title search found none; the
 confirmation once a thread has been recorded. `launched` must name the project and branch it bound and
 is refused on a mismatch or on a thread id that belongs to an older attempt.
 
+Orchestration invariants (NixKit `orchestration` skill). `begin` stores the original instruction verbatim,
+at least one objective acceptance check and the orchestration pattern, and refuses a branch another active
+card already uses, so parallel implementations get separate worktrees. `launched` refuses a launch message
+that does not contain the instruction and every acceptance check verbatim. `complete` accepts `--review
+approved` only with a NixKit pre-push-review `Independent-review:` line whose reviewer is not a builder,
+and `--merge merged` only with green CI and an approved review. Records made before these invariants
+existed (no stored instruction) keep the earlier behavior. The record also carries telemetry for the
+improvement loop: pattern, models, attempts, verification failures, tokens, cost and timestamps.
+
 Exit codes: 0 ok, 2 invalid input or unreadable record, 3 refused (a launch already exists),
 4 invalid state transition, 5 lock busy.
 """
@@ -32,6 +44,7 @@ Exit codes: 0 ok, 2 invalid input or unreadable record, 3 refused (a launch alre
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -50,6 +63,12 @@ STATES = {
     'merge': ('open', 'auto-merge-armed', 'merged', 'closed', 'n/a'),
     'deploy': ('pending', 'deployed', 'failed', 'not-applicable'),
 }
+# The record vocabulary of NixKit's orchestration skill (references/patterns.md#record-names).
+PATTERNS = ('direct', 'builder-verifier', 'parallel', 'best-of-n', 'council', 'specialist-review')
+ATTESTATION = re.compile(r'^Independent-review: APPROVE by ([\w.-]+) at ([0-9a-f]{40}) builders=([\w.-]+(?:,[\w.-]+)*)$')
+MAX_INSTRUCTION, MAX_MESSAGE = 100_000, 400_000
+# Verification failures are counted when a state first becomes failing, not on every repeated receipt.
+FAILURES = {'ci': ('red', 'ciFailures'), 'review': ('changes-requested', 'reviewFailures')}
 
 
 class Refusal(Exception):
@@ -189,6 +208,52 @@ def launch_order(record):
                     'is lost, run `begin` again for instructions; never relaunch on your own.'}
 
 
+def read_text(path, limit, label):
+    try:
+        text = Path(path).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Refusal(INVALID, f'{label} is unreadable ({type(exc).__name__})')
+    if not text.strip() or len(text) > limit:
+        raise Refusal(INVALID, f'{label} must be non-empty and at most {limit} characters')
+    return text
+
+
+def pattern(value):
+    names = value.split('+')
+    if len(set(names)) != len(names) or any(name not in PATTERNS for name in names) or (
+            'direct' in names and len(names) > 1):
+        raise Refusal(INVALID, f'--pattern must be one of {", ".join(PATTERNS)}, or several joined by "+" '
+                      '(never "direct" with another)')
+    return value
+
+
+def orchestration(args):
+    """The verbatim instruction, acceptance checks and pattern a new launch must carry."""
+    if not args.instruction_file:
+        raise Refusal(INVALID, '--instruction-file must hold the original instruction, verbatim')
+    acceptance = [check.strip() for check in args.acceptance or [] if check.strip()]
+    if not acceptance:
+        raise Refusal(INVALID, 'give at least one objective --acceptance check (a command, test or measurable observation)')
+    instruction = read_text(args.instruction_file, MAX_INSTRUCTION, '--instruction-file').strip('\r\n')
+    return {'instruction': instruction, 'instructionSha256': hashlib.sha256(instruction.encode()).hexdigest(),
+            'acceptance': acceptance, 'pattern': pattern(args.pattern or 'direct'), 'metrics': {'ciFailures': 0, 'reviewFailures': 0}}
+
+
+def branch_in_use(path, project, branch):
+    """Another active card of this venture already owns this worktree branch."""
+    for other in path.parent.glob('*.json'):
+        if other == path:
+            continue
+        try:
+            data = json.loads(other.read_text())
+        except (OSError, ValueError):
+            continue  # its own guard call reports an unreadable record
+        if isinstance(data, dict) and data.get('status') in ('intent', 'launched') and \
+                (data.get('project'), data.get('branch')) == (project, branch):
+            return data.get('card')
+    return None
+
+
 def cmd_begin(args, record, path):
     if record is None:
         if not args.recover and not (args.project or '').strip():
@@ -196,10 +261,15 @@ def cmd_begin(args, record, path):
         if args.recover:
             raise Refusal(CONFLICT, 'nothing to recover: this card has no launch record')
         branch = args.branch or f'{args.venture}/{args.card}'
+        plan = orchestration(args)
+        owner = branch_in_use(path, args.project, branch)
+        if owner:
+            raise Refusal(REFUSED, f'branch {branch!r} belongs to active card {owner}; parallel work needs its own '
+                          'branch and worktree (omit --branch to use the card default)')
         record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
                   'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
                   'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
-                  'attemptStartedAt': now(), 'history': []}
+                  'attemptStartedAt': now(), 'history': [], **plan}
         store(path, record)
         return launch_order(record)
     if not args.recover:
@@ -227,15 +297,18 @@ def cmd_begin(args, record, path):
                       'unconfirmed; replay the launch with its clientRequestId, or search by title and pass '
                       '--confirm-no-thread if none exists', status='intent', **guidance(record))
     record['history'].append({k: record.get(k) for k in ('attempt', 'status', 'threadId', 'project', 'branch',
-                                                         'clientRequestId', 'provider', 'link', 'prUrl',
-                                                         'attemptStartedAt', 'launchedAt', 'completedAt', 'receipt')
+                                                         'clientRequestId', 'provider', 'model', 'link', 'prUrl',
+                                                         'pattern', 'messageSha256', 'attemptStartedAt', 'launchedAt',
+                                                         'completedAt', 'mergedAt', 'receipt')
                               if k in record}
                              | {'recoveredAt': now(), 'reason': args.reason.strip()})
     record['attempt'] += 1
     record.update(status='intent', threadId=None, prUrl=None, project=args.project or record['project'],
                   branch=args.branch or f'{args.venture}/{args.card}-r{record["attempt"]}',
                   clientRequestId=request_id(args.venture, args.card, record['attempt']), attemptStartedAt=now())
-    for key in ('launchedAt', 'completedAt', 'receipt', 'link', 'provider'):
+    if args.pattern:
+        record['pattern'] = pattern(args.pattern)
+    for key in ('launchedAt', 'completedAt', 'mergedAt', 'receipt', 'link', 'provider', 'model', 'messageSha256'):
         record.pop(key, None)
     store(path, record)
     return launch_order(record) | {'recovered': True}
@@ -258,8 +331,19 @@ def cmd_launched(args, record, path):
             return {'action': 'noop', 'status': record['status'], 'threadId': args.thread_id}
         raise Refusal(CONFLICT, f'card already has thread {record.get("threadId")}; refusing {args.thread_id}',
                       **guidance(record))
+    if 'instructionSha256' in record:
+        if not args.message_file:
+            raise Refusal(INVALID, '--message-file must hold the exact message sent with t3_thread_launch')
+        message = read_text(args.message_file, MAX_MESSAGE, '--message-file')
+        missing = [label for label, text in [('the original instruction', record['instruction'])] +
+                   [(f'acceptance check {n}', check) for n, check in enumerate(record['acceptance'], 1)]
+                   if text not in message]
+        if missing:
+            raise Refusal(INVALID, 'the launch message must contain, verbatim: ' + ', '.join(missing) +
+                          '; send the brief with them unchanged (verbatim forwarding)', missing=missing)
+        record['messageSha256'] = hashlib.sha256(message.encode()).hexdigest()
     record.update(status='launched', threadId=args.thread_id, launchedAt=now())
-    for key, value in (('provider', args.provider), ('link', args.link)):
+    for key, value in (('provider', args.provider), ('model', args.model), ('link', args.link)):
         if value:
             record[key] = value
     store(path, record)
@@ -274,11 +358,35 @@ def cmd_complete(args, record, path):
         raise Refusal(INVALID, '--pr must be a https://github.com/<owner>/<repo>/pull/<n> URL')
     if record.get('prUrl') not in (None, args.pr):
         raise Refusal(CONFLICT, f'card already records {record["prUrl"]}; a different PR needs --recover')
-    receipt = record.setdefault('receipt', {})
-    for key in (*STATES, 'evidence'):
+    previous = dict(record.get('receipt', {}))
+    receipt = dict(previous)
+    for key in (*STATES, 'evidence', 'tokens'):
         value = getattr(args, key)
         if value is not None:
             receipt[key] = value
+    if args.cost_usd is not None:
+        receipt['costUsd'] = args.cost_usd
+    if args.review_attestation is not None:
+        match = ATTESTATION.match(args.review_attestation.strip())
+        if not match:
+            raise Refusal(INVALID, '--review-attestation must be the line NixKit pre-push-review `attest` prints')
+        reviewer, head, builders = match.group(1), match.group(2), match.group(3).split(',')
+        if reviewer in builders:
+            raise Refusal(INVALID, f'reviewer {reviewer} also built the change; verification needs a different model')
+        receipt.update(reviewer=reviewer, reviewedHead=head, builders=builders)
+    if 'instructionSha256' in record:
+        if receipt.get('review') == 'approved' and not receipt.get('reviewer'):
+            raise Refusal(INVALID, '--review approved needs --review-attestation: a fresh-context review by a '
+                          'different model, from NixKit pre-push-review `attest`')
+        if receipt.get('merge') == 'merged' and (receipt.get('ci') != 'green' or receipt.get('review') != 'approved'):
+            raise Refusal(INVALID, '--merge merged needs --ci green and an approved, attested review (completion gate)')
+    metrics = record.setdefault('metrics', {'ciFailures': 0, 'reviewFailures': 0})
+    for key, (failing, counter) in FAILURES.items():
+        if receipt.get(key) == failing and previous.get(key) != failing:
+            metrics[counter] = metrics.get(counter, 0) + 1
+    if receipt.get('merge') == 'merged' and 'mergedAt' not in record:
+        record['mergedAt'] = now()
+    record['receipt'] = receipt
     if record['status'] != 'completed':
         record.update(status='completed', completedAt=now())
     record['prUrl'] = args.pr
@@ -293,6 +401,10 @@ def render_receipt(record):
             ('PR', record.get('prUrl') or '-'), ('CI', receipt.get('ci', 'pending')),
             ('Review', receipt.get('review', 'pending')), ('Merge', receipt.get('merge', 'open')),
             ('Deploy', receipt.get('deploy', 'pending')),
+            ('Pattern', record.get('pattern') or '-'), ('Builder model', record.get('model') or '-'),
+            ('Independent review', f'{receipt["reviewer"]} at {receipt["reviewedHead"][:12]}' if receipt.get('reviewer') else '-'),
+            ('Verification failures', '{ciFailures} CI, {reviewFailures} review'.format(
+                **{'ciFailures': 0, 'reviewFailures': 0, **record.get('metrics', {})})),
             ('Verification evidence', receipt.get('evidence') or '-')]
     return '\n'.join([f'**T3 outcome receipt** · card {record["card"]} · status {record["status"]} '
                       f'· attempt {record.get("attempt", 1)}'] + [f'- {name}: {value}' for name, value in rows])
@@ -326,18 +438,26 @@ def parser():
             p.add_argument('--reason')
             p.add_argument('--attempt', type=int)
             p.add_argument('--confirm-no-thread', action='store_true')
+            p.add_argument('--instruction-file')
+            p.add_argument('--acceptance', action='append')
+            p.add_argument('--pattern')
         if name == 'launched':
             p.add_argument('--attempt', type=int, required=True)
             p.add_argument('--thread-id', required=True)
             p.add_argument('--project', required=True)
             p.add_argument('--branch', required=True)
+            p.add_argument('--message-file')
             p.add_argument('--provider')
+            p.add_argument('--model', type=lambda v: v[:100])
             p.add_argument('--link')
         if name == 'complete':
             p.add_argument('--attempt', type=int, required=True)
             p.add_argument('--pr', required=True)
             for key, choices in STATES.items():
                 p.add_argument(f'--{key}', choices=choices)
+            p.add_argument('--review-attestation')
+            p.add_argument('--tokens', type=int)
+            p.add_argument('--cost-usd', type=float)
             p.add_argument('--evidence', type=lambda v: v[:2000])
     return top
 

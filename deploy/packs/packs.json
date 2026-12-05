@@ -12,7 +12,8 @@
       "receiving-code-review",
       "writing-plans",
       "using-superpowers",
-      "pre-push-review"
+      "pre-push-review",
+      "orchestration"
     ],
     "engineering": [
       "using-git-worktrees",
@@ -255,6 +256,7 @@
     }
   },
   "local_skills": [
-    "pre-push-review"
+    "pre-push-review",
+    "orchestration"
   ]
 }

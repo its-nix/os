@@ -33,6 +33,8 @@ ESCAPED = set('.^$+{}()|[]\\')
 MIN_PLAN_WORDS = 8
 PLACEHOLDERS = {'n/a', 'na', 'none', 'tbd', 'todo', 'tba', 'xxx', '...', 'nothing', 'same', 'revert', 'n.a.'}
 MAX_LISTED_FILES = 5
+# The line NixKit pre-push-review `attest` prints for a passing cross-model review of one head.
+ATTESTATION = re.compile(r'^Independent-review: APPROVE by ([\w.-]+) at ([0-9a-f]{40}) builders=([\w.-]+(?:,[\w.-]+)*)$')
 GATE_FAILED = 3  # distinct from 1 (crash) and 2 (usage) so CI can tell a missing plan from a broken classifier
 
 
@@ -241,20 +243,45 @@ def substantive(text: str) -> bool:
 
 
 def required_sections(result: dict) -> list[str]:
-    if result['tier'] != 'high':
+    if result['tier'] == 'low':
         return []
-    return ['Rollback plan', *(['Migration plan'] if result['migration_plan'] else [])]
+    plans = ['Rollback plan', *(['Migration plan'] if result['migration_plan'] else [])] if result['tier'] == 'high' else []
+    return ['Acceptance criteria', *plans]
 
 
-def body_problems(body: str | None, result: dict) -> list[str]:
+def review_problem(body: str | None, head: str | None) -> str | None:
+    """A consequential change needs NixKit pre-push-review's attestation for this head by a model that did not build it."""
+    lines = [ATTESTATION.match(line.strip()) for line in (body or '').replace('\r', '\n').split('\n')]
+    found = [match for match in lines if match]
+    if not found:
+        return ('missing an `Independent-review:` line: run NixKit pre-push-review `attest` after the reviewed push '
+                'and paste its line')
+    current = [match for match in found if head is None or match.group(2) == head]
+    if not current:
+        return f'the `Independent-review:` line is for another commit, not the PR head {head}; re-run `attest`'
+    if all(match.group(1) in match.group(3).split(',') for match in current):
+        return 'the `Independent-review:` reviewer also built the change; verification needs a different model'
+    return None
+
+
+def body_problems(body: str | None, result: dict, head: str | None = None) -> list[str]:
     problems = []
     for title in required_sections(result):
         text = section(body, title)
+        if text is not None:  # the review line is evidence, not a plan or a criterion
+            text = '\n'.join(line for line in text.split('\n') if not ATTESTATION.match(line.strip()))
         if text is None:
             problems.append(f'missing a `## {title}` section')
         elif not substantive(text):
-            problems.append(f'`## {title}` is too thin: write at least {MIN_PLAN_WORDS} words on how to undo it, '
-                            'what happens to data already written, and how to confirm the rollback worked')
+            problems.append(f'`## {title}` is too thin: ' + (
+                f'list objective checks (commands, tests or measurable observations), at least {MIN_PLAN_WORDS} words'
+                if title == 'Acceptance criteria' else
+                f'write at least {MIN_PLAN_WORDS} words on how to undo it, what happens to data already written, '
+                'and how to confirm the rollback worked'))
+    if result['tier'] != 'low':
+        problem = review_problem(body, head)
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -271,13 +298,16 @@ def report(result: dict, problems: list[str]) -> str:
         lines.append('No risk rule matched (documentation or tests only).')
     needed = required_sections(result)
     if needed:
-        lines += ['', 'Required in the PR description: ' + ', '.join(f'`## {title}`' for title in needed) + '.']
+        lines += ['', 'Required in the PR description: ' + ', '.join(f'`## {title}`' for title in needed) +
+                  ' and the `Independent-review:` line for the PR head.']
     if problems:
         lines += ['', 'FAILED: the PR description is ' + '; '.join(problems) + '.',
                   'Edit the PR description to add it. Editing re-runs this check; a job re-run does not, '
                   'because it replays the original event.']
-    elif needed:
+    elif result['tier'] == 'high':
         lines += ['', 'The required sections are present. The founder samples high-tier merges after the fact.']
+    elif needed:
+        lines += ['', 'Acceptance criteria and a cross-model review of this head are present.']
     return '\n'.join(lines) + '\n'
 
 
@@ -287,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--diff', type=Path, required=True, help='output of git diff --no-renames base...head')
     parser.add_argument('--check-body', action='store_true', help='require plans in PR_BODY for high tier')
     parser.add_argument('--strict', action='store_true', help='skip classification and treat the change as high')
+    parser.add_argument('--head', default=os.environ.get('HEAD_SHA') or None,
+                        help='PR head SHA the Independent-review line must name (default: HEAD_SHA, set by CI)')
     args = parser.parse_args(argv)
     if args.strict:
         # Fallback after this classifier failed on the PR: read neither the diff nor the rules, and require
@@ -302,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f'Risk rules unreadable ({type(error).__name__}); classifying as high.', file=sys.stderr)
             result = strict_result('rules-unreadable', f'{args.rules.name} could not be read, so this PR is held '
                                    'to the strictest tier.')
-    problems = body_problems(os.environ.get('PR_BODY', ''), result) if args.check_body else []
+    problems = body_problems(os.environ.get('PR_BODY', ''), result, args.head) if args.check_body else []
     text = report(result, problems)
     print(text, end='')
     for variable, content in (('GITHUB_STEP_SUMMARY', text), ('GITHUB_OUTPUT', f'tier={result["tier"]}\n')):

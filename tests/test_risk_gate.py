@@ -32,6 +32,18 @@ GOOD_MIGRATION = ('Existing files keep loading: the reader accepts version 1 and
                   'writes version 2 after the deploy is healthy.')
 
 
+HEAD = 'a' * 40
+
+
+def attestation(head=HEAD, reviewer='claude-sonnet-5-5', builders='gpt-6.2-sol'):
+    return f'Independent-review: APPROVE by {reviewer} at {head} builders={builders}'
+
+
+# What every consequential (medium or high tier) PR description carries. Step tests swap HEAD for the real head.
+CONSEQUENTIAL = ('## Acceptance criteria\n`python3 -m unittest tests.test_export` passes and the exported CSV '
+                 f'header is unchanged.\n\n{attestation()}\n\n')
+
+
 def result(tier='high', migration_plan=False):
     return {'tier': tier, 'migration_plan': migration_plan, 'hits': []}
 
@@ -141,17 +153,36 @@ class ClassifierTests(unittest.TestCase):
 
 
 class BodyTests(unittest.TestCase):
-    def test_low_and_medium_need_nothing(self):
-        for tier in ('low', 'medium'):
-            self.assertEqual([], classify.body_problems(None, result(tier)))
+    def test_low_needs_nothing(self):
+        self.assertEqual([], classify.body_problems(None, result('low')))
+
+    def test_consequential_changes_need_acceptance_criteria_and_a_cross_model_review_of_the_head(self):
+        self.assertEqual(['missing a `## Acceptance criteria` section', 'missing an `Independent-review:` line: run '
+                          'NixKit pre-push-review `attest` after the reviewed push and paste its line'],
+                         classify.body_problems(None, result('medium')))
+        self.assertEqual([], classify.body_problems(CONSEQUENTIAL, result('medium'), HEAD))
+        thin = classify.body_problems(f'## Acceptance criteria\nTBD\n\n{attestation()}', result('medium'))
+        self.assertEqual(1, len(thin))
+        self.assertIn('objective checks', thin[0])
+        stale = classify.body_problems(CONSEQUENTIAL, result('medium'), 'b' * 40)
+        self.assertEqual(1, len(stale))
+        self.assertIn('another commit', stale[0])
+        own = CONSEQUENTIAL.replace(attestation(), attestation(builders='claude-sonnet-5-5,gpt-6.2-sol'))
+        self.assertIn('different model', classify.body_problems(own, result('medium'), HEAD)[0])
+        for forged in ('Independent-review: APPROVE by me', f'Independent-review: REQUEST_CHANGES by x at {HEAD} builders=y',
+                       f'> {attestation()}'):
+            self.assertEqual(1, len(classify.body_problems(CONSEQUENTIAL.replace(attestation(), forged), result('medium'))))
+        # An older line may stay beside the current one.
+        both = CONSEQUENTIAL + attestation(head='b' * 40) + '\n'
+        self.assertEqual([], classify.body_problems(both, result('medium'), HEAD))
 
     def test_high_needs_a_substantive_rollback_plan(self):
-        self.assertEqual(['missing a `## Rollback plan` section'], classify.body_problems(None, result()))
-        self.assertEqual([], classify.body_problems(f'Intro\n\n## Rollback plan\n\n{GOOD_ROLLBACK}\n', result()))
+        self.assertEqual(['missing a `## Rollback plan` section'], classify.body_problems(CONSEQUENTIAL, result()))
+        self.assertEqual([], classify.body_problems(f'{CONSEQUENTIAL}## Rollback plan\n\n{GOOD_ROLLBACK}\n', result()))
         for thin in ('N/A', 'TBD', 'Revert the PR.', 'none', 'TODO TODO TODO TODO TODO TODO TODO TODO TODO',
                      '<!-- describe how to undo this change in detail with all the steps -->'):
             with self.subTest(thin):
-                problems = classify.body_problems(f'## Rollback plan\n{thin}\n## Testing\n{GOOD_ROLLBACK}', result())
+                problems = classify.body_problems(f'{CONSEQUENTIAL}## Rollback plan\n{thin}\n## Testing\n{GOOD_ROLLBACK}', result())
                 self.assertEqual(1, len(problems))
                 self.assertIn('too thin', problems[0])
 
@@ -164,7 +195,7 @@ class BodyTests(unittest.TestCase):
         self.assertIsNone(classify.section('<!--\n## Rollback plan\n-->', 'Rollback plan'))
 
     def test_state_format_hits_also_need_a_migration_plan(self):
-        body = f'## Rollback plan\n{GOOD_ROLLBACK}\n'
+        body = f'{CONSEQUENTIAL}## Rollback plan\n{GOOD_ROLLBACK}\n'
         self.assertEqual(['missing a `## Migration plan` section'], classify.body_problems(body, result(migration_plan=True)))
         self.assertEqual([], classify.body_problems(body + f'## Migration plan\n{GOOD_MIGRATION}\n', result(migration_plan=True)))
 
@@ -192,9 +223,18 @@ class CliTests(unittest.TestCase):
         for text in ('Risk tier: high', '`reviewer` (high)', 'missing a `## Rollback plan`',
                      'Edit the PR description'):
             self.assertIn(text, summary)
-        run, summary, _ = self.run_cli(diff, f'## Rollback plan\n{GOOD_ROLLBACK}')
+        run, summary, _ = self.run_cli(diff, f'{CONSEQUENTIAL}## Rollback plan\n{GOOD_ROLLBACK}')
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('required sections are present', summary)
+
+    def test_medium_tier_cli_binds_the_review_to_the_head_from_ci(self):
+        diff = 'diff --git a/automation/reports/common.py b/automation/reports/common.py\n@@ -1 +1 @@\n-a\n+b\n'
+        run, summary, output = self.run_cli(diff, CONSEQUENTIAL, '--head', 'b' * 40)
+        self.assertEqual((classify.GATE_FAILED, 'tier=medium\n'), (run.returncode, output), run.stderr)
+        self.assertIn('another commit', summary)
+        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, '--head', HEAD)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertIn('cross-model review of this head are present', summary)
 
     def test_broken_rules_hold_the_repair_pr_to_high_but_let_it_pass_with_a_plan(self):
         diff = 'diff --git a/automation/risk/rules.json b/automation/risk/rules.json\n@@ -1 +1 @@\n-{\n+{"version": 1}\n'
@@ -203,7 +243,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)
             self.assertEqual('tier=high\n', output)
             self.assertIn('`rules-unreadable` (high)', summary)
-            run, _, _ = self.run_cli(diff, f'## Rollback plan\n{GOOD_ROLLBACK}', rules=broken)
+            run, _, _ = self.run_cli(diff, f'{CONSEQUENTIAL}## Rollback plan\n{GOOD_ROLLBACK}', rules=broken)
             self.assertEqual(0, run.returncode, run.stdout + run.stderr)
 
     def test_strict_mode_and_crashes_use_distinct_exit_codes(self):
@@ -212,7 +252,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual((classify.GATE_FAILED, 'tier=high\n'), (run.returncode, output))
         self.assertIn('`classifier-fallback` (high)', summary)
         self.assertEqual(classify.GATE_FAILED, self.run_cli(docs, f'## Rollback plan\n{GOOD_ROLLBACK}', '--strict')[0].returncode)
-        both = f'## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
+        both = f'{CONSEQUENTIAL}## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
         self.assertEqual(0, self.run_cli('not a diff at all', both, '--strict')[0].returncode)  # never reads the diff
         crash = self.run_cli('diff --git broken header\n', '')[0]
         self.assertNotIn(crash.returncode, (0, classify.GATE_FAILED))
@@ -271,7 +311,7 @@ class WorkflowStepTests(unittest.TestCase):
                                            check=True).stdout.strip())
             summary, output = temp / 'summary', temp / 'output'
             env = {**os.environ, 'EVENT_NAME': 'pull_request', 'BASE_SHA': shas[0], 'HEAD_SHA': shas[1],
-                   'PR_BODY': body, 'RUNNER_TEMP': str(temp), 'GITHUB_STEP_SUMMARY': str(summary),
+                   'PR_BODY': body.replace(HEAD, shas[1]), 'RUNNER_TEMP': str(temp), 'GITHUB_STEP_SUMMARY': str(summary),
                    'GITHUB_OUTPUT': str(output), 'PATH': f'{Path(sys.executable).parent}{os.pathsep}{os.environ["PATH"]}'}
             run = subprocess.run(['bash', '-c', classify_step_script()], cwd=repo, env=env, capture_output=True, text=True)
             read = lambda path: path.read_text() if path.exists() else ''
@@ -291,7 +331,7 @@ class WorkflowStepTests(unittest.TestCase):
         self.assertEqual('tier=high\n', output)
         self.assertIn('`classifier-fallback` (high)', summary)
         self.assertIn('missing a `## Migration plan` section', summary)
-        both = f'## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
+        both = f'{CONSEQUENTIAL}## Rollback plan\n{GOOD_ROLLBACK}\n## Migration plan\n{GOOD_MIGRATION}'
         run, _, output = self.run_step(self.trusted_base(broken), head, both)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertEqual('tier=high\n', output)
