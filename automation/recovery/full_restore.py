@@ -74,7 +74,6 @@ def safe_link(name, target):
 # GitHub, and caches are regenerated. The directories themselves are preserved (empty).
 REBUILDABLE = ('t3/work/', 't3/home/.t3/worktrees/', 't3/home/.t3/caches/', 't3/home/.cache/', 't3/home/.npm/',
                't3/home/.codex/tmp/', 't3/home/.codex/.tmp/',
-               'reviewer/home/.cache/', 'reviewer/home/.npm/', 'reviewer/home/.codex/tmp/', 'reviewer/home/.codex/.tmp/',
                # Hindsight's separate Codex login home: the runtime's arg0 helper links point into the image.
                'hindsight/codex/tmp/', 'hindsight/codex/.tmp/')
 
@@ -91,7 +90,7 @@ def durable_paths(root, skip=(), hot=False):
         keep = []
         for name in dirnames:
             rel = (base / name).relative_to(root).as_posix() + '/'
-            if rel == 'todoist/token/' or rel[:-1] in skip or (hot and rel[:-1].startswith(REDIS_DATA + '/')):
+            if rel in ('todoist/token/', 'reviewer/') or rel[:-1] in skip or (hot and rel[:-1].startswith(REDIS_DATA + '/')):
                 continue
             found.append(base / name)
             if not rel.startswith(REBUILDABLE) and not (base / name).is_symlink():
@@ -100,7 +99,7 @@ def durable_paths(root, skip=(), hot=False):
         for name in filenames:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if (rel not in skip and rel != 'todoist/token'
+            if (rel not in skip and rel not in ('todoist/token', 'reviewer')
                     and not (hot and (sqlite_sidecar(path)
                                       or (rel.startswith(REDIS_DATA + '/') and rel != REDIS_DUMP)))):
                 found.append(path)

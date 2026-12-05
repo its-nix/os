@@ -63,7 +63,7 @@ Section data:
 - `events`: `counts{status: n}` and `items[]` (non-routed rows)
 - `ledger`: `sessions[]` with `pr_url`
 
-The PR `review_state` comes from the latest check runs, matched to the titles in `deploy/reviewer/reviewer.mjs`:
+The PR `review_state` comes from the latest check runs, including historical check titles published by the retired App:
 - `Founder approval required` gives `founder_approval`, and the PR also appears under needs-founder.
 - `REQUEST_CHANGES by …`, or a GitHub `CHANGES_REQUESTED` decision, gives `changes_requested`.
 - Any other completed failure gives `failing`. The transient titles (`No reviewer available`, `Base moved`, `Head moved`, `Re-review requested`) are excluded, because they re-run on their own.
@@ -92,7 +92,7 @@ The timer regenerates `snapshot.json` and `index.html` (mode 0600) every 5 minut
 Serving the page is a later, separately approved step. Options, in order of preference:
 
 1. **Copy or tunnel over SSH.** `scp` the file, or use an SSH `-L` forward to a loopback-only static server started by hand for the session. This matches the existing T3 and Hermes UI tunnels in the root README.
-2. **`tailscale serve` (tailnet only)** from a loopback static server. Never use Funnel, which is public. Do not reuse port 8443 or the reviewer webhook's Funnel route.
+2. **`tailscale serve` (tailnet only)** from a loopback static server. Never use Funnel, which is public. Do not reuse port 8443.
 3. **Publish to a private Drive or Doc.** This needs founder approval, because it moves company state off the host.
 
 Whatever the choice, the page must not be exposed on a public interface. It names ventures, PR titles and approval ids.

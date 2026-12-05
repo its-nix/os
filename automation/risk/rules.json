@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Risk tiers for pull requests (talk rule: expected cost = probability x cost). A file hits a rule when no exclude glob matches it and either its path matches one of the rule's globs or one of its added or removed diff lines matches the rule's patch regex. A change takes the highest tier of every rule it hits; no hit is low. Globs: ** spans directories, * and ? stay inside one path segment. Patch regexes use the common Python/JavaScript subset (no inline flags; set ignore_case instead). CI and the reviewer read this file from the base commit, so a pull request cannot lower its own tier.",
+  "description": "Risk tiers for pull requests (talk rule: expected cost = probability x cost). A file hits a rule when no exclude glob matches it and either its path matches one of the rule's globs or one of its added or removed diff lines matches the rule's patch regex. A change takes the highest tier of every rule it hits; no hit is low. Globs: ** spans directories, * and ? stay inside one path segment. Patch regexes use the common Python/JavaScript subset (no inline flags; set ignore_case instead). CI reads this file from the base commit, so a pull request cannot lower its own tier.",
   "rules": [
     {
       "id": "schema-files",
@@ -110,7 +110,6 @@
       "tier": "high",
       "reason": "The independent reviewer itself: a defect can approve every later change.",
       "paths": [
-        "deploy/reviewer/**",
         "deploy/roles/reviewer.md"
       ],
       "exclude": [

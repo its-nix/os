@@ -9,8 +9,7 @@ The deployed container-native backup uses [liornis/nixos-recovery](https://hub.d
 | `hermes/` | Hermes: profiles, memories, sessions, learned skills, credentials, Bot Groups, workspaces, Kanban | yes |
 | `t3/home/` | T3 database, settings and provider logins | yes |
 | `t3/work/`, `t3/home/.t3/worktrees/`, caches | T3 clones and worktrees | **no**: rebuildable from GitHub (the directories are kept, empty). Unpushed work in a worktree is not backed up |
-| `reviewer/home/` | Reviewer subscription logins (Claude, Codex, OpenCode, Antigravity, Grok) | yes, except `.cache/`, `.npm/`, `.codex/tmp/` |
-| `reviewer/secrets/`, `reviewer/reviewer.env`, `reviewer/app/` | GitHub App private key (`app.pem`, root 0400), review-selection seed, App id, reviewer code | yes |
+| `reviewer/` | Retired App, keys and isolated provider logins | excluded from new captures |
 | `hindsight/` | Hindsight memory server: banks, its API key and its separate Codex extraction login | yes, except `codex/tmp/` and `codex/.tmp/` (runtime helper links into the image) |
 | `twenty/` (when `ENABLED` exists) | Twenty CRM: PostgreSQL `db/`, Redis `redis/dump.rdb`, file `storage/`, `db.env`, `server.env`, the flag | yes, with Redis as of its most recent completed RDB save |
 | `paperclip/` | Retired Paperclip (archived, not running): PostgreSQL, files, encryption keys | yes; stays restorable |
@@ -44,12 +43,13 @@ Every run restores into separate storage and validates coverage, hashes and SQLi
 
 ## Credentials in the private image
 
-The image holds working credentials, by decision (2026-11-25, per the founder's brief): Hermes credentials were already included, and the reviewer's logins and GitHub App key and Twenty's secrets are the same class of already-native credential. Excluding them would make a restore unusable without re-issuing every login and would not lower the risk, because the image is private, unencrypted by request and equally sensitive without them. Specifically it contains:
+The private image contains the shared services’ credentials so they can be restored.
 
-- reviewer: provider subscription logins under `reviewer/home/`, the GitHub App private key `reviewer/secrets/app.pem`, the selection seed and `reviewer.env`;
 - T3: provider logins under `t3/home/`;
 - Twenty: `db.env` (database password), `server.env` (`APP_SECRET`, `ENCRYPTION_KEY`) and the database itself. Because `docker compose config` inlines `env_file` values, these also land in the captured `deployment.json` and in the mode-600 `compose.json` produced by a restore;
 - Hermes credentials as before.
+
+Images captured before retirement may still contain the retired App key and provider sessions. Follow the [retirement runbook](runbooks/EMERGENCY-DISABLE.md) when restoring an older image.
 
 The controls are unchanged: the repository must be explicitly private (checked before and after every push), tags are dated and never deleted by the job, and payloads never go to Git, Actions artifacts or logs. A restored host holds live credentials; treat the restore destination like production. If the image or the Docker Hub token is ever exposed, rotate the App key, revoke the provider logins and rotate Twenty's secrets.
 
