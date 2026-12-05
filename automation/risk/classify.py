@@ -5,8 +5,8 @@ Talk rule (Dex Horthy, "12 Rules for a Software Factory That Doesn't Ship Slop",
 cost = probability x cost, so hard-to-undo changes (schemas, persisted formats, deploy, credentials,
 CI and the reviewer itself) get more upfront rigor. Rules live in rules.json beside this file.
 
-Everything above `main` is pure: no I/O, no clock. deploy/reviewer/reviewer.mjs carries a JavaScript
-copy of the matcher; tests/fixtures/risk/cases.json pins both to the same answers.
+Everything above `main` is pure: no I/O, no clock. tests/fixtures/risk/cases.json pins the matcher's
+answers against automation/risk/rules.json.
 
 CLI (used by the `risk` CI job):
   classify.py --rules rules.json --diff pr.diff [--check-body]
