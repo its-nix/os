@@ -630,12 +630,10 @@ class OrchestrationInvariantTests(GuardCase):
         self.assertEqual(0, self.complete('--pr', PR, '--review', 'changes-requested')[0])
         self.assertNotIn('reviewer', self.stored()['receipt'])
         self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])  # the old line is not reused
-        other = ATTESTED.replace('gpt-6.2-sol', 'gpt-6.2-astra')
-        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', other)
-        self.assertEqual(2, code)
-        self.assertIn('recorded builder model', err['error'])
         selfie = f'Independent-review: APPROVE by gpt-6.2-sol at {HEAD} builders=claude-opus-5-5'
-        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', selfie)[0])
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', selfie)
+        self.assertEqual(2, code)  # the recorded builder cannot review itself even if the line omits it
+        self.assertIn('different model', err['error'])
         code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', 'b' * 40)
         self.assertEqual(2, code)
         self.assertIn('not the PR head', err['error'])

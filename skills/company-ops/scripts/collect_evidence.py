@@ -244,9 +244,11 @@ def orchestration_sources(root, now):
             paths.append((-path.stat().st_mtime, str(path), path))
         except OSError:
             problems.add('orchestration records unreadable')
-    if len(paths) > MAX_RECORDS:
-        problems.add('orchestration records truncated')  # the oldest beyond the cap were not read
-    for _, _, path in sorted(paths)[:MAX_RECORDS]:
+    paths.sort()
+    if len(paths) > MAX_RECORDS and -paths[MAX_RECORDS - 1][0] >= since.timestamp():
+        # Unread records are older by mtime; they matter only while the last one read is still in the window.
+        problems.add('orchestration records truncated')
+    for _, _, path in paths[:MAX_RECORDS]:
         record, state = load_json(path)
         if state != 'ok' or not isinstance(record, dict) or not isinstance(record.get('attempt', 1), int):
             problems.add('orchestration records unreadable')

@@ -777,6 +777,10 @@ class EvidenceTests(unittest.TestCase):
             bundle, wake = self.run_gate('improvement', self.root)
         self.assertEqual((True, ['orchestration records truncated']), (wake, bundle['wake_reasons']))
         self.assertEqual(1, bundle['orchestration']['records'])
+        for path in records.glob('*.json'):  # long-finished records beyond the cap do not wake the loop forever
+            os.utime(path, (0, (NOW - timedelta(days=60)).timestamp()))
+        with patch.object(evidence, 'MAX_RECORDS', 1):
+            self.assertNotIn('orchestration records truncated', self.run_gate('improvement', self.root)[0]['wake_reasons'])
 
     def test_cli_uses_installed_name_profile_location_and_ends_with_the_gate_line(self):
         fake = self.root / 'hermes'

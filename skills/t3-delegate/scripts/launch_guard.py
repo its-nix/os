@@ -34,7 +34,7 @@ at least one objective acceptance check and the orchestration pattern, and refus
 card already uses, so parallel implementations get separate worktrees. `launched` refuses a launch message
 that does not contain the instruction and every acceptance check verbatim. `complete` accepts `--review
 approved` only with a fresh NixKit pre-push-review `Independent-review:` line for that round whose reviewer
-is neither a listed builder nor the recorded builder model, and `--merge merged` only with green CI and an
+is neither a listed builder nor the model recorded at `launched`, and `--merge merged` only with green CI and an
 approved review, or `n/a` for either when the CI risk job rated the change `--risk-tier low`. Records made before these invariants
 existed (no stored instruction) keep the earlier behavior. The record also carries telemetry for the
 improvement loop: pattern, models, attempts, verification failures, tokens, cost and timestamps.
@@ -390,8 +390,6 @@ def cmd_complete(args, record, path):
         reviewer, head, builders = match.group(1), match.group(2), match.group(3).split(',')
         if reviewer in builders or reviewer == record.get('model'):
             raise Refusal(INVALID, f'reviewer {reviewer} also built the change; verification needs a different model')
-        if record.get('model') and record['model'] not in builders:
-            raise Refusal(INVALID, f'the attestation does not name the recorded builder model {record["model"]}')
         if args.head is not None and args.head != head:
             raise Refusal(INVALID, f'the attestation reviewed {head}, not the PR head {args.head}; re-run `attest`')
         receipt.update(reviewer=reviewer, reviewedHead=head, builders=builders)
@@ -451,7 +449,7 @@ def cmd_receipt(args, record, path):
 
 def model_id(value):
     """The bare model ID NixKit `attest` prints in builders= (for example gpt-6.2-sol), never a provider name."""
-    if not re.fullmatch(r'[\w.-]{1,100}', value) or value in ('codex', 'claude', 'opencode', 'grok', 'antigravity'):
+    if not re.fullmatch(r'[\w.-]{1,100}', value) or not re.search(r'\d', value):  # model IDs carry a version
         raise argparse.ArgumentTypeError('give the bare model ID, as NixKit attest prints it (e.g. gpt-6.2-sol)')
     return value
 

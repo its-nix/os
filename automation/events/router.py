@@ -419,8 +419,9 @@ def plan(event: Event, config: dict, state: dict, now: datetime) -> dict:
     if fixable:
         sections += ["", "## T3 fix launch",
                      "Delegate this fix with the t3-delegate skill: run launch_guard.py begin with --venture "
-                     f"{route['profile']} --card <this card id> --branch fix/event-{key[:12]}, then launch "
-                     "with the brief below verbatim. The PR must stay a draft. The executor also records this "
+                     f"{route['profile']} --card <this card id> --branch fix/event-{key[:12]} --instruction-file "
+                     "<a file holding the brief below, verbatim> --acceptance <each acceptance check in it> "
+                     "--pattern direct, then launch with the brief below verbatim. The PR must stay a draft. The executor also records this "
                      f"request as t3-launch-requests/{route['profile']}/<this card id>.json in its state directory.",
                      "", "### Brief", fix_brief(event, route)]
     else:
