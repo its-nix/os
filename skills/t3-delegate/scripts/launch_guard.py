@@ -253,7 +253,7 @@ def branch_in_use(path, project, branch):
             continue  # its own guard call reports an unreadable record
         receipt = data.get('receipt') if isinstance(data, dict) and isinstance(data.get('receipt'), dict) else {}
         active = isinstance(data, dict) and (data.get('status') in ('intent', 'launched') or (
-            data.get('status') == 'completed' and receipt.get('merge') not in ('merged', 'closed')))
+            data.get('status') == 'completed' and receipt.get('merge') not in ('merged', 'closed', 'n/a')))
         if active and (data.get('project'), data.get('branch')) == (project, branch):
             return data.get('card')
     return None
@@ -376,7 +376,9 @@ def cmd_complete(args, record, path):
             raise Refusal(INVALID, f'--{key.replace("_", "-")} must be a finite number, zero or more')
     if args.cost_usd is not None:
         receipt['costUsd'] = args.cost_usd
-    if args.risk_tier is not None:
+    if args.head is not None and args.review_attestation is None:
+        raise Refusal(INVALID, '--head checks an attestation; pass it with --review-attestation')
+    if args.risk_tier is not None:  # self-declared from the CI risk job; CI itself stays the real gate
         receipt['riskTier'] = args.risk_tier
     if args.review is not None and args.review != 'approved':
         for key in ('reviewer', 'reviewedHead', 'builders'):  # a new round needs a new attestation
@@ -447,6 +449,13 @@ def cmd_receipt(args, record, path):
     return None
 
 
+def model_id(value):
+    """The bare model ID NixKit `attest` prints in builders= (for example gpt-6.2-sol), never a provider name."""
+    if not re.fullmatch(r'[\w.-]{1,100}', value) or value in ('codex', 'claude', 'opencode', 'grok', 'antigravity'):
+        raise argparse.ArgumentTypeError('give the bare model ID, as NixKit attest prints it (e.g. gpt-6.2-sol)')
+    return value
+
+
 def parser():
     top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     top.add_argument('--lock-timeout', type=float, default=10.0, help=argparse.SUPPRESS)
@@ -472,7 +481,7 @@ def parser():
             p.add_argument('--branch', required=True)
             p.add_argument('--message-file')
             p.add_argument('--provider')
-            p.add_argument('--model', type=lambda v: v[:100])
+            p.add_argument('--model', type=model_id)
             p.add_argument('--link')
         if name == 'complete':
             p.add_argument('--attempt', type=int, required=True)

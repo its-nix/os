@@ -38,6 +38,7 @@ BUDGET_SECONDS = 45         # whole-run deadline, far below the Hermes script ti
 MAX_ITEMS = 5
 MAX_BOARDS = 12
 MAX_RECORDS = 500           # T3 launch records read for orchestration telemetry
+REWORK_RATE = 0.5           # more verification failures plus recoveries per run than this marks rework
 OPEN = ('triage', 'todo', 'scheduled', 'ready', 'running', 'review')  # blocked waits for input: not agent work
 FAILURE_EVENTS = ('gave_up', 'crashed', 'spawn_failed', 'timed_out')
 CORRECTION_EVENTS = ('changes_requested',)
@@ -282,7 +283,9 @@ def orchestration_sources(root, now):
 
     by_pattern = rows(patterns, 'pattern')  # signals use every pattern; the bundle shows the busiest
     signals = sorted(
-        [f'rework:{r["pattern"]}' for r in by_pattern if r['verification_failures'] + r['recoveries'] >= MIN_REPEAT] +
+        # A rate, not a count: a busy, healthy pattern must not wake the loop every week.
+        [f'rework:{r["pattern"]}' for r in by_pattern if r['runs'] >= MIN_REPEAT and
+         r['verification_failures'] + r['recoveries'] > REWORK_RATE * r['runs']] +
         [f'no_outcome:{r["pattern"]}' for r in by_pattern
          if r['pattern'] not in ('direct', 'unrecorded') and r['runs'] >= MIN_REPEAT and not r['merged']] +
         (['unverified_merge'] if unverified else []))

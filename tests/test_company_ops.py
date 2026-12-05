@@ -750,6 +750,11 @@ class EvidenceTests(unittest.TestCase):
                          (wake, bundle['wake_reasons'], bundle['orchestration']['signals']))
         self.launch_card('t_n3', 'best-of-n', ('--ci', 'red'))
         self.assertIn('rework:best-of-n', self.run_gate('improvement', self.root)[0]['orchestration']['signals'])
+        # A busy pattern with an occasional failure is healthy: rework is a rate, not a count.
+        for n in range(4):
+            self.launch_card(f't_d{n}', 'direct', *([('--ci', 'red')] if n < 2 else []))
+        self.assertFalse([s for s in self.run_gate('improvement', self.root)[0]['orchestration']['signals']
+                          if s.endswith(':direct')])
         self.assertEqual({'status': 'disabled'}, self.run_gate('distill', self.root)[0]['orchestration'])
 
     def test_orchestration_records_fail_open_and_flag_unverified_merges(self):

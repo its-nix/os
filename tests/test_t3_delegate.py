@@ -644,6 +644,24 @@ class OrchestrationInvariantTests(GuardCase):
         for bad in (('--tokens', '-1'), ('--cost-usd', 'nan'), ('--cost-usd', 'inf'), ('--cost-usd', '-0.5')):
             self.assertEqual(2, self.complete('--pr', PR, *bad)[0], bad)
 
+    def test_real_attest_output_passes_the_guard_and_the_ci_gate(self):
+        # Printed by NixKit pre-push-review `attest` for its-nix/kit#19 after a real cross-model review.
+        real = ('Independent-review: APPROVE by claude-sonnet-5-5 at e1a674f47b9c59cd27b9e64c417f663b60951246 '
+                'builders=claude-opus-5-5')
+        self.begin()
+        self.assertEqual(2, self.launch('thr-1', '--model', 'codex')[0])  # a provider is not a model ID
+        self.assertEqual(2, self.launch('thr-1', '--model', 'openai/gpt-6.2-sol')[0])
+        self.launch('thr-1', '--model', 'claude-opus-5-5')
+        self.assertEqual(2, self.complete('--pr', PR, '--head', 'e1a674f47b9c59cd27b9e64c417f663b60951246')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', real,
+                                          '--head', 'e1a674f47b9c59cd27b9e64c417f663b60951246', '--merge', 'merged')[0])
+        risk = importlib.util.spec_from_file_location('risk_classify', ROOT / 'automation/risk/classify.py')
+        classify = importlib.util.module_from_spec(risk)
+        risk.loader.exec_module(classify)
+        body = f'## Acceptance criteria\n`node --test tests/*.test.mjs` passes with 119 of 119 tests.\n\n{real}\n'
+        self.assertEqual([], classify.body_problems(body, {'tier': 'medium', 'migration_plan': False, 'hits': []},
+                                                    'e1a674f47b9c59cd27b9e64c417f663b60951246'))
+
     def test_low_risk_changes_merge_without_review_only_when_ci_says_low(self):
         self.begin()
         self.launch()
