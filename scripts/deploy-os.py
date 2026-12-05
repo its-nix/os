@@ -993,12 +993,42 @@ def install_gate_scripts(source, state, run=run):
             _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
 
 
-NIXKIT_SKILLS = '/opt/data/skills/nixkit'
+NIXKIT_SKILLS = '/opt/data/skills/nixkit'  # default profile: only core skills it has no native copy of
+LEAD_SKILLS = '/opt/nixkit-core'  # every core skill, read-only, outside any profile's own skills tree
+
+
+def lead_core_volumes(core, names):
+    """Read-only binds of the complete core selection for venture leads' `skills.external_dirs`."""
+    missing = [name for name in names if not (core / name / 'SKILL.md').is_file()]
+    if missing:
+        raise ValueError('The pack release lacks core skills: ' + ', '.join(missing))
+    return [{'type': 'bind', 'source': str(core / name), 'target': f'{LEAD_SKILLS}/{name}', 'read_only': True,
+             'bind': {'create_host_path': False}} for name in sorted(names)]
+
+
+def pack_volumes(core, selected, core_names):
+    """Compose volumes per service: the missing-core binds mounts.py selected for each native home,
+    every core skill for venture leads (hermes) and the whole pack release for T3 (/opt/nixkit)."""
+    allowed = set(core_names)
+    volumes = {}
+    for service, target in (('hermes', NIXKIT_SKILLS), ('t3', '/var/lib/t3/.agents/skills')):
+        names = selected[service]
+        if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9-]+', n)
+                                              or n not in allowed for n in names):
+            raise ValueError('Invalid core mount selection')
+        volumes[service] = {'volumes': [
+            {'type': 'bind', 'source': str(core / name), 'target': target + '/' + name, 'read_only': True,
+             'bind': {'create_host_path': False}} for name in names]}
+    volumes['hermes']['volumes'] += lead_core_volumes(core, allowed)
+    volumes['t3']['volumes'].append({'type': 'bind', 'source': str(core), 'target': '/opt/nixkit',
+                                     'read_only': True, 'bind': {'create_host_path': False}})
+    return volumes
 
 
 def share_core_skills(state, run=run):
-    """Give each venture lead the NixKit core skills: add the default profile's read-only core mount
-    to its `skills.external_dirs`, keeping any other entries. Profile-local skills still win."""
+    """Give each venture lead the complete NixKit core: put the read-only LEAD_SKILLS mount in its
+    `skills.external_dirs`, keeping other entries and replacing the partial default-profile directory
+    an earlier deployment added. Profile-local skills still win."""
     hermes = state / 'hermes'
     for target in os_skill_targets(state):
         if target.parent == hermes:
@@ -1009,9 +1039,9 @@ def share_core_skills(state, run=run):
         current = [] if current is None else [current] if isinstance(current, str) else current
         if not isinstance(current, list) or not all(isinstance(entry, str) for entry in current):
             raise ValueError('A venture skills.external_dirs value is not a list of paths')
-        if NIXKIT_SKILLS in current:
-            continue
-        wanted = current + [NIXKIT_SKILLS]
+        if LEAD_SKILLS in current and NIXKIT_SKILLS not in current:
+            continue  # already complete, and no partial default-profile entry left to replace
+        wanted = [entry for entry in current if entry not in (NIXKIT_SKILLS, LEAD_SKILLS)] + [LEAD_SKILLS]
         run(cli + ['config', 'set', key, json.dumps(wanted)])
         if _config_value(run, cli, key) != wanted:
             raise ValueError('Hermes did not record the NixKit skills directory for a venture lead')
@@ -1201,22 +1231,12 @@ def prepare_packs(release, state, image):
                 # The store is root-owned and every harness mount is read-only.
                 entry.chmod(0o755 if entry.is_dir() or entry.stat().st_mode & 0o111 else 0o644)
             built.rename(core)
-    volumes = {}
+    selected = {}
     for service, uid, home in [('hermes', '10000', state / 'hermes'), ('t3', '10010', state / 't3/home')]:
-        raw = subprocess.check_output([*runner, '--read-only', '--network=none', '--user', uid,
-                                      '-v', f'{home}:/native:ro', '-v', f'{core}:/core:ro',
-                                      image, '/release/deploy/packs/mounts.py', service])
-        names = json.loads(raw)
-        allowed = set(json.loads((pack_dir / 'packs.json').read_text())['packs']['core'])
-        if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9-]+', n)
-                                              or n not in allowed for n in names):
-            raise ValueError('Invalid core mount selection')
-        target = NIXKIT_SKILLS if service == 'hermes' else '/var/lib/t3/.agents/skills'
-        volumes[service] = {'volumes': [
-            {'type': 'bind', 'source': str(core / name), 'target': target + '/' + name, 'read_only': True,
-             'bind': {'create_host_path': False}} for name in names]}
-    volumes['t3']['volumes'].append({'type': 'bind', 'source': str(core), 'target': '/opt/nixkit',
-                                     'read_only': True, 'bind': {'create_host_path': False}})
+        selected[service] = json.loads(subprocess.check_output([*runner, '--read-only', '--network=none', '--user', uid,
+                                                               '-v', f'{home}:/native:ro', '-v', f'{core}:/core:ro',
+                                                               image, '/release/deploy/packs/mounts.py', service]))
+    volumes = pack_volumes(core, selected, json.loads((pack_dir / 'packs.json').read_text())['packs']['core'])
     override = state / 'packs.compose.json'
     with tempfile.NamedTemporaryFile(dir=store, mode='w', delete=False) as tmp:
         json.dump({'services': volumes}, tmp)

@@ -39,7 +39,7 @@ python3 /opt/data/skills/nix-os/venture-factory/scripts/venture.py create --dry-
 
 It refuses to adopt any pre-existing profile it did not create, so historical or legacy profiles are never reactivated. The new profile is served after the gateway reloads; the LNX/ops runbook covers this.
 
-The OS deployment installs `venture-lead` into the new lead's `skills/nix-os/` and adds the shared NixKit core skills (including `orchestration` and `pre-push-review`) to its `skills.external_dirs`. Restart the gateway or run the next deploy so it serves the new profile. Request a CRM workspace or repository only if the manifest says it is needed.
+The OS deployment installs `venture-lead` into the new lead's `skills/nix-os/` and adds the complete NixKit core (`orchestration`, `pre-push-review` and the core Superpowers skills, read-only at `/opt/nixkit-core`) to its `skills.external_dirs`. Restart the gateway or run the next deploy so it serves the new profile. Request a CRM workspace or repository only if the manifest says it is needed.
 
 ## 5. Lifecycle
 `venture.py pause|resume|retire --id <id> --reason "<why>"` and `venture.py stage --id <id> --to operating|scaling|pivoting`. Pause and retire stop the profile's Cron jobs, reclaim running Kanban workers, and move the board into a reversible hold with the original tasks and runs. New approval requests are refused while inactive. Existing approval receipts remain readable and Todoist completion only updates queue status. Resume restores the board and Cron jobs. Retirement also parks the gateway profile, including Discord ingress, and strips its T3 and Twenty credential lines. `venture.py status` lists the registry.

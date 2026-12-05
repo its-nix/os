@@ -71,7 +71,7 @@ class DeploymentTests(unittest.TestCase):
             if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
                 return '{"url": "http://127.0.0.1:3773/mcp", "enabled": true}'
             if argv[-4:] == ['config', 'get', '--json', 'skills.external_dirs']:
-                return json.dumps([deployment.NIXKIT_SKILLS])
+                return json.dumps([deployment.LEAD_SKILLS])
             if argv == ['ss', '-lntH']:
                 return '\n'.join('LISTEN 0 128 127.0.0.1:' + port + ' 0.0.0.0:*'
                                  for port in ('18642', '19119', '13100', '3773', '18888'))
@@ -864,10 +864,13 @@ class DeploymentTests(unittest.TestCase):
             state = self.prepare_state(td)
             hermes = state / 'hermes'
             (hermes / 'skills').mkdir()
-            for name, owner in (('acme', 'acme'), ('beta', 'beta'), ('gamma', 'gamma'), ('clone', 'acme')):
+            for name, owner in (('acme', 'acme'), ('beta', 'beta'), ('gamma', 'gamma'), ('delta', 'delta'),
+                                ('eps', 'eps'), ('clone', 'acme')):
                 (hermes / f'profiles/{name}/skills').mkdir(parents=True)
                 (hermes / f'profiles/{name}/nix-venture.json').write_text(json.dumps({'venture': owner}))
-            stored = {'acme': None, 'beta': '/srv/own', 'gamma': [deployment.NIXKIT_SKILLS]}  # None: key not set
+            old, new = deployment.NIXKIT_SKILLS, deployment.LEAD_SKILLS
+            stored = {'acme': None, 'beta': '/srv/own', 'gamma': [old], 'delta': ['/a', old, '/b', new],
+                      'eps': [new]}  # None: key not set; gamma and delta carry the earlier partial directory
             calls = []
 
             def runner(argv, input=None):
@@ -881,11 +884,11 @@ class DeploymentTests(unittest.TestCase):
                     stored[profile] = json.loads(command[3])
                 return ''
             deployment.share_core_skills(state, runner)
-            self.assertEqual({'acme': [deployment.NIXKIT_SKILLS], 'beta': ['/srv/own', deployment.NIXKIT_SKILLS],
-                              'gamma': [deployment.NIXKIT_SKILLS]}, stored)
+            self.assertEqual({'acme': [new], 'beta': ['/srv/own', new], 'gamma': [new], 'delta': ['/a', '/b', new],
+                              'eps': [new]}, stored)
             self.assertTrue(all(c[:7] == ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p'] for c in calls))
-            self.assertEqual({'acme', 'beta', 'gamma'}, {c[7] for c in calls})  # never the default or a copied marker
-            self.assertEqual(['acme', 'beta'], [c[7] for c in calls if c[8:10] == ['config', 'set']])
+            self.assertEqual({'acme', 'beta', 'gamma', 'delta', 'eps'}, {c[7] for c in calls})  # never the default or a copy
+            self.assertEqual(['acme', 'beta', 'delta', 'gamma'], sorted(c[7] for c in calls if c[8:10] == ['config', 'set']))
             for wrong in ({'not': 'a list'}, {}, 0, [1]):
                 stored['acme'] = wrong
                 with self.assertRaises(ValueError):
@@ -895,9 +898,42 @@ class DeploymentTests(unittest.TestCase):
             def after_set(readback):
                 answers = ['[]', readback]  # unset before the write, then the readback
                 return lambda argv, input=None: answers.pop(0) if 'get' in argv else ''
-            for readback in ('[]', json.dumps(json.dumps([deployment.NIXKIT_SKILLS])), json.dumps([deployment.NIXKIT_SKILLS, 'x'])):
+            for readback in ('[]', json.dumps(json.dumps([new])), json.dumps([new, 'x']), json.dumps([old, new])):
                 with self.assertRaises(ValueError):  # a set that does not read back exactly fails the deployment
                     deployment.share_core_skills(state, after_set(readback))
+
+    def test_lead_core_volumes_bind_every_core_skill_read_only(self):
+        manifest = json.loads((ROOT / 'deploy/packs/packs.json').read_text())
+        names = manifest['packs']['core']
+        with tempfile.TemporaryDirectory() as td:
+            core = Path(td)
+            for name in names:
+                (core / name).mkdir()
+                (core / name / 'SKILL.md').write_text(f'---\nname: {name}\n---\n')
+            volumes = deployment.lead_core_volumes(core, set(names))
+            self.assertEqual(sorted(names), [Path(v['target']).name for v in volumes])
+            self.assertTrue({'orchestration', 'verification-before-completion', 'writing-plans'} <= set(names))
+            for volume in volumes:
+                self.assertEqual({'type': 'bind', 'source': str(core / Path(volume['target']).name),
+                                  'target': f"{deployment.LEAD_SKILLS}/{Path(volume['target']).name}",
+                                  'read_only': True, 'bind': {'create_host_path': False}}, volume)
+            self.assertFalse(deployment.LEAD_SKILLS.startswith('/opt/data/'))  # no profile reads it implicitly
+            # The compose override gives hermes the default profile's missing binds plus every core skill for leads.
+            volumes = deployment.pack_volumes(core, {'hermes': ['orchestration'], 't3': ['grilling']}, names)
+            hermes_targets = [v['target'] for v in volumes['hermes']['volumes']]
+            self.assertEqual([f'{deployment.NIXKIT_SKILLS}/orchestration']
+                             + [f'{deployment.LEAD_SKILLS}/{name}' for name in sorted(names)], hermes_targets)
+            self.assertEqual(['/var/lib/t3/.agents/skills/grilling', '/opt/nixkit'],
+                             [v['target'] for v in volumes['t3']['volumes']])
+            self.assertTrue(all(v['read_only'] for vs in volumes.values() for v in vs['volumes']))
+            for wrong in (['not-core'], 'grilling', [1]):
+                with self.assertRaises(ValueError):
+                    deployment.pack_volumes(core, {'hermes': wrong, 't3': []}, names)
+            (core / 'orchestration/SKILL.md').unlink()
+            with self.assertRaises(ValueError):
+                deployment.lead_core_volumes(core, set(names))
+            with self.assertRaises(ValueError):
+                deployment.pack_volumes(core, {'hermes': [], 't3': []}, names)
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
