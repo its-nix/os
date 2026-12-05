@@ -110,12 +110,16 @@ def monthly_price(server_type_json, location):
         for price in (server_type_json or {}).get('prices', []):
             if price.get('location') == location:
                 value = float(price['price_monthly']['gross'])
-                if not _finite(value, 0):
-                    raise ValueError(value)
-                return value
+                break
+        else:
+            value = None
     except (KeyError, TypeError, AttributeError, ValueError):
         raise Refused('hcloud returned a malformed price list') from None
-    raise Refused(f'no price for {(server_type_json or {}).get("name")} in {location}')
+    if value is None:
+        raise Refused(f'no price for {(server_type_json or {}).get("name")} in {location}')
+    if not _finite(value, 0):
+        raise Refused('hcloud returned a malformed price list')
+    return value
 
 
 def monthly_cost(server_type_json, location, backups, ipv4_allowance_eur):

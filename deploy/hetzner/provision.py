@@ -7,6 +7,7 @@ before the first create and ends every run by confirming the host is online on t
 here deletes, rebuilds or resizes a server. See README.md.
 """
 import argparse
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -57,6 +58,18 @@ def plan(spec):
     return '\n'.join(lines)
 
 
+@contextmanager
+def billing_warning(attempted):
+    try:
+        yield
+    except Refused as exc:
+        raise Refused(f'{exc}. {BILLED}' if attempted else str(exc)) from None
+    except Exception as exc:  # unexpected hcloud output must not hide that a server may be billed
+        if not attempted:
+            raise
+        raise Refused(f'unexpected {exc.__class__.__name__}: {exc}. {BILLED}') from None
+
+
 def build(spec, run, env, tmp, user_data_text, peers_before):
     """Validate every existing resource, then create what is missing."""
     current = {resource: clients.describe(run, env, resource, name) for resource, name, _ in commands(spec)}
@@ -74,12 +87,12 @@ def build(spec, run, env, tmp, user_data_text, peers_before):
     user_data.write_text(user_data_text)
     rules.write_text(json.dumps([{k: v for k, v in r.items() if v is not None} for r in policy.firewall_rules(spec)]))
     attempted = current['server'] is not None
-    try:
-        for resource, name, create in commands(spec, str(user_data)):
-            if current[resource] is not None:
-                print(f'{resource} {name}: exists and matches')
-                continue
-            attempted = attempted or resource == 'server'
+    for resource, name, create in commands(spec, str(user_data)):
+        if current[resource] is not None:
+            print(f'{resource} {name}: exists and matches')
+            continue
+        attempted = attempted or resource == 'server'
+        with billing_warning(attempted):
             result = run([str(rules) if a == '<firewall rules>' else a for a in create], env)
             if result.returncode != 0:
                 raise Refused(f'{resource} {name} failed: {result.stderr.strip()[:500]}')
@@ -89,17 +102,12 @@ def build(spec, run, env, tmp, user_data_text, peers_before):
             firewall_id = (current['firewall'] or {}).get('id')
             policy.check_existing(resource, current[resource], spec, firewall_id)
             print(f'{resource} {name}: created')
-        if spec['backups'] and current['server'].get('backup_window') is None:
+    if spec['backups'] and current['server'].get('backup_window') is None:
+        with billing_warning(True):
             result = run(['hcloud', 'server', 'enable-backup', spec['name']], env)
             if result.returncode != 0:
                 raise Refused(f'enabling backups failed: {result.stderr.strip()[:300]}')
             print(f'backups {spec["name"]}: enabled')
-    except Refused as exc:
-        raise Refused(f'{exc}. {BILLED}' if attempted else str(exc)) from None
-    except Exception as exc:  # unexpected hcloud output must not hide that a server may be billed
-        if not attempted:
-            raise
-        raise Refused(f'unexpected {exc.__class__.__name__}: {exc}. {BILLED}') from None
 
 
 def apply(spec, approval_path, run=clients.run, today=None, sleep=time.sleep, join_timeout=clients.JOIN_TIMEOUT):
@@ -129,6 +137,12 @@ def apply(spec, approval_path, run=clients.run, today=None, sleep=time.sleep, jo
     return total
 
 
+def apply_approved(spec, approval):
+    if not approval:
+        raise Refused('apply needs --approval; the CEO has not approved a purchase')
+    apply(spec, approval)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('command', choices=['plan', 'apply'])
@@ -139,14 +153,12 @@ def main(argv=None):
         spec = policy.load_spec(args.spec)
         if args.command == 'plan':
             print(plan(spec))
-            return 0
-        if not args.approval:
-            raise Refused('apply needs --approval; the CEO has not approved a purchase')
-        apply(spec, args.approval)
-        return 0
+        else:
+            apply_approved(spec, args.approval)
     except Refused as exc:
         print(f'refused: {exc}', file=sys.stderr)
         return 2
+    return 0
 
 
 if __name__ == '__main__':
