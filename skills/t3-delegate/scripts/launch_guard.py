@@ -215,7 +215,7 @@ def read_text(path, limit, label):
     try:
         text = Path(path).read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as exc:
-        raise Refusal(INVALID, f'{label} is unreadable ({type(exc).__name__})')
+        raise Refusal(INVALID, f'{label} is unreadable ({type(exc).__name__})') from exc
     if not text.strip() or len(text) > limit:
         raise Refusal(INVALID, f'{label} must be non-empty and at most {limit} characters')
     return text
@@ -259,25 +259,30 @@ def branch_in_use(path, project, branch):
     return None
 
 
+def first_launch(args, path):
+    """The card's first launch order, with its verbatim instruction, checks, pattern and own branch."""
+    if not args.recover and not (args.project or '').strip():
+        raise Refusal(INVALID, '--project needs the T3 projectId the launch will use')
+    if args.recover:
+        raise Refusal(CONFLICT, 'nothing to recover: this card has no launch record')
+    branch = args.branch or f'{args.venture}/{args.card}'
+    plan = orchestration(args)
+    owner = branch_in_use(path, args.project, branch)
+    if owner:
+        raise Refusal(CONFLICT, f'branch {branch!r} belongs to active card {owner}', action='choose_branch',
+                      next='Nothing was launched. Parallel work needs its own branch and worktree: omit --branch '
+                           'to use this card\'s default, then run begin again.')
+    record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
+              'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
+              'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
+              'attemptStartedAt': now(), 'history': [], **plan}
+    store(path, record)
+    return launch_order(record)
+
+
 def cmd_begin(args, record, path):
     if record is None:
-        if not args.recover and not (args.project or '').strip():
-            raise Refusal(INVALID, '--project needs the T3 projectId the launch will use')
-        if args.recover:
-            raise Refusal(CONFLICT, 'nothing to recover: this card has no launch record')
-        branch = args.branch or f'{args.venture}/{args.card}'
-        plan = orchestration(args)
-        owner = branch_in_use(path, args.project, branch)
-        if owner:
-            raise Refusal(CONFLICT, f'branch {branch!r} belongs to active card {owner}', action='choose_branch',
-                          next='Nothing was launched. Parallel work needs its own branch and worktree: omit --branch '
-                               'to use this card\'s default, then run begin again.')
-        record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
-                  'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
-                  'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
-                  'attemptStartedAt': now(), 'history': [], **plan}
-        store(path, record)
-        return launch_order(record)
+        return first_launch(args, path)
     if not args.recover:
         raise Refusal(REFUSED, f'a launch already exists for this card (status {record["status"]})',
                       status=record['status'], prUrl=record.get('prUrl'), branch=record.get('branch'),
@@ -356,20 +361,12 @@ def cmd_launched(args, record, path):
     return {'action': 'noop', 'status': 'launched', 'threadId': args.thread_id}
 
 
-def cmd_complete(args, record, path):
-    if record is None or record['status'] == 'intent':
-        raise Refusal(CONFLICT, 'complete needs a launched thread (run `launched` first)')
-    fence(record, args.attempt)
-    if not PR.match(args.pr):
-        raise Refusal(INVALID, '--pr must be a https://github.com/<owner>/<repo>/pull/<n> URL')
-    if record.get('prUrl') not in (None, args.pr):
-        raise Refusal(CONFLICT, f'card already records {record["prUrl"]}; a different PR needs --recover')
-    previous = dict(record.get('receipt', {}))
+def updated_receipt(args, previous):
+    """The previous receipt with this call's states, usage and risk tier applied."""
     receipt = dict(previous)
     for key in (*STATES, 'evidence', 'tokens'):
-        value = getattr(args, key)
-        if value is not None:
-            receipt[key] = value
+        if getattr(args, key) is not None:
+            receipt[key] = getattr(args, key)
     for key in ('tokens', 'cost_usd'):
         value = getattr(args, key)
         if value is not None and not (math.isfinite(value) and value >= 0):
@@ -383,27 +380,50 @@ def cmd_complete(args, record, path):
     if args.review is not None and args.review != 'approved':
         for key in ('reviewer', 'reviewedHead', 'builders'):  # a new round needs a new attestation
             receipt.pop(key, None)
+    return receipt
+
+
+def attestation(args, record):
+    """The reviewer, head and builders of a NixKit attestation by a model that did not build the change."""
+    match = ATTESTATION.match(args.review_attestation.strip())
+    if not match:
+        raise Refusal(INVALID, '--review-attestation must be the line NixKit pre-push-review `attest` prints')
+    reviewer, head, builders = match.group(1), match.group(2), match.group(3).split(',')
+    if reviewer in builders or reviewer == record.get('model'):
+        raise Refusal(INVALID, f'reviewer {reviewer} also built the change; verification needs a different model')
+    if args.head is not None and args.head != head:
+        raise Refusal(INVALID, f'the attestation reviewed {head}, not the PR head {args.head}; re-run `attest`')
+    return {'reviewer': reviewer, 'reviewedHead': head, 'builders': builders}
+
+
+def completion_gate(args, previous, receipt):
+    """Approval needs this round's attestation; a merge needs green CI and an approved review (n/a only when low)."""
+    low = receipt.get('riskTier') == 'low'
+    if receipt.get('review') == 'approved' and (not receipt.get('reviewer') or (
+            previous.get('review') != 'approved' and args.review_attestation is None)):
+        raise Refusal(INVALID, '--review approved needs --review-attestation for this round: a fresh-context '
+                      'review by a different model, from NixKit pre-push-review `attest`')
+    if receipt.get('merge') == 'merged' and not (
+            (receipt.get('ci') == 'green' or (low and receipt.get('ci') == 'n/a')) and
+            (receipt.get('review') == 'approved' or (low and receipt.get('review') == 'n/a'))):
+        raise Refusal(INVALID, '--merge merged needs --ci green and an approved, attested review; only '
+                      '--risk-tier low (from the CI risk job) may record n/a (completion gate)')
+
+
+def cmd_complete(args, record, path):
+    if record is None or record['status'] == 'intent':
+        raise Refusal(CONFLICT, 'complete needs a launched thread (run `launched` first)')
+    fence(record, args.attempt)
+    if not PR.match(args.pr):
+        raise Refusal(INVALID, '--pr must be a https://github.com/<owner>/<repo>/pull/<n> URL')
+    if record.get('prUrl') not in (None, args.pr):
+        raise Refusal(CONFLICT, f'card already records {record["prUrl"]}; a different PR needs --recover')
+    previous = dict(record.get('receipt', {}))
+    receipt = updated_receipt(args, previous)
     if args.review_attestation is not None:
-        match = ATTESTATION.match(args.review_attestation.strip())
-        if not match:
-            raise Refusal(INVALID, '--review-attestation must be the line NixKit pre-push-review `attest` prints')
-        reviewer, head, builders = match.group(1), match.group(2), match.group(3).split(',')
-        if reviewer in builders or reviewer == record.get('model'):
-            raise Refusal(INVALID, f'reviewer {reviewer} also built the change; verification needs a different model')
-        if args.head is not None and args.head != head:
-            raise Refusal(INVALID, f'the attestation reviewed {head}, not the PR head {args.head}; re-run `attest`')
-        receipt.update(reviewer=reviewer, reviewedHead=head, builders=builders)
+        receipt.update(attestation(args, record))
     if 'instructionSha256' in record:
-        low = receipt.get('riskTier') == 'low'
-        if receipt.get('review') == 'approved' and (not receipt.get('reviewer') or (
-                previous.get('review') != 'approved' and args.review_attestation is None)):
-            raise Refusal(INVALID, '--review approved needs --review-attestation for this round: a fresh-context '
-                          'review by a different model, from NixKit pre-push-review `attest`')
-        if receipt.get('merge') == 'merged' and not (
-                (receipt.get('ci') == 'green' or (low and receipt.get('ci') == 'n/a')) and
-                (receipt.get('review') == 'approved' or (low and receipt.get('review') == 'n/a'))):
-            raise Refusal(INVALID, '--merge merged needs --ci green and an approved, attested review; only '
-                          '--risk-tier low (from the CI risk job) may record n/a (completion gate)')
+        completion_gate(args, previous, receipt)
     metrics = record.setdefault('metrics', {'ciFailures': 0, 'reviewFailures': 0})
     for key, (failing, counter) in FAILURES.items():
         if receipt.get(key) == failing and previous.get(key) != failing:
