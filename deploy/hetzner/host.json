@@ -1,0 +1,26 @@
+{
+  "name": "nix-os-1",
+  "server_type": "cx43",
+  "image": "ubuntu-24.04",
+  "location": "fsn1",
+  "backups": true,
+  "ipv4_allowance_eur": 1.0,
+  "ipv4_allowance_note": "Margin for the primary IPv4, which is billed separately from the server type and is not read live",
+  "labels": {"owner": "nix-os", "role": "company-host", "managed-by": "deploy-hetzner"},
+  "ssh_key": {"name": "nix-os-operator", "public_key_file": "~/.ssh/id_ed25519.pub"},
+  "firewall": {
+    "name": "nix-os-host",
+    "rules": [
+      {"direction": "in", "protocol": "udp", "port": "41641", "description": "Tailscale direct connections"},
+      {"direction": "in", "protocol": "icmp", "description": "Path MTU and diagnostics"}
+    ]
+  },
+  "sizing": {
+    "measured_on": "2026-12-05",
+    "source": "Hostinger srv1316015 sysstat, 9 days of 10-minute samples",
+    "cpu": {"vcpus": 2, "peak_percent": 68.7, "p95_percent": 22.8},
+    "memory": {"gb": 8, "peak_percent": 49.4},
+    "disk": {"gb": 96, "used_gb": 61, "reclaimable_image_gb": 18.5},
+    "choice": "Measured peak is about 4 GB RAM and 1.4 vCPU. cx33 (4 vCPU, 8 GB, 80 GB) would run today's load at about half its memory. cx43 (8 vCPU, 16 GB, 160 GB) is recommended on a projection, not a measurement: Mint adds concurrent T3 build worktrees (each a harness plus a toolchain), and the 80 GB disk of cx33 is close to today's 61 GB use."
+  }
+}
