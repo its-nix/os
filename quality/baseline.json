@@ -73,10 +73,6 @@
   "deploy/packs/mounts.py": {
     "C901": 1
   },
-  "deploy/reviewer/reviewer.mjs": {
-    "JS/complexity": 13,
-    "JS/no-empty": 1
-  },
   "deploy/t3/hermes_token.py": {
     "UP017": 2
   },
