@@ -2,7 +2,7 @@
 
 This directory provisions the next Nix OS host on Hetzner Cloud. Hostinger stays in service, and nothing here deletes or cancels either host.
 
-**Status (2026-12-05):** prepared, not purchased. The CEO answered "not yet" to a purchase. `plan` works today. `apply` refuses until the [CEO actions](#ceo-actions) exist. It has been tested only against an in-memory fake of `hcloud` and `tailscale`. Moving production state (readback, restore, cutover and rollback) is the next increment, and it ships only after a rehearsal: see the [rehearsal plan](../../docs/superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md).
+The CEO deferred the purchase on 2026-12-05. The provisioning flow has passed fixture tests. The rendered configuration passed Ubuntu 24.04 cloud-init schema validation, and the creation flags were checked against hcloud 1.72.1. Host boot, restore on Hetzner and cutover still require the [rehearsal](../../docs/superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md).
 
 | File | Role |
 | --- | --- |
@@ -27,7 +27,7 @@ Growth: one approval names one server, and its cap covers **every** server label
 ## Network and access
 
 - The Hetzner firewall admits only Tailscale (UDP 41641) and ICMP. `provision.py` refuses any other inbound rule. Public ingress, such as Algua's HTTPS, needs a reviewed change to that allow-list, to ufw and to DNS.
-- After `apply`, only the operator key in `host.json` can log in, as root over the tailnet. The `nixos` account exists but has no key, sudo rule or deploy launcher yet. Those come from the one-time bootstrap in [OS delivery](../../docs/OS-DELIVERY.md#one-time-operator-setup), which is part of the next increment. CI and the restricted forced-command key then use ordinary OpenSSH over the tailnet. Tailscale SSH stays off, because it would bypass `authorized_keys` restrictions.
+- The intended operator login uses the key in `host.json` as root over the tailnet. Check the image’s effective users, sudo grants and SSH key access in rehearsal. The restricted CI key and deploy launcher come from the [one-time bootstrap](../../docs/OS-DELIVERY.md#one-time-operator-setup).
 - Only root may reach the metadata service, which keeps serving the user-data and its consumed auth key:
   - an `OUTPUT` rule covers host-network services such as Hermes;
   - `DOCKER-USER` covers bridged containers;
@@ -47,8 +47,10 @@ If the host is not online on the tailnet, `apply` says so on every run. Rerunnin
 
 ## Provision
 
+Before issuing the node key, verify the effective inbound and outbound ACLs for `tag:nix-os` as specified in the [CEO actions](../../docs/SCALE-READINESS.md#ceo-actions). The operator checks this policy before running `apply`.
+
 ```bash
-python3 -I deploy/hetzner/provision.py plan          # offline: prints every hcloud command
+python3 -I deploy/hetzner/provision.py plan          # offline: show proposed resource changes
 HCLOUD_TOKEN_FILE=~/.config/nix/hcloud-token TAILSCALE_AUTHKEY_FILE=~/.config/nix/ts-authkey \
   python3 -I deploy/hetzner/provision.py apply --approval ~/.config/nix/hetzner-approval.json
 ```
@@ -70,8 +72,4 @@ Every run, including a rerun that only checks the join, needs an unexpired appro
 
 ## CEO actions
 
-1. **Purchase approval:** the server name, type, location and monthly cap. Recommended: `nix-os-1`, `cx43`, `fsn1`, €25. Record it in an approval file in the format above.
-2. **Hetzner API token:** a read-write token for one dedicated project. Give it through a secret prompt, never in chat.
-3. **Tailscale:** one node auth key for the host that is tagged, pre-approved, single-use and expires within a day.
-4. **Docker Hub:** sign in on the new host before the first restore.
-5. **Decide** whether Algua's host services and `nixvert-validation` move with the OS or stay on Hostinger. `inventory.json` marks them `ceo`.
+Use the [scale-readiness CEO actions](../../docs/SCALE-READINESS.md#ceo-actions) for purchase, tailnet, recovery and migration decisions.

@@ -115,7 +115,9 @@ class HetznerPolicyTest(unittest.TestCase):
         deps = ' '.join(d['name'] for d in inventory['external_dependencies'])
         for needle in ('GitHub', 'Docker Hub', 'Tailscale', 'Discord', 'Todoist', 'Drive', 'DNS'):
             self.assertIn(needle, deps)
-        self.assertTrue(all(c['where'] and c['moves'] for c in inventory['credentials_by_reference']))
+        for credential in inventory['credentials_by_reference']:
+            self.assertIn(credential['disposition'], allowed, credential['what'])
+            self.assertTrue(credential['where'] and credential['moves'] and credential['verify'])
         credentials = ' '.join(c['what'] for c in inventory['credentials_by_reference'])
         for required in ('DISCORD_BOT_TOKEN', 'Founder GitHub token', 'MCP_T3_API_KEY', 'TWENTY_API_KEY'):
             self.assertIn(required, credentials)

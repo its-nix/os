@@ -45,19 +45,104 @@
      "verify": "install on Hetzner only when enabled"}
   ],
   "credentials_by_reference": [
-    {"where": "Shared Hermes .env under /srv/nix-clean/hermes", "what": "DISCORD_BOT_TOKEN", "moves": "Private recovery image. Keep the restored gateway stopped until the source disconnects, then verify exactly one gateway and receipt of a controlled inbound event."},
-    {"where": "T3 home .config/gh/hosts.yml and signed-in operator or agent credential stores", "what": "Founder GitHub token and gh logins", "moves": "T3 home is restored from the private image. Operator logins stay on the operator machine. Verify the expected account with gh api user and read the intended repository from each restored agent that needs access."},
-    {"where": "Shared Hermes .env and configured profile .env files, with server-side session state under T3 home", "what": "MCP_T3_API_KEY", "moves": "Restore both stores together. Verify an authenticated MCP tools/list from a configured lead and use the provider-auth recovery runbook if the session expired."},
-    {"where": "/srv/nix-clean/hermes/profiles/<profile>/.env", "what": "Per-profile API keys including TWENTY_API_KEY", "moves": "Private recovery image. Confirm private file permissions and perform a read-only CRM query as each configured lead before resuming writes."},
-    {"where": "/srv/nix-clean/hermes/auth.json and profile homes", "what": "model provider logins, gws Drive grant", "moves": "recovery image; providers may require a fresh login"},
-    {"where": "/srv/nix-clean/t3/home", "what": "coding harness logins", "moves": "recovery image; re-verify each harness"},
-    {"where": "/srv/nix-clean/twenty/*.env", "what": "CRM database and agent API key", "moves": "recovery image"},
-    {"where": "/srv/nix-clean/hindsight.env", "what": "Hindsight API key shared with Hermes", "moves": "recovery image"},
-    {"where": "/srv/nix-clean/hindsight (Codex home)", "what": "Hindsight's separate Codex extraction login", "moves": "recovery image; re-login if extraction fails after restore"},
-    {"where": "/srv/nix-clean/todoist/token", "what": "founder Todoist token (root-only)", "moves": "excluded from the image; copied host to host at cutover"},
-    {"where": "Docker Hub login and /etc/nixos/recovery.env", "what": "private recovery repository", "moves": "CEO signs in on the new host before the first restore"},
-    {"where": "GitHub environment vps", "what": "VPS_SSH_KEY and VPS_* variables", "moves": "CEO retargets at cutover"},
-    {"where": "~algua and /etc/algua-google-auth", "what": "Algua OAuth proxy and app secrets", "moves": "with the CEO's Algua decision"}
+    {
+      "where": "Shared Hermes .env under /srv/nix-clean/hermes",
+      "what": "DISCORD_BOT_TOKEN",
+      "moves": "Private recovery image. Keep the restored gateway stopped until the source disconnects, then verify exactly one gateway and receipt of a controlled inbound event.",
+      "disposition": "move-recovery",
+      "verify": "Confirm one live gateway after source shutdown."
+    },
+    {
+      "where": "T3 home .config/gh/hosts.yml",
+      "what": "Founder GitHub token used by signed-in T3 agents",
+      "moves": "Private recovery image.",
+      "disposition": "move-recovery",
+      "verify": "Check gh api user and repository read access from T3."
+    },
+    {
+      "where": "Operator machine's gh credential store",
+      "what": "Operator gh login",
+      "moves": "Retain on the operator machine.",
+      "disposition": "unchanged",
+      "verify": "Confirm expected gh api user on the operator machine."
+    },
+    {
+      "where": "Shared Hermes .env and configured profile .env files, with server-side session state under T3 home",
+      "what": "MCP_T3_API_KEY",
+      "moves": "Restore both stores together. Verify an authenticated MCP tools/list from a configured lead and use the provider-auth recovery runbook if the session expired.",
+      "disposition": "move-recovery",
+      "verify": "List MCP tools from the restored lead."
+    },
+    {
+      "where": "/srv/nix-clean/hermes/profiles/<profile>/.env",
+      "what": "Per-profile API keys including TWENTY_API_KEY",
+      "moves": "Private recovery image. Confirm private file permissions and perform a read-only CRM query as each configured lead before resuming writes.",
+      "disposition": "move-recovery",
+      "verify": "Read a CRM record as each configured lead."
+    },
+    {
+      "where": "/srv/nix-clean/hermes/auth.json and profile homes",
+      "what": "model provider logins, gws Drive grant",
+      "moves": "recovery image; providers may require a fresh login",
+      "disposition": "move-recovery",
+      "verify": "Confirm a model reply and a read-only gws file listing."
+    },
+    {
+      "where": "/srv/nix-clean/t3/home",
+      "what": "coding harness logins",
+      "moves": "recovery image; re-verify each harness",
+      "disposition": "move-recovery",
+      "verify": "Run a one-line task with each configured harness."
+    },
+    {
+      "where": "/srv/nix-clean/twenty/*.env",
+      "what": "CRM database and agent API key",
+      "moves": "recovery image",
+      "disposition": "move-recovery",
+      "verify": "Confirm CRM health and a read-only API query."
+    },
+    {
+      "where": "/srv/nix-clean/hindsight.env",
+      "what": "Hindsight API key shared with Hermes",
+      "moves": "recovery image",
+      "disposition": "move-recovery",
+      "verify": "Read a known bank through Hermes."
+    },
+    {
+      "where": "/srv/nix-clean/hindsight (Codex home)",
+      "what": "Hindsight's separate Codex extraction login",
+      "moves": "recovery image; re-login if extraction fails after restore",
+      "disposition": "move-recovery",
+      "verify": "Confirm a controlled memory extraction completes."
+    },
+    {
+      "where": "/srv/nix-clean/todoist/token",
+      "what": "founder Todoist token (root-only)",
+      "moves": "excluded from the image; copied host to host at cutover",
+      "disposition": "move-host",
+      "verify": "Verify mode 0600 and run the worker check after reconciliation."
+    },
+    {
+      "where": "Docker Hub login and /etc/nixos/recovery.env",
+      "what": "private recovery repository",
+      "moves": "CEO signs in on the new host before the first restore",
+      "disposition": "ceo",
+      "verify": "Pull the approved recovery manifest by digest."
+    },
+    {
+      "where": "GitHub environment vps",
+      "what": "VPS_SSH_KEY and VPS_* variables",
+      "moves": "CEO retargets at cutover",
+      "disposition": "ceo",
+      "verify": "Verify CI host identity and a reviewed deployment after retargeting."
+    },
+    {
+      "where": "~algua and /etc/algua-google-auth",
+      "what": "Algua OAuth proxy and app secrets",
+      "moves": "with the CEO's Algua decision",
+      "disposition": "ceo",
+      "verify": "If moved, verify the OAuth login and application health."
+    }
   ],
   "external_dependencies": [
     {"name": "GitHub (its-nix org)", "disposition": "unchanged", "verify": "deploy fetch and T3 pushes work from the new host"},
