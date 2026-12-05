@@ -9,7 +9,7 @@ REPO = re.compile(r'^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$')
 SHA = re.compile(r'^[0-9a-f]{40}$')
 REVERT_TITLE = re.compile(r'^Revert\s+"(.*)"\s*(?:\(#\d+\))?\s*$', re.S)
 
-# Mirrors AUTHOR_ALIASES in deploy/reviewer/reviewer.mjs so builders, reviewers and T3 providers join.
+# Historical aliases join builder, reviewer and T3 provider records.
 PROVIDER_ALIASES = {
     'claude': ('claude', 'anthropic', 'claudeagent'),
     'codex': ('codex', 'openai', 'chatgpt'),

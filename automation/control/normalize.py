@@ -24,7 +24,7 @@ SHA = re.compile(r'^[0-9a-f]{40}$')
 PENDING_APPROVAL = ('queued-local', 'submitting', 'awaiting-founder')
 CLOSED_QUEUE = ('expired', 'closed')
 
-# GitHub check titles published by deploy/reviewer/reviewer.mjs.
+# GitHub check titles published by the retired GitHub App.
 REVIEW_CHECK = 'independent-review'
 REQUIRED_CHECKS = ('verify',)
 TRANSIENT_TITLES = ('No reviewer available', 'Base moved', 'Head moved', 'Re-review requested')
@@ -146,7 +146,7 @@ def _latest_checks(payload):
 
 
 def review_state(draft, decision, checks):
-    """Classify one PR from its latest check runs; see reviewer.mjs for the titles."""
+    """Classify one PR from its latest check runs using historical App titles when available."""
     if draft:
         return 'draft'
     review = checks.get(REVIEW_CHECK) or {}

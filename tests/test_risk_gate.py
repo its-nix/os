@@ -185,7 +185,7 @@ class CliTests(unittest.TestCase):
             return run, read(summary), read(output)
 
     def test_high_tier_without_plan_fails_and_lists_rules(self):
-        diff = 'diff --git a/deploy/reviewer/reviewer.mjs b/deploy/reviewer/reviewer.mjs\n@@ -1 +1 @@\n-a\n+b\n'
+        diff = 'diff --git a/deploy/roles/reviewer.md b/deploy/roles/reviewer.md\n@@ -1 +1 @@\n-a\n+b\n'
         run, summary, output = self.run_cli(diff, 'Builder: claude\n$(touch /tmp/pwned) `whoami`')
         self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)
         self.assertEqual('tier=high\n', output)
