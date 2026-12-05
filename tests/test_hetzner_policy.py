@@ -1,0 +1,122 @@
+import datetime as dt
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('hetzner_policy_test', ROOT / 'deploy/hetzner/policy.py')
+policy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(policy)
+
+TODAY = dt.date(2026, 12, 5)
+CX43 = {'name': 'cx43', 'prices': [{'location': 'fsn1', 'price_monthly': {'net': '9.0', 'gross': '10.71'}}]}
+
+
+class HetznerPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.spec = policy.load_spec()
+
+    def write(self, name, data):
+        path = Path(self.tmp.name) / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def variant(self, **changes):
+        spec = json.loads(json.dumps(self.spec))
+        spec.update(changes)
+        return self.write('spec.json', spec)
+
+    def approval(self, **overrides):
+        data = {'server_name': 'nix-os-1', 'server_type': 'cx43', 'location': 'fsn1', 'monthly_cap_eur': 25,
+                'approved_by': 'founder', 'approval_ref': 'test', 'expires': '2026-12-31', **overrides}
+        return self.write('approval.json', data)
+
+    def test_only_tailscale_and_icmp_inbound_are_allowed(self):
+        for rule in ({'direction': 'in', 'protocol': 'tcp', 'port': '22'},
+                     {'direction': 'in', 'protocol': 'tcp', 'port': '22', 'source_ips': ['::/0']},
+                     {'direction': 'in', 'protocol': 'tcp', 'port': '20-25', 'source_ips': ['10.0.0.1/32']},
+                     {'direction': 'in', 'protocol': 'tcp', 'port': '443'},
+                     {'direction': 'in', 'protocol': 'esp'},
+                     {'direction': 'out', 'protocol': 'udp', 'port': '41641'}):
+            firewall = {'name': 'nix-os-host', 'rules': [rule]}
+            with self.subTest(rule=rule), self.assertRaisesRegex(policy.Refused, 'not allowed'):
+                policy.load_spec(self.variant(firewall=firewall))
+
+    def test_malformed_spec_values_are_refused_not_tracebacks(self):
+        for changes, message in (({'firewall': {'rules': 'nope'}}, 'malformed'), ({'backups': 'false'}, 'true or false'),
+                                 ({'ipv4_allowance_eur': -1}, 'at least 0'), ({'ipv4_allowance_eur': float('nan')}, 'finite'),
+                                 ({'ipv4_allowance_eur': '1'}, 'finite'), ({'labels': {}}, 'managed-by')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(policy.Refused, message):
+                policy.load_spec(self.variant(**changes))
+        for text, message in (('{not json', 'malformed JSON'), ('[1]', 'JSON object')):
+            with self.subTest(text=text), self.assertRaisesRegex(policy.Refused, message):
+                policy.load_spec(self.write('bad.json', text))
+        bad = Path(self.tmp.name) / 'binary'
+        bad.write_bytes(b'\xff\xfe')
+        with self.assertRaisesRegex(policy.Refused, 'cannot read'):
+            policy.read_text(bad, 'token')
+
+    def test_approval_must_name_this_server_and_be_valid(self):
+        policy.load_approval(self.approval(), self.spec, TODAY)
+        for overrides, message in (({'server_name': 'nix-os-2'}, 'server_name'), ({'server_type': 'cx33'}, 'server_type'),
+                                   ({'location': 'nbg1'}, 'location'), ({'expires': '2026-12-01'}, 'expired'),
+                                   ({'expires': 'soon'}, 'ISO date'), ({'monthly_cap_eur': 0}, 'positive'),
+                                   ({'monthly_cap_eur': float('inf')}, 'finite'), ({'monthly_cap_eur': True}, 'positive'),
+                                   ({'approved_by': ''}, 'missing approved_by'), ({'approval_ref': None}, 'missing approval_ref')):
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(policy.Refused, message):
+                policy.load_approval(self.approval(**overrides), self.spec, TODAY)
+
+    def test_cost_math_and_price_errors(self):
+        self.assertEqual(policy.monthly_cost(CX43, 'fsn1', True, 1.0), round(10.71 * 1.2 + 1.0, 2))
+        self.assertEqual(policy.monthly_cost(CX43, 'fsn1', False, 0), 10.71)
+        with self.assertRaisesRegex(policy.Refused, 'no price'):
+            policy.monthly_cost(CX43, 'hel1', True, 1.0)
+        with self.assertRaisesRegex(policy.Refused, 'malformed price'):
+            policy.monthly_cost({'prices': [{'location': 'fsn1'}]}, 'fsn1', True, 1.0)
+        self.assertEqual(policy.server_location({'location': {'name': 'fsn1'}}), 'fsn1')
+        self.assertEqual(policy.server_location({'datacenter': {'location': {'name': 'nbg1'}}}), 'nbg1')
+
+    def test_only_node_auth_keys_reach_user_data(self):
+        text = policy.render_user_data('tskey-auth-test', 'nix-os-1')
+        self.assertIn('--auth-key=file:/root/.tailscale-authkey --hostname=nix-os-1', text)
+        self.assertIn('content: tskey-auth-test', text)
+        for key in ('tskey-api-abc', 'tskey-client-abc', 'tskey-abc', 'tskey-auth-a b', ''):
+            with self.subTest(key=key), self.assertRaisesRegex(policy.Refused, 'node auth key'):
+                policy.render_user_data(key, 'nix-os-1')
+
+    def test_cloud_init_hardens_before_joining_and_keeps_no_secret(self):
+        text = (ROOT / 'deploy/hetzner/cloud-init.yaml').read_text()
+        for absent in ('tskey-', '--ssh', 'prune', '| sh', '/srv/nix-clean'):
+            self.assertNotIn(absent, text)
+        for needle in ('docker-buildx', 'PasswordAuthentication no', 'set -eu', 'ufw allow in on tailscale0',
+                       "trap 'shred -u /root/.tailscale-authkey", 'DPkg::Lock::Timeout=300', 'curl -fsSL --retry 5',
+                       'systemctl is-active --quiet nix-block-metadata.service',
+                       'OUTPUT -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT',
+                       'DOCKER-USER -d 169.254.169.254 -j REJECT'):
+            self.assertIn(needle, text)
+        join = text.index('tailscale up')
+        self.assertLess(text.index('ufw --force enable'), join)
+        self.assertLess(text.index('is-active --quiet nix-block-metadata'), join)
+
+    def test_inventory_gives_every_item_a_disposition(self):
+        inventory = json.loads((ROOT / 'deploy/hetzner/inventory.json').read_text())
+        allowed = set(inventory['dispositions'])
+        for item in inventory['workloads'] + inventory['external_dependencies']:
+            self.assertIn(item['disposition'], allowed, item['name'])
+            self.assertTrue(item['verify'], item['name'])
+        names = ' '.join(w['name'] for w in inventory['workloads'])
+        for needle in ('hermes', 'twenty', 'nixos-recovery', 'nixos-approval', 'Algua', 'nixvert', 'T3 repositories',
+                       'nixos-reviewer', 'Unleash'):
+            self.assertIn(needle, names)
+        deps = ' '.join(d['name'] for d in inventory['external_dependencies'])
+        for needle in ('GitHub', 'Docker Hub', 'Tailscale', 'Discord', 'Todoist', 'Drive', 'DNS'):
+            self.assertIn(needle, deps)
+        self.assertTrue(all(c['where'] and c['moves'] for c in inventory['credentials_by_reference']))
+
+
+if __name__ == '__main__':
+    unittest.main()
