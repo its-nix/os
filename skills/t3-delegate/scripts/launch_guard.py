@@ -6,7 +6,8 @@
   launch_guard.py launched --venture V --card C --attempt N --project P --branch B --thread-id T --message-file F
                            [--provider P] [--model M] [--link URL]
   launch_guard.py complete --venture V --card C --attempt N --pr URL [--ci S] [--review S] [--merge S] [--deploy S]
-                           [--review-attestation LINE] [--tokens N] [--cost-usd X] [--evidence TEXT]
+                           [--review-attestation LINE] [--head SHA] [--risk-tier T] [--tokens N] [--cost-usd X]
+                           [--evidence TEXT]
   launch_guard.py show     --venture V --card C
   launch_guard.py receipt  --venture V --card C
 
@@ -32,8 +33,9 @@ Orchestration invariants (NixKit `orchestration` skill). `begin` stores the orig
 at least one objective acceptance check and the orchestration pattern, and refuses a branch another active
 card already uses, so parallel implementations get separate worktrees. `launched` refuses a launch message
 that does not contain the instruction and every acceptance check verbatim. `complete` accepts `--review
-approved` only with a NixKit pre-push-review `Independent-review:` line whose reviewer is not a builder,
-and `--merge merged` only with green CI and an approved review. Records made before these invariants
+approved` only with a fresh NixKit pre-push-review `Independent-review:` line for that round whose reviewer
+is neither a listed builder nor the recorded builder model, and `--merge merged` only with green CI and an
+approved review, or `n/a` for either when the CI risk job rated the change `--risk-tier low`. Records made before these invariants
 existed (no stored instruction) keep the earlier behavior. The record also carries telemetry for the
 improvement loop: pattern, models, attempts, verification failures, tokens, cost and timestamps.
 
@@ -46,6 +48,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -248,8 +251,10 @@ def branch_in_use(path, project, branch):
             data = json.loads(other.read_text())
         except (OSError, ValueError):
             continue  # its own guard call reports an unreadable record
-        if isinstance(data, dict) and data.get('status') in ('intent', 'launched') and \
-                (data.get('project'), data.get('branch')) == (project, branch):
+        receipt = data.get('receipt') if isinstance(data, dict) and isinstance(data.get('receipt'), dict) else {}
+        active = isinstance(data, dict) and (data.get('status') in ('intent', 'launched') or (
+            data.get('status') == 'completed' and receipt.get('merge') not in ('merged', 'closed')))
+        if active and (data.get('project'), data.get('branch')) == (project, branch):
             return data.get('card')
     return None
 
@@ -264,8 +269,9 @@ def cmd_begin(args, record, path):
         plan = orchestration(args)
         owner = branch_in_use(path, args.project, branch)
         if owner:
-            raise Refusal(REFUSED, f'branch {branch!r} belongs to active card {owner}; parallel work needs its own '
-                          'branch and worktree (omit --branch to use the card default)')
+            raise Refusal(CONFLICT, f'branch {branch!r} belongs to active card {owner}', action='choose_branch',
+                          next='Nothing was launched. Parallel work needs its own branch and worktree: omit --branch '
+                               'to use this card\'s default, then run begin again.')
         record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
                   'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
                   'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
@@ -364,22 +370,40 @@ def cmd_complete(args, record, path):
         value = getattr(args, key)
         if value is not None:
             receipt[key] = value
+    for key in ('tokens', 'cost_usd'):
+        value = getattr(args, key)
+        if value is not None and not (math.isfinite(value) and value >= 0):
+            raise Refusal(INVALID, f'--{key.replace("_", "-")} must be a finite number, zero or more')
     if args.cost_usd is not None:
         receipt['costUsd'] = args.cost_usd
+    if args.risk_tier is not None:
+        receipt['riskTier'] = args.risk_tier
+    if args.review is not None and args.review != 'approved':
+        for key in ('reviewer', 'reviewedHead', 'builders'):  # a new round needs a new attestation
+            receipt.pop(key, None)
     if args.review_attestation is not None:
         match = ATTESTATION.match(args.review_attestation.strip())
         if not match:
             raise Refusal(INVALID, '--review-attestation must be the line NixKit pre-push-review `attest` prints')
         reviewer, head, builders = match.group(1), match.group(2), match.group(3).split(',')
-        if reviewer in builders:
+        if reviewer in builders or reviewer == record.get('model'):
             raise Refusal(INVALID, f'reviewer {reviewer} also built the change; verification needs a different model')
+        if record.get('model') and record['model'] not in builders:
+            raise Refusal(INVALID, f'the attestation does not name the recorded builder model {record["model"]}')
+        if args.head is not None and args.head != head:
+            raise Refusal(INVALID, f'the attestation reviewed {head}, not the PR head {args.head}; re-run `attest`')
         receipt.update(reviewer=reviewer, reviewedHead=head, builders=builders)
     if 'instructionSha256' in record:
-        if receipt.get('review') == 'approved' and not receipt.get('reviewer'):
-            raise Refusal(INVALID, '--review approved needs --review-attestation: a fresh-context review by a '
-                          'different model, from NixKit pre-push-review `attest`')
-        if receipt.get('merge') == 'merged' and (receipt.get('ci') != 'green' or receipt.get('review') != 'approved'):
-            raise Refusal(INVALID, '--merge merged needs --ci green and an approved, attested review (completion gate)')
+        low = receipt.get('riskTier') == 'low'
+        if receipt.get('review') == 'approved' and (not receipt.get('reviewer') or (
+                previous.get('review') != 'approved' and args.review_attestation is None)):
+            raise Refusal(INVALID, '--review approved needs --review-attestation for this round: a fresh-context '
+                          'review by a different model, from NixKit pre-push-review `attest`')
+        if receipt.get('merge') == 'merged' and not (
+                (receipt.get('ci') == 'green' or (low and receipt.get('ci') == 'n/a')) and
+                (receipt.get('review') == 'approved' or (low and receipt.get('review') == 'n/a'))):
+            raise Refusal(INVALID, '--merge merged needs --ci green and an approved, attested review; only '
+                          '--risk-tier low (from the CI risk job) may record n/a (completion gate)')
     metrics = record.setdefault('metrics', {'ciFailures': 0, 'reviewFailures': 0})
     for key, (failing, counter) in FAILURES.items():
         if receipt.get(key) == failing and previous.get(key) != failing:
@@ -456,6 +480,8 @@ def parser():
             for key, choices in STATES.items():
                 p.add_argument(f'--{key}', choices=choices)
             p.add_argument('--review-attestation')
+            p.add_argument('--head', type=lambda v: v.strip().lower())
+            p.add_argument('--risk-tier', choices=('low', 'medium', 'high'))
             p.add_argument('--tokens', type=int)
             p.add_argument('--cost-usd', type=float)
             p.add_argument('--evidence', type=lambda v: v[:2000])

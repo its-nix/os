@@ -170,7 +170,7 @@ class BodyTests(unittest.TestCase):
         own = CONSEQUENTIAL.replace(attestation(), attestation(builders='claude-sonnet-5-5,gpt-6.2-sol'))
         self.assertIn('different model', classify.body_problems(own, result('medium'), HEAD)[0])
         for forged in ('Independent-review: APPROVE by me', f'Independent-review: REQUEST_CHANGES by x at {HEAD} builders=y',
-                       f'> {attestation()}'):
+                       f'> {attestation()}', f'<!--\n{attestation()}\n-->', f'```\n{attestation()}\n```'):
             self.assertEqual(1, len(classify.body_problems(CONSEQUENTIAL.replace(attestation(), forged), result('medium'))))
         # An older line may stay beside the current one.
         both = CONSEQUENTIAL + attestation(head='b' * 40) + '\n'
@@ -201,7 +201,7 @@ class BodyTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def run_cli(self, diff, body, *extra, rules=None):
+    def run_cli(self, diff, body, *extra, rules=None, env_extra=()):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / 'pr.diff').write_text(diff)
@@ -209,7 +209,8 @@ class CliTests(unittest.TestCase):
                 (folder / 'rules.json').write_text(rules)
                 extra = ('--rules', str(folder / 'rules.json'), *extra)
             summary, output = folder / 'summary.md', folder / 'output'
-            env = {**os.environ, 'PR_BODY': body, 'GITHUB_STEP_SUMMARY': str(summary), 'GITHUB_OUTPUT': str(output)}
+            env = {k: v for k, v in os.environ.items() if k not in ('GITHUB_ACTIONS', 'HEAD_SHA')}
+            env.update(PR_BODY=body, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output), **dict(env_extra))
             run = subprocess.run([sys.executable, '-I', str(RISK / 'classify.py'), '--diff', str(folder / 'pr.diff'),
                                   '--check-body', *extra], env=env, capture_output=True, text=True)
             read = lambda path: path.read_text() if path.exists() else ''
@@ -235,6 +236,13 @@ class CliTests(unittest.TestCase):
         run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, '--head', HEAD)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('cross-model review of this head are present', summary)
+        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, env_extra={'HEAD_SHA': HEAD}.items())
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)  # CI supplies the head through HEAD_SHA
+        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, env_extra={'GITHUB_ACTIONS': 'true'}.items())
+        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)  # no head in CI fails closed
+        self.assertIn('PR head is unknown', summary)
+        docs = 'diff --git a/docs/a.md b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n'
+        self.assertEqual(0, self.run_cli(docs, '', env_extra={'GITHUB_ACTIONS': 'true'}.items())[0].returncode)
 
     def test_broken_rules_hold_the_repair_pr_to_high_but_let_it_pass_with_a_plan(self):
         diff = 'diff --git a/automation/risk/rules.json b/automation/risk/rules.json\n@@ -1 +1 @@\n-{\n+{"version": 1}\n'

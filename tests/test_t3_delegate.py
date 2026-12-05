@@ -610,11 +610,49 @@ class OrchestrationInvariantTests(GuardCase):
         self.assertEqual(0, self.begin('--branch', 'acme/shared')[0])
         other = ('begin', '--venture', 'acme', '--card', 't_other', '--project', 'proj-1', *self.brief())
         code, _, err = self.run_guard(*other, '--branch', 'acme/shared')
-        self.assertEqual(3, code)
+        self.assertEqual((4, 'choose_branch'), (code, err['action']))  # not "a launch already exists"
         self.assertIn('t_card1', err['error'])
         self.assertEqual(0, self.run_guard(*other)[0])  # its own default branch
         third = ('begin', '--venture', 'acme', '--card', 't_third', '--project', 'proj-2', *self.brief(), '--branch', 'acme/shared')
         self.assertEqual(0, self.run_guard(*third)[0])  # another project has its own worktrees
+        # An open PR still owns its branch; a merged one frees it.
+        self.launch('thr-1', branch='acme/shared')
+        self.complete('--pr', PR, '--ci', 'pending')
+        fourth = ('begin', '--venture', 'acme', '--card', 't_fourth', '--project', 'proj-1', *self.brief(), '--branch', 'acme/shared')
+        self.assertEqual(4, self.run_guard(*fourth)[0])
+        self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', ATTESTED, '--merge', 'merged')
+        self.assertEqual(0, self.run_guard(*fourth)[0])
+
+    def test_every_approval_needs_its_own_attestation_for_the_head_and_builder(self):
+        self.begin()
+        self.launch('thr-1', '--model', 'gpt-6.2-sol')
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED)[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'changes-requested')[0])
+        self.assertNotIn('reviewer', self.stored()['receipt'])
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])  # the old line is not reused
+        other = ATTESTED.replace('gpt-6.2-sol', 'gpt-6.2-astra')
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', other)
+        self.assertEqual(2, code)
+        self.assertIn('recorded builder model', err['error'])
+        selfie = f'Independent-review: APPROVE by gpt-6.2-sol at {HEAD} builders=claude-opus-5-5'
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', selfie)[0])
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', 'b' * 40)
+        self.assertEqual(2, code)
+        self.assertIn('not the PR head', err['error'])
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', HEAD)[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--merge', 'merged')[0])  # same round, still attested
+        for bad in (('--tokens', '-1'), ('--cost-usd', 'nan'), ('--cost-usd', 'inf'), ('--cost-usd', '-0.5')):
+            self.assertEqual(2, self.complete('--pr', PR, *bad)[0], bad)
+
+    def test_low_risk_changes_merge_without_review_only_when_ci_says_low(self):
+        self.begin()
+        self.launch()
+        self.assertEqual(2, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged')[0])
+        self.assertEqual(2, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged',
+                                          '--risk-tier', 'medium')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged',
+                                          '--risk-tier', 'low')[0])
+        self.assertEqual('low', self.stored()['receipt']['riskTier'])
 
     def test_records_made_before_the_invariants_keep_working(self):
         self.record_path.parent.mkdir(parents=True)

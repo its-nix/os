@@ -237,7 +237,15 @@ def orchestration_sources(root, now):
     pattern and builder model: runs, merged outcomes, rework, verification failures, minutes to merge, tokens
     and cost. Returns (summary, problems). Instruction text and briefs never leave the records."""
     since, patterns, models, problems, unverified, records = now - timedelta(days=WINDOW_DAYS), {}, {}, set(), 0, 0
-    for path in sorted((root / 'ventures').glob('*/t3/*.json'))[:MAX_RECORDS]:
+    paths = []
+    for path in (root / 'ventures').glob('*/t3/*.json'):
+        try:
+            paths.append((-path.stat().st_mtime, str(path), path))
+        except OSError:
+            problems.add('orchestration records unreadable')
+    if len(paths) > MAX_RECORDS:
+        problems.add('orchestration records truncated')  # the oldest beyond the cap were not read
+    for _, _, path in sorted(paths)[:MAX_RECORDS]:
         record, state = load_json(path)
         if state != 'ok' or not isinstance(record, dict) or not isinstance(record.get('attempt', 1), int):
             problems.add('orchestration records unreadable')
@@ -251,7 +259,7 @@ def orchestration_sources(root, now):
         failures = sum(v for v in (metrics.get('ciFailures'), metrics.get('reviewFailures')) if isinstance(v, int))
         recoveries = max(record.get('attempt', 1) - 1, 0)
         merged = receipt.get('merge') == 'merged'
-        unverified += merged and not receipt.get('reviewer')
+        unverified += merged and not receipt.get('reviewer') and receipt.get('riskTier') != 'low'
         started, finished = parse_ts(record.get('createdAt')), parse_ts(record.get('mergedAt'))
         name = record.get('pattern') if isinstance(record.get('pattern'), str) and re.fullmatch(r'[a-z+-]{1,80}', record['pattern']) else 'unrecorded'
         model = record.get('model') if isinstance(record.get('model'), str) and re.fullmatch(r'[\w.-]{1,100}', record['model']) else 'unrecorded'
@@ -270,16 +278,17 @@ def orchestration_sources(root, now):
     def rows(table, label):
         out = [{label: key, **{k: v for k, v in row.items() if k != 'minutes'}, 'cost_usd': round(row['cost_usd'], 2),
                 'median_minutes_to_merge': _median(row['minutes'])} for key, row in table.items()]
-        return sorted(out, key=lambda r: (-r['runs'], r[label]))[:MAX_ITEMS]
+        return sorted(out, key=lambda r: (-r['runs'], r[label]))
 
-    by_pattern = rows(patterns, 'pattern')
+    by_pattern = rows(patterns, 'pattern')  # signals use every pattern; the bundle shows the busiest
     signals = sorted(
         [f'rework:{r["pattern"]}' for r in by_pattern if r['verification_failures'] + r['recoveries'] >= MIN_REPEAT] +
         [f'no_outcome:{r["pattern"]}' for r in by_pattern
          if r['pattern'] not in ('direct', 'unrecorded') and r['runs'] >= MIN_REPEAT and not r['merged']] +
         (['unverified_merge'] if unverified else []))
-    return {'status': 'ok', 'records': records, 'by_pattern': by_pattern, 'by_model': rows(models, 'model'),
-            'unverified_merges': unverified, 'signals': signals}, problems
+    return {'status': 'ok', 'records': records, 'by_pattern': by_pattern[:MAX_ITEMS],
+            'by_model': rows(models, 'model')[:MAX_ITEMS], 'unverified_merges': unverified,
+            'signals': signals[:MAX_ITEMS * 3]}, problems
 
 
 def hermes_json(*argv):

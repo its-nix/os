@@ -760,9 +760,18 @@ class EvidenceTests(unittest.TestCase):
         bundle, wake = self.run_gate('improvement', self.root)
         self.assertEqual((['unverified_merge'], 'unrecorded'),
                          (bundle['orchestration']['signals'], bundle['orchestration']['by_pattern'][0]['pattern']))
+        (records / 't_low.json').write_text(json.dumps({  # low risk: merged without review by design
+            'status': 'completed', 'attempt': 1, 'updatedAt': NOW.isoformat(), 'pattern': 'direct',
+            'receipt': {'merge': 'merged', 'riskTier': 'low'}}))
+        self.assertEqual(1, self.run_gate('improvement', self.root)[0]['orchestration']['unverified_merges'])
         (records / 't_bad.json').write_text('{not json')
         bundle, wake = self.run_gate('improvement', self.root)
         self.assertIn('orchestration records unreadable', bundle['wake_reasons'])
+        (records / 't_bad.json').unlink()
+        with patch.object(evidence, 'MAX_RECORDS', 1):
+            bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((True, ['orchestration records truncated']), (wake, bundle['wake_reasons']))
+        self.assertEqual(1, bundle['orchestration']['records'])
 
     def test_cli_uses_installed_name_profile_location_and_ends_with_the_gate_line(self):
         fake = self.root / 'hermes'

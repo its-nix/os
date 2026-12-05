@@ -220,9 +220,14 @@ def strict_result(rule_id: str, reason: str, migration_plan: bool = False) -> di
             'hits': [{'id': rule_id, 'tier': 'high', 'reason': reason, 'migration_plan': migration_plan, 'files': []}]}
 
 
+def visible(body: str | None) -> str:
+    """The rendered text of a PR description: newlines normalized, HTML comments removed."""
+    return re.sub(r'<!--.*?-->', '', (body or '').replace('\r\n', '\n').replace('\r', '\n'), flags=re.S)
+
+
 def section(body: str | None, title: str) -> str | None:
     """Text under a `## <title>` heading up to the next level-1 or level-2 heading; None when absent."""
-    text = re.sub(r'<!--.*?-->', '', (body or '').replace('\r\n', '\n').replace('\r', '\n'), flags=re.S)
+    text = visible(body)
     heading = re.compile(r'^ {0,3}##[ \t]+' + re.escape(title) + r'[ \t]*:?[ \t]*#*[ \t]*$', re.I)
     collected = None
     for line in text.split('\n'):
@@ -250,9 +255,14 @@ def required_sections(result: dict) -> list[str]:
 
 
 def review_problem(body: str | None, head: str | None) -> str | None:
-    """A consequential change needs NixKit pre-push-review's attestation for this head by a model that did not build it."""
-    lines = [ATTESTATION.match(line.strip()) for line in (body or '').replace('\r', '\n').split('\n')]
-    found = [match for match in lines if match]
+    """A consequential change needs NixKit pre-push-review's attestation for this head by a model that did not build it.
+    Lines in HTML comments or code fences (a PR template's example) do not count."""
+    found, fenced = [], False
+    for line in visible(body).split('\n'):
+        if re.match(r'^ {0,3}(```|~~~)', line):
+            fenced = not fenced
+        elif not fenced and ATTESTATION.match(line.strip()):
+            found.append(ATTESTATION.match(line.strip()))
     if not found:
         return ('missing an `Independent-review:` line: run NixKit pre-push-review `attest` after the reviewed push '
                 'and paste its line')
@@ -335,6 +345,9 @@ def main(argv: list[str] | None = None) -> int:
             result = strict_result('rules-unreadable', f'{args.rules.name} could not be read, so this PR is held '
                                    'to the strictest tier.')
     problems = body_problems(os.environ.get('PR_BODY', ''), result, args.head) if args.check_body else []
+    if args.check_body and result['tier'] != 'low' and args.head is None and os.environ.get('GITHUB_ACTIONS'):
+        # Fail closed: in CI an unknown head would let an attestation for any commit pass.
+        problems.append('the PR head is unknown (HEAD_SHA is unset), so the `Independent-review:` line cannot be bound')
     text = report(result, problems)
     print(text, end='')
     for variable, content in (('GITHUB_STEP_SUMMARY', text), ('GITHUB_OUTPUT', f'tier={result["tier"]}\n')):
