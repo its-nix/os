@@ -1,5 +1,5 @@
 {
-  "description": "Shared answers for automation/risk/classify.py and the reviewer's JavaScript copy of the matcher, checked against automation/risk/rules.json by tests/test_risk_gate.py and deploy/reviewer/reviewer.test.mjs.",
+  "description": "Shared answers for automation/risk/classify.py, checked against automation/risk/rules.json by tests/test_risk_gate.py.",
   "globs": [
     {"glob": "**/*.sql", "path": "init.sql", "match": true},
     {"glob": "**/*.sql", "path": "a/b/c.sql", "match": true},
