@@ -260,6 +260,14 @@ def branch_in_use(path, project, branch):
     return None
 
 
+def claim_branch(path, project, branch, next_step):
+    """Refuse a branch another active card of this venture holds, so parallel work keeps separate worktrees."""
+    owner = branch and branch_in_use(path, project, branch)
+    if owner:
+        raise Refusal(CONFLICT, f'branch {branch!r} belongs to active card {owner}', action='choose_branch',
+                      next=next_step)
+
+
 def first_launch(args, path):
     """The card's first launch order, with its verbatim instruction, checks, pattern and own branch."""
     if not args.recover and not (args.project or '').strip():
@@ -268,11 +276,8 @@ def first_launch(args, path):
         raise Refusal(CONFLICT, 'nothing to recover: this card has no launch record')
     branch = args.branch or f'{args.venture}/{args.card}'
     plan = orchestration(args)
-    owner = branch_in_use(path, args.project, branch)
-    if owner:
-        raise Refusal(CONFLICT, f'branch {branch!r} belongs to active card {owner}', action='choose_branch',
-                      next='Nothing was launched. Parallel work needs its own branch and worktree: omit --branch '
-                           'to use this card\'s default, then run begin again.')
+    claim_branch(path, args.project, branch, 'Nothing was launched. Parallel work needs its own branch and '
+                 'worktree: omit --branch to use this card\'s default, then run begin again.')
     record = {'venture': args.venture, 'card': args.card, 'status': 'intent', 'attempt': 1,
               'project': args.project, 'branch': branch, 'threadId': None, 'prUrl': None,
               'clientRequestId': request_id(args.venture, args.card, 1), 'createdAt': now(),
@@ -308,6 +313,8 @@ def cmd_begin(args, record, path):
         raise Refusal(REFUSED, f'attempt {record["attempt"]} has no recorded thread and its launch outcome is '
                       'unconfirmed; replay the launch with its clientRequestId, or search by title and pass '
                       '--confirm-no-thread if none exists', status='intent', **guidance(record))
+    claim_branch(path, args.project or record['project'], args.branch,
+                 'Nothing was recovered. Omit --branch to use the next -r<n> branch for this card.')
     record['history'].append({k: record.get(k) for k in ('attempt', 'status', 'threadId', 'project', 'branch',
                                                          'clientRequestId', 'provider', 'model', 'link', 'prUrl',
                                                          'pattern', 'messageSha256', 'attemptStartedAt', 'launchedAt',

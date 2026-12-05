@@ -748,8 +748,12 @@ class EvidenceTests(unittest.TestCase):
         bundle, wake = self.run_gate('improvement', self.root)
         self.assertEqual((True, ['orchestration evidence'], ['no_outcome:best-of-n']),
                          (wake, bundle['wake_reasons'], bundle['orchestration']['signals']))
-        self.launch_card('t_n3', 'best-of-n', ('--ci', 'red'))
-        self.assertIn('rework:best-of-n', self.run_gate('improvement', self.root)[0]['orchestration']['signals'])
+        self.launch_card('t_n3', 'best-of-n', ('--ci', 'red', '--tokens', '5000', '--cost-usd', '0.5'))
+        self.guard('begin', '--venture', 'acme', '--card', 't_n3', '--recover', '--attempt', '1', '--reason', 'red CI')
+        orchestration = self.run_gate('improvement', self.root)[0]['orchestration']
+        self.assertIn('rework:best-of-n', orchestration['signals'])
+        row = next(r for r in orchestration['by_pattern'] if r['pattern'] == 'best-of-n')
+        self.assertEqual((5000, 0.5, 1), (row['tokens'], row['cost_usd'], row['recoveries']))  # recovered spend kept
         # A busy pattern with an occasional failure is healthy: rework is a rate, not a count.
         for n in range(4):
             self.launch_card(f't_d{n}', 'direct', *([('--ci', 'red')] if n < 2 else []))

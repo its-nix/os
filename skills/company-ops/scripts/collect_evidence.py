@@ -233,6 +233,14 @@ def _median(values):
     return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
 
 
+def attempt_spend(receipts):
+    """Tokens and cost across every attempt of a card, so recovered work is not counted as free."""
+    def number(value, kinds):
+        return value if isinstance(value, kinds) and not isinstance(value, bool) else 0
+    return {'tokens': sum(number(r.get('tokens'), int) for r in receipts),
+            'costUsd': float(sum(number(r.get('costUsd'), (int, float)) for r in receipts))}
+
+
 def orchestration_sources(root, now):
     """T3 launch records (t3-delegate launch_guard.py) updated in the window, summarized by orchestration
     pattern and builder model: runs, merged outcomes, rework, verification failures, minutes to merge, tokens
@@ -260,6 +268,8 @@ def orchestration_sources(root, now):
         receipt = record.get('receipt') if isinstance(record.get('receipt'), dict) else {}
         metrics = record.get('metrics') if isinstance(record.get('metrics'), dict) else {}
         failures = sum(v for v in (metrics.get('ciFailures'), metrics.get('reviewFailures')) if isinstance(v, int))
+        spent = attempt_spend([receipt] + [old.get('receipt') for old in record.get('history') or []
+                                           if isinstance(old, dict) and isinstance(old.get('receipt'), dict)])
         recoveries = max(record.get('attempt', 1) - 1, 0)
         merged = receipt.get('merge') == 'merged'
         unverified += merged and not receipt.get('reviewer') and receipt.get('riskTier') != 'low'
@@ -273,8 +283,8 @@ def orchestration_sources(root, now):
             row['merged'] += merged
             row['verification_failures'] += failures
             row['recoveries'] += recoveries
-            row['tokens'] += receipt.get('tokens') if isinstance(receipt.get('tokens'), int) else 0
-            row['cost_usd'] += receipt.get('costUsd') if isinstance(receipt.get('costUsd'), (int, float)) else 0.0
+            row['tokens'] += spent['tokens']
+            row['cost_usd'] += spent['costUsd']
             if merged and started and finished:
                 row['minutes'].append(round((finished - started).total_seconds() / 60))
 

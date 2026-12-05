@@ -622,6 +622,14 @@ class OrchestrationInvariantTests(GuardCase):
         self.assertEqual(4, self.run_guard(*fourth)[0])
         self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', ATTESTED, '--merge', 'merged')
         self.assertEqual(0, self.run_guard(*fourth)[0])
+        # A recovery that names a branch is held to the same rule.
+        other_card = ('--venture', 'acme', '--card', 't_other')
+        self.run_guard('launched', *other_card, '--attempt', '1', '--thread-id', 'thr-o', '--project', 'proj-1',
+                       '--branch', 'acme/t_other', '--message-file', str(self.message))
+        self.run_guard('complete', *other_card, '--attempt', '1', '--pr', PR, '--ci', 'red')
+        code, _, err = self.run_guard('begin', *other_card, '--recover', '--attempt', '1', '--reason', 'red CI',
+                                      '--branch', 'acme/shared')
+        self.assertEqual((4, 'choose_branch'), (code, err['action']))
 
     def test_every_approval_needs_its_own_attestation_for_the_head_and_builder(self):
         self.begin()
