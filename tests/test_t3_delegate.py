@@ -16,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'skills/t3-delegate/scripts/launch_guard.py'
 SKILL = ROOT / 'skills/t3-delegate/SKILL.md'
 PR = 'https://github.com/example/repo/pull/7'
+INSTRUCTION = 'Make the booking export include refunds.\n\nKeep the CSV columns unchanged.'
+CHECK = 'python3 -m unittest tests.test_export passes'
+HEAD = 'a' * 40
+ATTESTED = f'Independent-review: APPROVE by claude-sonnet-5-5 at {HEAD} builders=gpt-6.2-sol'
 
 spec = importlib.util.spec_from_file_location('launch_guard', TOOL)
 guard = importlib.util.module_from_spec(spec)
@@ -31,6 +35,14 @@ class GuardCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.record_path = self.home / 'ventures/acme/t3/t_card1.json'
+        self.instruction = self.home / 'instruction.md'
+        self.instruction.write_text(INSTRUCTION + '\n')
+        self.message = self.home / 'message.md'
+        self.message.write_text(f'Original instruction:\n\n{INSTRUCTION}\n\nAcceptance checks:\n- {CHECK}\n')
+
+    def brief(self):
+        """The orchestration flags every new launch carries."""
+        return ('--instruction-file', str(self.instruction), '--acceptance', CHECK)
 
     def expire_order(self):
         """Age the current attempt past the settle window, as if 30 minutes had passed."""
@@ -65,7 +77,7 @@ class GuardCase(unittest.TestCase):
 
     def begin(self, *extra, **kw):
         if '--recover' not in extra:
-            extra = ('--project', 'proj-1', *extra)
+            extra = ('--project', 'proj-1', *self.brief(), *extra)
         return self.run_guard(*self.ids('begin', *extra), **kw)
 
     @staticmethod
@@ -75,7 +87,7 @@ class GuardCase(unittest.TestCase):
     def launch(self, thread='thr-1', *extra, attempt=1, project='proj-1', branch=None):
         return self.run_guard(*self.ids('launched', '--attempt', str(attempt), '--thread-id', thread,
                                         '--project', project, '--branch', branch or self.branch_of(attempt),
-                                        '--provider', 'codex', *extra))
+                                        '--provider', 'codex', '--message-file', str(self.message), *extra))
 
     def complete(self, *extra, attempt=1):
         return self.run_guard(*self.ids('complete', '--attempt', str(attempt), *extra))
@@ -109,8 +121,8 @@ class DoubleLaunchTests(GuardCase):
 
     def test_other_cards_and_ventures_are_independent(self):
         self.begin()
-        self.assertEqual(0, self.run_guard('begin', '--venture', 'acme', '--card', 't_other', '--project', 'p')[0])
-        self.assertEqual(0, self.run_guard('begin', '--venture', 'beta', '--card', 't_card1', '--project', 'p')[0])
+        self.assertEqual(0, self.run_guard('begin', '--venture', 'acme', '--card', 't_other', '--project', 'p', *self.brief())[0])
+        self.assertEqual(0, self.run_guard('begin', '--venture', 'beta', '--card', 't_card1', '--project', 'p', *self.brief())[0])
 
     def test_invalid_ids_are_rejected_without_touching_disk(self):
         for venture, card in (('..', 'c'), ('acme', '../x'), ('acme', 'a/b'), ('', 'c'), ('acme', '.hidden')):
@@ -429,10 +441,10 @@ class RestartTests(GuardCase):
         def cli(*argv):
             return subprocess.run([sys.executable, '-I', str(TOOL), *argv], capture_output=True, text=True,
                                   env={**os.environ, 'HERMES_HOME': str(self.home)})
-        first = cli(*self.ids('begin', '--project', 'proj-1'))
+        first = cli(*self.ids('begin', '--project', 'proj-1', *self.brief()))
         self.assertEqual(0, first.returncode, first.stderr)
         cli(*self.ids('launched', '--attempt', '1', '--project', 'proj-1', '--branch', 'acme/t_card1', '--thread-id', 'thr-9',
-                      '--link', 'http://t3.invalid/thr-9'))
+                      '--link', 'http://t3.invalid/thr-9', '--message-file', str(self.message)))
         again = cli(*self.ids('begin'))  # lead restarted and replays the launch step
         self.assertEqual(3, again.returncode)
         self.assertEqual('thr-9', json.loads(again.stderr)['threadId'])
@@ -472,7 +484,7 @@ class ReceiptTests(GuardCase):
         self.assertEqual((0, 'completed'), (code, out['status']))
         self.assertIn('completedAt', self.stored())
 
-        code, _, _ = self.complete('--pr', PR, '--ci', 'green', '--review', 'approved',
+        code, _, _ = self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', ATTESTED,
                                    '--merge', 'merged', '--deploy', 'not-applicable')
         self.assertEqual(0, code)
         receipt = self.stored()['receipt']
@@ -514,7 +526,7 @@ class LockTests(GuardCase):
         self.assertEqual(0, self.begin(timeout=0.2)[0])  # released: works
 
     def test_concurrent_begins_yield_exactly_one_launch(self):
-        procs = [subprocess.Popen([sys.executable, '-I', str(TOOL), *self.ids('begin', '--project', 'proj-1')], stdout=subprocess.PIPE,
+        procs = [subprocess.Popen([sys.executable, '-I', str(TOOL), *self.ids('begin', '--project', 'proj-1', *self.brief())], stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, env={**os.environ, 'HERMES_HOME': str(self.home)})
                  for _ in range(8)]
         codes = sorted(p.wait(timeout=60) for p in procs)
@@ -523,6 +535,175 @@ class LockTests(GuardCase):
         self.assertEqual([0] + [3] * 7, codes)
         self.assertEqual('intent', self.stored()['status'])
         self.assertEqual([], [p.name for p in self.record_path.parent.glob('.t3-*.tmp')])
+
+
+class OrchestrationInvariantTests(GuardCase):
+    def test_begin_requires_the_verbatim_instruction_an_acceptance_check_and_a_known_pattern(self):
+        base = ('--project', 'proj-1')
+        self.assertEqual(2, self.run_guard(*self.ids('begin', *base, '--acceptance', CHECK))[0])
+        self.assertEqual(2, self.run_guard(*self.ids('begin', *base, '--instruction-file', str(self.instruction)))[0])
+        self.assertEqual(2, self.run_guard(*self.ids('begin', *base, '--instruction-file', str(self.instruction),
+                                                     '--acceptance', '  '))[0])
+        for bad in ('swarm', 'direct+parallel', 'parallel+parallel', 'parallel builder-verifier'):
+            self.assertEqual(2, self.begin('--pattern', bad)[0], bad)
+        empty = self.home / 'empty.md'
+        empty.write_text('\n')
+        self.assertEqual(2, self.run_guard(*self.ids('begin', *base, '--instruction-file', str(empty), '--acceptance', CHECK))[0])
+        self.assertFalse(self.record_path.exists())
+        self.assertEqual(0, self.begin('--acceptance', 'CSV header unchanged', '--pattern', 'parallel+builder-verifier')[0])
+        record = self.stored()
+        self.assertEqual(INSTRUCTION, record['instruction'])
+        self.assertEqual([CHECK, 'CSV header unchanged'], record['acceptance'])
+        self.assertEqual('parallel+builder-verifier', record['pattern'])
+        self.assertEqual({'ciFailures': 0, 'reviewFailures': 0}, record['metrics'])
+
+    def test_default_pattern_is_direct(self):
+        self.begin()
+        self.assertEqual('direct', self.stored()['pattern'])
+
+    def test_launch_message_must_forward_instruction_and_checks_verbatim(self):
+        self.begin()
+        paraphrase = self.home / 'paraphrase.md'
+        paraphrase.write_text(f'Add refunds to the booking export.\n\n{CHECK}\n')
+        code, _, err = self.launch('thr-1', '--message-file', str(paraphrase))
+        self.assertEqual(2, code)
+        self.assertEqual(['the original instruction'], err['missing'])
+        no_check = self.home / 'no-check.md'
+        no_check.write_text(INSTRUCTION)
+        self.assertEqual(['acceptance check 1'], self.launch('thr-1', '--message-file', str(no_check))[2]['missing'])
+        self.assertEqual('intent', self.stored()['status'])
+        self.assertEqual(2, self.run_guard(*self.ids('launched', '--attempt', '1', '--thread-id', 'thr-1', '--project',
+                                                     'proj-1', '--branch', 'acme/t_card1'))[0])  # no message at all
+        self.assertEqual(0, self.launch('thr-1', '--model', 'gpt-6.2-sol')[0])
+        record = self.stored()
+        self.assertEqual(64, len(record['messageSha256']))
+        self.assertEqual('gpt-6.2-sol', record['model'])
+
+    def test_approval_needs_a_cross_model_attestation_and_merge_needs_green_ci(self):
+        self.begin('--pattern', 'builder-verifier')
+        self.launch()
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])
+        self.assertEqual(2, self.complete('--pr', PR, '--review-attestation', 'looks good to me')[0])
+        same = f'Independent-review: APPROVE by gpt-6.2-sol at {HEAD} builders=claude-opus-5-5,gpt-6.2-sol'
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', same)
+        self.assertEqual(2, code)
+        self.assertIn('different model', err['error'])
+        self.assertEqual('launched', self.stored()['status'])  # refusals write nothing
+        self.assertEqual(2, self.complete('--pr', PR, '--merge', 'merged', '--ci', 'green')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'red', '--review', 'changes-requested')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'red')[0])  # a repeated receipt is not a new failure
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED,
+                                          '--merge', 'merged')[0])  # CI is still red
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', ATTESTED,
+                                          '--merge', 'merged', '--tokens', '120000', '--cost-usd', '1.25')[0])
+        record = self.stored()
+        self.assertEqual({'ciFailures': 1, 'reviewFailures': 1}, record['metrics'])
+        self.assertEqual(('claude-sonnet-5-5', HEAD, ['gpt-6.2-sol'], 120000, 1.25),
+                         tuple(record['receipt'][k] for k in ('reviewer', 'reviewedHead', 'builders', 'tokens', 'costUsd')))
+        self.assertIn('mergedAt', record)
+        text = self.run_guard(*self.ids('receipt'))[1]
+        for needle in ('Pattern: builder-verifier', f'Independent review: claude-sonnet-5-5 at {HEAD[:12]}',
+                       'Verification failures: 1 CI, 1 review'):
+            self.assertIn(needle, text)
+
+    def test_parallel_cards_cannot_share_a_worktree_branch(self):
+        self.assertEqual(0, self.begin('--branch', 'acme/shared')[0])
+        other = ('begin', '--venture', 'acme', '--card', 't_other', '--project', 'proj-1', *self.brief())
+        code, _, err = self.run_guard(*other, '--branch', 'acme/shared')
+        self.assertEqual((4, 'choose_branch'), (code, err['action']))  # not "a launch already exists"
+        self.assertIn('t_card1', err['error'])
+        self.assertEqual(0, self.run_guard(*other)[0])  # its own default branch
+        third = ('begin', '--venture', 'acme', '--card', 't_third', '--project', 'proj-2', *self.brief(), '--branch', 'acme/shared')
+        self.assertEqual(0, self.run_guard(*third)[0])  # another project has its own worktrees
+        # An open PR still owns its branch; a merged one frees it.
+        self.launch('thr-1', branch='acme/shared')
+        self.complete('--pr', PR, '--ci', 'pending')
+        fourth = ('begin', '--venture', 'acme', '--card', 't_fourth', '--project', 'proj-1', *self.brief(), '--branch', 'acme/shared')
+        self.assertEqual(4, self.run_guard(*fourth)[0])
+        self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', ATTESTED, '--merge', 'merged')
+        self.assertEqual(0, self.run_guard(*fourth)[0])
+        # A recovery that names a branch is held to the same rule.
+        other_card = ('--venture', 'acme', '--card', 't_other')
+        self.run_guard('launched', *other_card, '--attempt', '1', '--thread-id', 'thr-o', '--project', 'proj-1',
+                       '--branch', 'acme/t_other', '--message-file', str(self.message))
+        self.run_guard('complete', *other_card, '--attempt', '1', '--pr', PR, '--ci', 'red')
+        code, _, err = self.run_guard('begin', *other_card, '--recover', '--attempt', '1', '--reason', 'red CI',
+                                      '--branch', 'acme/shared')
+        self.assertEqual((4, 'choose_branch'), (code, err['action']))
+
+    def test_every_approval_needs_its_own_attestation_for_the_head_and_builder(self):
+        self.begin()
+        self.launch('thr-1', '--model', 'gpt-6.2-sol')
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED)[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'changes-requested')[0])
+        self.assertNotIn('reviewer', self.stored()['receipt'])
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])  # the old line is not reused
+        selfie = f'Independent-review: APPROVE by gpt-6.2-sol at {HEAD} builders=claude-opus-5-5'
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', selfie)
+        self.assertEqual(2, code)  # the recorded builder cannot review itself even if the line omits it
+        self.assertIn('different model', err['error'])
+        code, _, err = self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', 'b' * 40)
+        self.assertEqual(2, code)
+        self.assertIn('not the PR head', err['error'])
+        self.assertEqual(0, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', HEAD)[0])
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])  # restating approval needs a line
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--merge', 'merged')[0])  # same round, still attested
+        for bad in (('--tokens', '-1'), ('--cost-usd', 'nan'), ('--cost-usd', 'inf'), ('--cost-usd', '-0.5')):
+            self.assertEqual(2, self.complete('--pr', PR, *bad)[0], bad)
+
+    def test_real_attest_output_passes_the_guard_and_the_ci_gate(self):
+        # Printed by NixKit pre-push-review `attest` for its-nix/kit#19 after a real cross-model review.
+        real = ('Independent-review: APPROVE by claude-sonnet-5-5 at e1a674f47b9c59cd27b9e64c417f663b60951246 '
+                'builders=claude-opus-5-5')
+        self.begin()
+        self.assertEqual(2, self.launch('thr-1', '--model', 'codex')[0])  # a provider is not a model ID
+        self.assertEqual(2, self.launch('thr-1', '--model', 'openai/gpt-6.2-sol')[0])
+        self.launch('thr-1', '--model', 'claude-opus-5-5')
+        self.assertEqual(2, self.complete('--pr', PR, '--head', 'e1a674f47b9c59cd27b9e64c417f663b60951246')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--review-attestation', real,
+                                          '--head', 'e1a674f47b9c59cd27b9e64c417f663b60951246', '--merge', 'merged')[0])
+        risk = importlib.util.spec_from_file_location('risk_classify', ROOT / 'automation/risk/classify.py')
+        classify = importlib.util.module_from_spec(risk)
+        risk.loader.exec_module(classify)
+        body = f'## Acceptance criteria\n`node --test tests/*.test.mjs` passes with 119 of 119 tests.\n\n{real}\n'
+        self.assertEqual([], classify.body_problems(body, {'tier': 'medium', 'migration_plan': False, 'hits': []},
+                                                    'e1a674f47b9c59cd27b9e64c417f663b60951246'))
+
+    def test_guard_and_ci_parse_the_same_attestation_line(self):
+        risk = importlib.util.spec_from_file_location('risk_classify_pattern', ROOT / 'automation/risk/classify.py')
+        classify = importlib.util.module_from_spec(risk)
+        risk.loader.exec_module(classify)
+        self.assertEqual(guard.ATTESTATION.pattern, classify.ATTESTATION.pattern)
+
+    def test_low_risk_changes_merge_without_review_only_when_ci_says_low(self):
+        self.begin()
+        self.launch()
+        self.assertEqual(2, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged')[0])
+        self.assertEqual(2, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged',
+                                          '--risk-tier', 'medium')[0])
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'n/a', '--merge', 'merged',
+                                          '--risk-tier', 'low')[0])
+        self.assertEqual('low', self.stored()['receipt']['riskTier'])
+
+    def test_records_made_before_the_invariants_keep_working(self):
+        self.record_path.parent.mkdir(parents=True)
+        self.record_path.write_text(json.dumps({
+            'venture': 'acme', 'card': 't_card1', 'status': 'launched', 'attempt': 1, 'project': 'proj-1',
+            'branch': 'acme/t_card1', 'threadId': 'thr-1', 'prUrl': None, 'history': []}))
+        self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--review', 'approved', '--merge', 'merged')[0])
+        self.assertIn('Verification failures: 0 CI, 0 review', self.run_guard(*self.ids('receipt'))[1])
+
+    def test_recovery_keeps_the_instruction_and_card_metrics(self):
+        self.begin('--pattern', 'best-of-n')
+        self.launch('thr-1', '--model', 'gpt-6.2-sol')
+        self.complete('--pr', PR, '--ci', 'red')
+        self.assertEqual(0, self.begin('--recover', '--attempt', '1', '--reason', 'red CI, restarting', '--pattern', 'direct')[0])
+        record = self.stored()
+        self.assertEqual((INSTRUCTION, 'direct', {'ciFailures': 1, 'reviewFailures': 0}),
+                         (record['instruction'], record['pattern'], record['metrics']))
+        self.assertNotIn('model', record)
+        self.assertEqual(('best-of-n', 'gpt-6.2-sol'), (record['history'][0]['pattern'], record['history'][0]['model']))
+        self.assertEqual(0, self.launch('thr-2', attempt=2)[0])  # the new attempt forwards the same instruction
 
 
 class SkillContractTests(unittest.TestCase):

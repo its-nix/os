@@ -134,7 +134,9 @@ def write_launch_request(outbox: Path, action: dict, card: str) -> tuple[str, bo
         "title": f"{card}: {action['title_suffix']}", "draft_pr_required": True,
         "launch_guard_begin": ["python3", "scripts/launch_guard.py", "begin", "--venture", action["venture"],
                                "--card", card, "--project", "<T3 projectId for the repository>",
-                               "--branch", action["branch"]],
+                               "--branch", action["branch"],
+                               "--instruction-file", "<a file holding the brief below, verbatim>",
+                               "--acceptance", "<each acceptance check in the brief, verbatim>", "--pattern", "direct"],
         "brief": action["brief"],
     }
     created = _atomic_json(directory, f"{card}.json", request, exclusive=True)

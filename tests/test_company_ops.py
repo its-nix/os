@@ -712,6 +712,80 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual((False, {'status': 'unavailable'}), (wake, bundle['github']))
         self.assertEqual({'status': 'disabled'}, self.run_gate('improvement', self.root)[0]['github'])
 
+    def guard(self, *argv):
+        """Write launch records with the real T3 launch guard, as a venture lead would."""
+        tool = ROOT / 'skills/t3-delegate/scripts/launch_guard.py'
+        run = subprocess.run([sys.executable, '-I', str(tool), *argv], capture_output=True, text=True,
+                             env={**os.environ, 'HERMES_HOME': str(self.root)})
+        self.assertEqual(0, run.returncode, run.stderr)
+
+    def launch_card(self, card, pattern, *completes):
+        brief = self.root / 'brief.md'
+        brief.write_text('Ship the refund export.\n\nCheck: export test passes')
+        common = ('--venture', 'acme', '--card', card)
+        self.guard('begin', *common, '--project', 'p', '--instruction-file', str(brief),
+                   '--acceptance', 'Check: export test passes', '--pattern', pattern)
+        self.guard('launched', *common, '--attempt', '1', '--project', 'p', '--branch', f'acme/{card}',
+                   '--thread-id', f'thr-{card}', '--message-file', str(brief), '--model', 'gpt-6.2-sol')
+        for extra in completes:
+            self.guard('complete', *common, '--attempt', '1', '--pr', 'https://github.com/x/y/pull/1', *extra)
+
+    def test_improvement_gate_summarizes_orchestration_and_wakes_on_ineffective_patterns(self):
+        attested = f'Independent-review: APPROVE by claude-sonnet-5-5 at {"a" * 40} builders=gpt-6.2-sol'
+        self.launch_card('t_bv', 'builder-verifier', ('--ci', 'red'),
+                         ('--ci', 'green', '--review', 'approved', '--review-attestation', attested, '--merge', 'merged',
+                          '--tokens', '90000', '--cost-usd', '0.8'))
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertFalse(wake, bundle['wake_reasons'])  # one failure that ended merged is not a pattern
+        row = bundle['orchestration']['by_pattern'][0]
+        self.assertEqual(('builder-verifier', 1, 1, 1, 0, 90000, 0.8), tuple(row[k] for k in (
+            'pattern', 'runs', 'merged', 'verification_failures', 'recoveries', 'tokens', 'cost_usd')))
+        self.assertIsInstance(row['median_minutes_to_merge'], int)
+        self.assertEqual('gpt-6.2-sol', bundle['orchestration']['by_model'][0]['model'])
+        self.assertNotIn('refund', json.dumps(bundle))  # instructions and briefs never reach the bundle
+        self.launch_card('t_n1', 'best-of-n', ('--ci', 'red'))
+        self.launch_card('t_n2', 'best-of-n')
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((True, ['orchestration evidence'], ['no_outcome:best-of-n']),
+                         (wake, bundle['wake_reasons'], bundle['orchestration']['signals']))
+        self.launch_card('t_n3', 'best-of-n', ('--ci', 'red', '--tokens', '5000', '--cost-usd', '0.5'))
+        self.guard('begin', '--venture', 'acme', '--card', 't_n3', '--recover', '--attempt', '1', '--reason', 'red CI')
+        orchestration = self.run_gate('improvement', self.root)[0]['orchestration']
+        self.assertIn('rework:best-of-n', orchestration['signals'])
+        row = next(r for r in orchestration['by_pattern'] if r['pattern'] == 'best-of-n')
+        self.assertEqual((5000, 0.5, 1), (row['tokens'], row['cost_usd'], row['recoveries']))  # recovered spend kept
+        # A busy pattern with an occasional failure is healthy: rework is a rate, not a count.
+        for n in range(4):
+            self.launch_card(f't_d{n}', 'direct', *([('--ci', 'red')] if n < 2 else []))
+        self.assertFalse([s for s in self.run_gate('improvement', self.root)[0]['orchestration']['signals']
+                          if s.endswith(':direct')])
+        self.assertEqual({'status': 'disabled'}, self.run_gate('distill', self.root)[0]['orchestration'])
+
+    def test_orchestration_records_fail_open_and_flag_unverified_merges(self):
+        records = self.root / 'ventures/acme/t3'
+        records.mkdir(parents=True)
+        (records / 't_old.json').write_text(json.dumps({  # a launch made before the invariants existed
+            'status': 'completed', 'attempt': 1, 'updatedAt': NOW.isoformat(), 'receipt': {'merge': 'merged'}}))
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((['unverified_merge'], 'unrecorded'),
+                         (bundle['orchestration']['signals'], bundle['orchestration']['by_pattern'][0]['pattern']))
+        (records / 't_low.json').write_text(json.dumps({  # low risk: merged without review by design
+            'status': 'completed', 'attempt': 1, 'updatedAt': NOW.isoformat(), 'pattern': 'direct',
+            'receipt': {'merge': 'merged', 'riskTier': 'low'}}))
+        self.assertEqual(1, self.run_gate('improvement', self.root)[0]['orchestration']['unverified_merges'])
+        (records / 't_bad.json').write_text('{not json')
+        bundle, wake = self.run_gate('improvement', self.root)
+        self.assertIn('orchestration records unreadable', bundle['wake_reasons'])
+        (records / 't_bad.json').unlink()
+        with patch.object(evidence, 'MAX_RECORDS', 1):
+            bundle, wake = self.run_gate('improvement', self.root)
+        self.assertEqual((True, ['orchestration records truncated']), (wake, bundle['wake_reasons']))
+        self.assertEqual(1, bundle['orchestration']['records'])
+        for path in records.glob('*.json'):  # long-finished records beyond the cap do not wake the loop forever
+            os.utime(path, (0, (NOW - timedelta(days=60)).timestamp()))
+        with patch.object(evidence, 'MAX_RECORDS', 1):
+            self.assertNotIn('orchestration records truncated', self.run_gate('improvement', self.root)[0]['wake_reasons'])
+
     def test_cli_uses_installed_name_profile_location_and_ends_with_the_gate_line(self):
         fake = self.root / 'hermes'
         fake.write_text(f'#!{sys.executable}\nprint("[]")\n')

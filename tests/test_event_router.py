@@ -207,6 +207,8 @@ class EventRouterTest(unittest.TestCase):
         request = json.loads((self.state / "t3-launch-requests" / receipt["actions"][1]["request_file"]).read_text())
         self.assertEqual((request["card"], request["venture"], request["draft_pr_required"]), ("t_0001", "pulse", True))
         self.assertIn("--card", request["launch_guard_begin"])
+        for flag in ("--instruction-file", "--acceptance"):  # the guard refuses a launch without them
+            self.assertIn(flag, request["launch_guard_begin"])
         self.assertNotIn("clientRequestId", json.dumps(request))  # the Lead's launch guard issues it
         replay = executor.execute(event, config, state_dir=self.state, apply=True, now=NOW, runner=hermes)
         self.assertEqual(replay["result"], "duplicate")

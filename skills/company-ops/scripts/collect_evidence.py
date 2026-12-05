@@ -37,6 +37,8 @@ MAX_SHOW = 30               # Kanban cards inspected for review corrections
 BUDGET_SECONDS = 45         # whole-run deadline, far below the Hermes script timeout
 MAX_ITEMS = 5
 MAX_BOARDS = 12
+MAX_RECORDS = 500           # T3 launch records read for orchestration telemetry
+REWORK_RATE = 0.5           # more verification failures plus recoveries per run than this marks rework
 OPEN = ('triage', 'todo', 'scheduled', 'ready', 'running', 'review')  # blocked waits for input: not agent work
 FAILURE_EVENTS = ('gave_up', 'crashed', 'spawn_failed', 'timed_out')
 CORRECTION_EVENTS = ('changes_requested',)
@@ -51,8 +53,9 @@ INSTRUCTIONS = {
                 'CI check, lint or API constraint before any skill prose. Changes go through a T3 PR, never '
                 'auto-applied. Never edit the tests or evaluator that judge your own change in the same PR. '
                 'Title each distillation card "Distill: <signature>" so the gate sees it as covered.'),
-    'improvement': ('Pick at most one pattern from repeated_patterns, repeated_corrections, failing_crons or '
-                    'github. Deterministic-first as for distill; PR via T3 only; metric fixed before the change.'),
+    'improvement': ('Pick at most one pattern from repeated_patterns, repeated_corrections, failing_crons, '
+                    'github or orchestration. Deterministic-first as for distill; PR via T3 only; metric fixed before '
+                    'the change. For orchestration, judge merged outcomes per run, minutes and cost, not agent activity.'),
 }
 
 
@@ -222,6 +225,87 @@ def venture_sources(root, only=None):
     return ventures, undelivered, receipts, problems
 
 
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+
+
+def attempt_spend(receipts):
+    """Tokens and cost across every attempt of a card, so recovered work is not counted as free."""
+    def number(value, kinds):
+        return value if isinstance(value, kinds) and not isinstance(value, bool) else 0
+    return {'tokens': sum(number(r.get('tokens'), int) for r in receipts),
+            'costUsd': float(sum(number(r.get('costUsd'), (int, float)) for r in receipts))}
+
+
+def orchestration_sources(root, now):
+    """T3 launch records (t3-delegate launch_guard.py) updated in the window, summarized by orchestration
+    pattern and builder model: runs, merged outcomes, rework, verification failures, minutes to merge, tokens
+    and cost. Returns (summary, problems). Instruction text and briefs never leave the records."""
+    since, patterns, models, problems, unverified, records = now - timedelta(days=WINDOW_DAYS), {}, {}, set(), 0, 0
+    paths = []
+    for path in (root / 'ventures').glob('*/t3/*.json'):
+        try:
+            paths.append((-path.stat().st_mtime, str(path), path))
+        except OSError:
+            problems.add('orchestration records unreadable')
+    paths.sort()
+    if len(paths) > MAX_RECORDS and -paths[MAX_RECORDS - 1][0] >= since.timestamp():
+        # Unread records are older by mtime; they matter only while the last one read is still in the window.
+        problems.add('orchestration records truncated')
+    for _, _, path in paths[:MAX_RECORDS]:
+        record, state = load_json(path)
+        if state != 'ok' or not isinstance(record, dict) or not isinstance(record.get('attempt', 1), int):
+            problems.add('orchestration records unreadable')
+            continue
+        updated = parse_ts(record.get('updatedAt') or record.get('createdAt'))
+        if updated is None or updated < since:
+            continue
+        records += 1
+        receipt = record.get('receipt') if isinstance(record.get('receipt'), dict) else {}
+        metrics = record.get('metrics') if isinstance(record.get('metrics'), dict) else {}
+        failures = sum(v for v in (metrics.get('ciFailures'), metrics.get('reviewFailures')) if isinstance(v, int))
+        spent = attempt_spend([receipt] + [old.get('receipt') for old in record.get('history') or []
+                                           if isinstance(old, dict) and isinstance(old.get('receipt'), dict)])
+        recoveries = max(record.get('attempt', 1) - 1, 0)
+        merged = receipt.get('merge') == 'merged'
+        unverified += merged and not receipt.get('reviewer') and receipt.get('riskTier') != 'low'
+        started, finished = parse_ts(record.get('createdAt')), parse_ts(record.get('mergedAt'))
+        name = record.get('pattern') if isinstance(record.get('pattern'), str) and re.fullmatch(r'[a-z+-]{1,80}', record['pattern']) else 'unrecorded'
+        model = record.get('model') if isinstance(record.get('model'), str) and re.fullmatch(r'[\w.-]{1,100}', record['model']) else 'unrecorded'
+        for key, table in ((name, patterns), (model, models)):
+            row = table.setdefault(key, {'runs': 0, 'merged': 0, 'verification_failures': 0, 'recoveries': 0,
+                                         'tokens': 0, 'cost_usd': 0.0, 'minutes': []})
+            row['runs'] += 1
+            row['merged'] += merged
+            row['verification_failures'] += failures
+            row['recoveries'] += recoveries
+            row['tokens'] += spent['tokens']
+            row['cost_usd'] += spent['costUsd']
+            if merged and started and finished:
+                row['minutes'].append(round((finished - started).total_seconds() / 60))
+
+    def rows(table, label):
+        out = [{label: key, **{k: v for k, v in row.items() if k != 'minutes'}, 'cost_usd': round(row['cost_usd'], 2),
+                'median_minutes_to_merge': _median(row['minutes'])} for key, row in table.items()]
+        return sorted(out, key=lambda r: (-r['runs'], r[label]))
+
+    by_pattern = rows(patterns, 'pattern')  # signals use every pattern; the bundle shows the busiest
+    signals = sorted(
+        # A rate, not a count: a busy, healthy pattern must not wake the loop every week.
+        [f'rework:{r["pattern"]}' for r in by_pattern if r['runs'] >= MIN_REPEAT and
+         r['verification_failures'] + r['recoveries'] > REWORK_RATE * r['runs']] +
+        [f'no_outcome:{r["pattern"]}' for r in by_pattern
+         if r['pattern'] not in ('direct', 'unrecorded') and r['runs'] >= MIN_REPEAT and not r['merged']] +
+        (['unverified_merge'] if unverified else []))
+    return {'status': 'ok', 'records': records, 'by_pattern': by_pattern[:MAX_ITEMS],
+            'by_model': rows(models, 'model')[:MAX_ITEMS], 'unverified_merges': unverified,
+            'signals': signals[:MAX_ITEMS * 3]}, problems
+
+
 def hermes_json(*argv):
     result = subprocess.run([os.environ.get('HERMES_BIN', 'hermes'), 'kanban', *argv, '--json'],
                             capture_output=True, text=True, timeout=20)
@@ -380,7 +464,10 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
               'approvals_undelivered': dict(sorted(undelivered.items())),
               'repeated_patterns': sorted(patterns, key=lambda p: (-p['count'], p['board'], p['signature']))[:MAX_ITEMS],
               'repeated_corrections': sorted(corrections, key=lambda p: (-p['count'], p['board'], p['signature']))[:MAX_ITEMS],
-              'github': {'status': 'disabled'}}
+              'github': {'status': 'disabled'}, 'orchestration': {'status': 'disabled'}}
+    if kind == 'improvement':
+        bundle['orchestration'], orchestration_problems = orchestration_sources(root, now)
+        problems |= orchestration_problems
     if kind == 'improvement' and github is not False:
         try:
             bundle['github'] = (github or fetch_github)(repo or DEFAULT_REPO, now)
@@ -419,6 +506,8 @@ def collect(home, kind, now=None, list_tasks=None, show_task=None, github=None, 
                 reasons.append('failing cron')
             if bundle['github'].get('ci_failures', 0) >= MIN_REPEAT:
                 reasons.append('repeated CI failure')
+            if bundle['orchestration']['signals']:
+                reasons.append('orchestration evidence')
     bundle['wake_reasons'] = sorted(set(reasons))
     return bundle, bool(reasons)
 

@@ -17,7 +17,7 @@
   },
   "kit": {
     "repository": "https://github.com/its-nix/kit.git",
-    "revision": "354ee694fa3afe49e1bfa1d0f025cc69a2a70645"
+    "revision": "b8909fc1121e560fb0d272e7b40dd23751ee8be3"
   },
   "agency": {
     "repository": "msitarzewski/agency-agents",
