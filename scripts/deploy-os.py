@@ -1011,8 +1011,9 @@ def share_core_skills(state, run=run):
             raise ValueError('A venture skills.external_dirs value is not a list of paths')
         if NIXKIT_SKILLS in current:
             continue
-        run(cli + ['config', 'set', key, json.dumps(current + [NIXKIT_SKILLS])])
-        if NIXKIT_SKILLS not in (_config_value(run, cli, key) or []):
+        wanted = current + [NIXKIT_SKILLS]
+        run(cli + ['config', 'set', key, json.dumps(wanted)])
+        if _config_value(run, cli, key) != wanted:
             raise ValueError('Hermes did not record the NixKit skills directory for a venture lead')
 
 
@@ -1210,7 +1211,7 @@ def prepare_packs(release, state, image):
         if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9-]+', n)
                                               or n not in allowed for n in names):
             raise ValueError('Invalid core mount selection')
-        target = '/opt/data/skills/nixkit' if service == 'hermes' else '/var/lib/t3/.agents/skills'
+        target = NIXKIT_SKILLS if service == 'hermes' else '/var/lib/t3/.agents/skills'
         volumes[service] = {'volumes': [
             {'type': 'bind', 'source': str(core / name), 'target': target + '/' + name, 'read_only': True,
              'bind': {'create_host_path': False}} for name in names]}

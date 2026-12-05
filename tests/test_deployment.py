@@ -867,13 +867,15 @@ class DeploymentTests(unittest.TestCase):
             for name, owner in (('acme', 'acme'), ('beta', 'beta'), ('gamma', 'gamma'), ('clone', 'acme')):
                 (hermes / f'profiles/{name}/skills').mkdir(parents=True)
                 (hermes / f'profiles/{name}/nix-venture.json').write_text(json.dumps({'venture': owner}))
-            stored = {'acme': [], 'beta': ['/srv/own'], 'gamma': [deployment.NIXKIT_SKILLS]}
+            stored = {'acme': None, 'beta': '/srv/own', 'gamma': [deployment.NIXKIT_SKILLS]}  # None: key not set
             calls = []
 
             def runner(argv, input=None):
                 calls.append(argv)
                 profile, command = argv[7], argv[8:]
                 if command[:3] == ['config', 'get', '--json']:
+                    if stored[profile] is None:
+                        raise subprocess.CalledProcessError(1, argv, stderr=f'Config key not set: {command[3]}\n')
                     return json.dumps(stored[profile])
                 if command[:2] == ['config', 'set']:
                     stored[profile] = json.loads(command[3])
@@ -888,8 +890,13 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.share_core_skills(state, runner)
             stored['acme'] = []
-            with self.assertRaises(ValueError):  # a set that does not read back fails the deployment
-                deployment.share_core_skills(state, lambda argv, input=None: '[]' if 'get' in argv else '')
+
+            def after_set(readback):
+                answers = ['[]', readback]  # unset before the write, then the readback
+                return lambda argv, input=None: answers.pop(0) if 'get' in argv else ''
+            for readback in ('[]', json.dumps(json.dumps([deployment.NIXKIT_SKILLS])), json.dumps([deployment.NIXKIT_SKILLS, 'x'])):
+                with self.assertRaises(ValueError):  # a set that does not read back exactly fails the deployment
+                    deployment.share_core_skills(state, after_set(readback))
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
