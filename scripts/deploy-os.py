@@ -1006,7 +1006,7 @@ def share_core_skills(state, run=run):
         cli = ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p', target.parent.name]
         key = 'skills.external_dirs'
         current = _config_value(run, cli, key)
-        current = [current] if isinstance(current, str) else (current or [])
+        current = [] if current is None else [current] if isinstance(current, str) else current
         if not isinstance(current, list) or not all(isinstance(entry, str) for entry in current):
             raise ValueError('A venture skills.external_dirs value is not a list of paths')
         if NIXKIT_SKILLS in current:

@@ -886,9 +886,10 @@ class DeploymentTests(unittest.TestCase):
             self.assertTrue(all(c[:7] == ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p'] for c in calls))
             self.assertEqual({'acme', 'beta', 'gamma'}, {c[7] for c in calls})  # never the default or a copied marker
             self.assertEqual(['acme', 'beta'], [c[7] for c in calls if c[8:10] == ['config', 'set']])
-            stored['acme'] = {'not': 'a list'}
-            with self.assertRaises(ValueError):
-                deployment.share_core_skills(state, runner)
+            for wrong in ({'not': 'a list'}, {}, 0, [1]):
+                stored['acme'] = wrong
+                with self.assertRaises(ValueError):
+                    deployment.share_core_skills(state, runner)
             stored['acme'] = []
 
             def after_set(readback):
