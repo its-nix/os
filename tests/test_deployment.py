@@ -918,9 +918,22 @@ class DeploymentTests(unittest.TestCase):
                                   'target': f"{deployment.LEAD_SKILLS}/{Path(volume['target']).name}",
                                   'read_only': True, 'bind': {'create_host_path': False}}, volume)
             self.assertFalse(deployment.LEAD_SKILLS.startswith('/opt/data/'))  # no profile reads it implicitly
+            # The compose override gives hermes the default profile's missing binds plus every core skill for leads.
+            volumes = deployment.pack_volumes(core, {'hermes': ['orchestration'], 't3': ['grilling']}, names)
+            hermes_targets = [v['target'] for v in volumes['hermes']['volumes']]
+            self.assertEqual([f'{deployment.NIXKIT_SKILLS}/orchestration']
+                             + [f'{deployment.LEAD_SKILLS}/{name}' for name in sorted(names)], hermes_targets)
+            self.assertEqual(['/var/lib/t3/.agents/skills/grilling', '/opt/nixkit'],
+                             [v['target'] for v in volumes['t3']['volumes']])
+            self.assertTrue(all(v['read_only'] for vs in volumes.values() for v in vs['volumes']))
+            for wrong in (['not-core'], 'grilling', [1]):
+                with self.assertRaises(ValueError):
+                    deployment.pack_volumes(core, {'hermes': wrong, 't3': []}, names)
             (core / 'orchestration/SKILL.md').unlink()
             with self.assertRaises(ValueError):
                 deployment.lead_core_volumes(core, set(names))
+            with self.assertRaises(ValueError):
+                deployment.pack_volumes(core, {'hermes': [], 't3': []}, names)
 
     def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
         with tempfile.TemporaryDirectory() as td:
