@@ -7,6 +7,8 @@
 package_update: true
 package_upgrade: true
 packages:
+  - ca-certificates
+  - curl
   - docker.io
   - docker-buildx
   - docker-compose-v2
@@ -21,7 +23,6 @@ packages:
 users:
   - default
   - name: nixos
-    groups: [docker]
     shell: /bin/bash
     lock_passwd: true
 
@@ -85,9 +86,19 @@ write_files:
       ufw allow in on tailscale0
       ufw allow 41641/udp
       ufw --force enable
-      tailscale up --auth-key=file:/root/.tailscale-authkey --hostname=__HOSTNAME__
+      # ufw rewrites iptables; confirm the metadata rules survived before joining.
+      iptables -C OUTPUT -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT
+      iptables -C DOCKER-USER -d 169.254.169.254 -j REJECT
+      # Retry transient failures; an unconsumed single-use key stays valid between attempts.
+      for attempt in 1 2 3; do
+        tailscale up --auth-key=file:/root/.tailscale-authkey --hostname=__HOSTNAME__ && break
+        [ "$attempt" -lt 3 ] || exit 1
+        sleep 30
+      done
 
 runcmd:
+  # The users stage runs before docker.io creates its group, so add the membership once the package exists.
+  - [usermod, -aG, docker, nixos]
   - [systemctl, enable, --now, docker, sysstat, unattended-upgrades]
   - [systemctl, enable, --now, nix-block-metadata.service]
   - [/usr/local/sbin/nix-join-tailnet]

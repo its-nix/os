@@ -1,11 +1,13 @@
 {
   "name": "nix-os-1",
-  "server_type": "cx43",
+  "server_type": "cx33",
   "image": "ubuntu-24.04",
   "location": "fsn1",
-  "backups": true,
+  "backups": false,
+  "backups_note": "Off. Recovery uses the daily state capture to the private Docker Hub repository and Google Drive, and the host is rebuilt from code. Take a manual snapshot before cutover, an OS upgrade or a resize, and delete it afterwards. The cutover rehearsal must prove a restore from those copies alone.",
   "ipv4_allowance_eur": 1.0,
   "ipv4_allowance_note": "Margin for the primary IPv4, which is billed separately from the server type and is not read live",
+  "tailscale_tag": "tag:nix-os",
   "labels": {"owner": "nix-os", "role": "company-host", "managed-by": "deploy-hetzner"},
   "ssh_key": {"name": "nix-os-operator", "public_key_file": "~/.ssh/id_ed25519.pub"},
   "firewall": {
@@ -20,7 +22,10 @@
     "source": "Hostinger srv1316015 sysstat, 9 days of 10-minute samples",
     "cpu": {"vcpus": 2, "peak_percent": 68.7, "p95_percent": 22.8},
     "memory": {"gb": 8, "peak_percent": 49.4},
-    "disk": {"gb": 96, "used_gb": 61, "reclaimable_image_gb": 18.5},
-    "choice": "Measured peak is about 4 GB RAM and 1.4 vCPU. cx33 (4 vCPU, 8 GB, 80 GB) would run today's load at about half its memory. cx43 (8 vCPU, 16 GB, 160 GB) is recommended on a projection, not a measurement: Mint adds concurrent T3 build worktrees (each a harness plus a toolchain), and the 80 GB disk of cx33 is close to today's 61 GB use."
+    "disk": {"gb": 96, "used_gb": 61, "reclaimable_gb": 27, "reclaimable_detail": "18.5 GB unused images, 2.6 GB unused volumes, 6 GB build cache (docker system df, 2026-12-06)"},
+    "role": "Lean always-on coordinator: Hermes leads, T3 orchestration, Hindsight and timers. Builds, tests and inference route to the GPU rig and other tailnet machines.",
+    "choice": "cx33 (4 vCPU, 8 GB, 80 GB). Measured peak is about 4 GB RAM and 1.4 vCPU. After pruning, restorable state is about 34 GB, about 40% of the disk. The rehearsal records the restore's peak disk use, which must leave at least 15% free. Heavy work runs on other tailnet machines, so the coordinator stays small.",
+    "live_price": {"read_on": "2026-12-06", "command": "hcloud server-type describe cx33 -o json", "location": "fsn1", "monthly_gross_eur": 9.99, "with_ipv4_allowance_eur": 10.99},
+    "resize_rule": "Resize in place to cx43 with --keep-disk when CPU busy or memory stays above 70% for a week, measured with sar -u and sar -r on this host. That keeps the 80 GB disk, so a downgrade stays possible. The server must be shut down for the change, which takes the coordinator offline for a few minutes; see the resize steps in README.md. When disk stays above 70% for a week (df), add a Hetzner Volume; a resize without --keep-disk also grows the disk but rules out a downgrade. Buy a separate machine only for a measured bottleneck that other tailnet machines cannot absorb."
   }
 }

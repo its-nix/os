@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import tempfile
@@ -46,7 +47,11 @@ def plan(spec):
     lines = [f'# Hetzner plan for {spec["name"]} ({spec["server_type"]}, {spec["location"]}); nothing is executed',
              '# 1. confirm local Tailscale is Running and no peer, online or not, already uses the host name',
              f'# 2. read live prices and every server labelled {policy.MANAGED}; refuse above the approved total cap',
-             '# 3. describe every resource first; refuse if any existing one differs from the spec']
+             '# 3. list labelled snapshots, which are billed outside the cap',
+             '# 4. describe every resource first; refuse if any existing one differs from the spec',
+             '# 5. before buying a server: require --boot-record matching this cloud-init (sha256 '
+             f'{policy.cloud_init_sha256()}), image {spec["image"]} and tag {spec["tailscale_tag"]}; '
+             'format in deploy/hetzner/README.md#provision']
     for resource, name, create in commands(spec):
         lines += [f'# {resource} {name}: create only if `hcloud {resource} describe {name} -o json` says not found',
                   shlex.join(create)]
@@ -70,18 +75,22 @@ def billing_warning(attempted):
         raise Refused(f'unexpected {exc.__class__.__name__}: {exc}. {BILLED}') from None
 
 
-def build(spec, run, env, tmp, user_data_text, peers_before):
+def build(spec, run, env, tmp, user_data_text, peers_before, boot_record=None, today=None):
     """Validate every existing resource, then create what is missing."""
     current = {resource: clients.describe(run, env, resource, name) for resource, name, _ in commands(spec)}
     firewall_id = (current['firewall'] or {}).get('id')
-    if current['server'] is not None and current['firewall'] is None:
-        raise Refused('server exists but its firewall does not; reconcile by hand after review')
+    for resource in ('firewall', 'ssh-key'):
+        if current['server'] is not None and current[resource] is None:
+            raise Refused(f'server exists but its {resource} does not; reconcile by hand after review')
     for resource in current:
         if current[resource] is not None:
             policy.check_existing(resource, current[resource], spec, firewall_id)
     if current['server'] is None and clients.peer_named(spec['name'], peers_before):
         raise Refused(f'a tailnet peer named {spec["name"]} already exists (online or not); remove it in the Tailscale '
                       'admin console before buying a new host')
+    if current['server'] is None:
+        # Only a purchase needs the boot record; reruns that check an existing server do not.
+        print(f'boot record: sha256 {policy.check_boot_record(boot_record, spec, today)}')
     user_data, rules = Path(tmp) / 'user-data.yaml', Path(tmp) / 'rules.json'
     user_data.touch(mode=0o600)
     user_data.write_text(user_data_text)
@@ -102,7 +111,7 @@ def build(spec, run, env, tmp, user_data_text, peers_before):
             firewall_id = (current['firewall'] or {}).get('id')
             policy.check_existing(resource, current[resource], spec, firewall_id)
             print(f'{resource} {name}: created')
-    if spec['backups'] and current['server'].get('backup_window') is None:
+    if spec['backups'] and not policy.backups_active(current['server']):
         with billing_warning(True):
             result = run(['hcloud', 'server', 'enable-backup', spec['name']], env)
             if result.returncode != 0:
@@ -110,7 +119,27 @@ def build(spec, run, env, tmp, user_data_text, peers_before):
             print(f'backups {spec["name"]}: enabled')
 
 
-def apply(spec, approval_path, run=clients.run, today=None, sleep=time.sleep, join_timeout=clients.JOIN_TIMEOUT):
+def render_vm(spec, hostname, out):
+    """Write user-data for the local VM rehearsal under a hostname distinct from the real host, so the test
+    node never collides with it. Uses the same template, so the boot record's cloud-init hash still matches."""
+    if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', hostname or '') or hostname == spec['name']:
+        raise Refused(f'--hostname must be a lowercase DNS label other than {spec["name"]}')
+    authkey_file = os.environ.get('TAILSCALE_AUTHKEY_FILE')
+    if not authkey_file:
+        raise Refused('set TAILSCALE_AUTHKEY_FILE to a test node key; secrets are never passed as arguments')
+    authkey = policy.read_text(authkey_file, 'TAILSCALE_AUTHKEY_FILE', secret=True).strip()
+    text = policy.render_user_data(authkey, hostname)
+    path = Path(out)
+    if path.exists():
+        raise Refused(f'{out} already exists; choose a new path')
+    path.touch(mode=0o600)
+    path.write_text(text)
+    print(f'wrote VM user-data for {hostname} to {out} (mode 0600, holds the test key); '
+          f'cloud-init sha256 {policy.cloud_init_sha256()}')
+
+
+def apply(spec, approval_path, boot_record=None, run=clients.run, today=None, sleep=time.sleep,
+          join_timeout=clients.JOIN_TIMEOUT):
     token_file, authkey_file = os.environ.get('HCLOUD_TOKEN_FILE'), os.environ.get('TAILSCALE_AUTHKEY_FILE')
     if not token_file or not authkey_file:
         raise Refused('set HCLOUD_TOKEN_FILE and TAILSCALE_AUTHKEY_FILE; secrets are never passed as arguments')
@@ -130,31 +159,45 @@ def apply(spec, approval_path, run=clients.run, today=None, sleep=time.sleep, jo
         total = policy.check_cap(round(new + clients.managed_monthly_total(run, env, spec, spec['name']), 2), approval)
         print(f'price check: €{total}/month for all managed servers, within cap €{approval["monthly_cap_eur"]} '
               f'({approval["approval_ref"]})')
-        build(spec, run, env, tmp, user_data_text, peers_before)
-    if not clients.wait_for_tailnet(spec['name'], run, ts_env, join_timeout, sleep):
-        raise Refused(f'{spec["name"]} is not online as a unique peer carrying tag:nix-os. {BILLED}')
+        snapshots = clients.managed_snapshots(run, env)
+        if snapshots:
+            print(f'warning: {len(snapshots)} managed snapshot(s) are billed outside the cap until deleted: '
+                  + '; '.join(snapshots))
+        build(spec, run, env, tmp, user_data_text, peers_before, boot_record, today)
+    if not clients.wait_for_tailnet(spec['name'], spec['tailscale_tag'], run, ts_env, join_timeout, sleep):
+        raise Refused(f'{spec["name"]} is not online as a unique peer carrying {spec["tailscale_tag"]}. Likely causes: '
+                      f'the node key lacks that tag, was already used or has expired; the tailnet ACL hides tagged '
+                      f'nodes from this machine; or a name collision renamed the node. {BILLED}')
     print(f'tailnet {spec["name"]}: online')
     return total
 
 
-def apply_approved(spec, approval):
+def apply_approved(spec, approval, boot_record):
     if not approval:
         raise Refused('apply needs --approval; the CEO has not approved a purchase')
-    apply(spec, approval)
+    apply(spec, approval, boot_record)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('command', choices=['plan', 'apply'])
+    parser.add_argument('command', choices=['plan', 'apply', 'render-vm'])
+    parser.add_argument('--hostname', help='render-vm: test hostname, distinct from the real host')
+    parser.add_argument('--out', type=Path, help='render-vm: new file for the VM user-data')
     parser.add_argument('--spec', type=Path, default=policy.SPEC)
     parser.add_argument('--approval', type=Path, help='CEO purchase approval JSON (required for apply)')
+    parser.add_argument('--boot-record', type=Path,
+                        help='operator record of the local VM boot and tailnet join (required for apply)')
     args = parser.parse_args(argv)
     try:
         spec = policy.load_spec(args.spec)
         if args.command == 'plan':
             print(plan(spec))
+        elif args.command == 'render-vm':
+            if not args.out:
+                raise Refused('render-vm needs --out')
+            render_vm(spec, args.hostname, args.out)
         else:
-            apply_approved(spec, args.approval)
+            apply_approved(spec, args.approval, args.boot_record)
     except Refused as exc:
         print(f'refused: {exc}', file=sys.stderr)
         return 2

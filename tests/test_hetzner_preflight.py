@@ -41,6 +41,8 @@ class BackupFails(base.Fake):
 class HetznerPreflightTest(unittest.TestCase):
     setUp = base.HetznerApplyTest.setUp
     apply = base.HetznerApplyTest.apply
+    approval_file = base.HetznerApplyTest.approval_file
+    boot_record = base.HetznerApplyTest.boot_record
 
     def test_drift_is_refused_before_anything_is_created(self):
         built = base.Fake()
@@ -70,10 +72,14 @@ class HetznerPreflightTest(unittest.TestCase):
 
     def test_online_requires_a_unique_host_with_the_approved_tag(self):
         peer = {'HostName': 'nix-os-1', 'Online': True}
-        self.assertFalse(clients.peer_online('nix-os-1', {'a': peer}))
+        self.assertFalse(clients.peer_online('nix-os-1', {'a': peer}, 'tag:nix-os'))
         tagged = {**peer, 'Tags': ['tag:nix-os']}
-        self.assertTrue(clients.peer_online('nix-os-1', {'a': tagged}))
-        self.assertFalse(clients.peer_online('nix-os-1', {'a': peer, 'b': tagged}))
+        self.assertTrue(clients.peer_online('nix-os-1', {'a': tagged}, 'tag:nix-os'))
+        self.assertFalse(clients.peer_online('nix-os-1', {'a': tagged}, 'tag:other'))
+        # A stale offline node with the same name does not hide the new host; two online tagged hosts do.
+        stale = {**tagged, 'Online': False}
+        self.assertTrue(clients.peer_online('nix-os-1', {'a': peer, 'b': tagged, 'c': stale}, 'tag:nix-os'))
+        self.assertFalse(clients.peer_online('nix-os-1', {'a': tagged, 'b': dict(tagged)}, 'tag:nix-os'))
 
     def test_offline_peer_with_the_host_name_blocks_a_purchase(self):
         fake = SameNamePeer()
@@ -137,6 +143,13 @@ class HetznerPreflightTest(unittest.TestCase):
             with self.subTest(error=type(error).__name__), patch.object(subprocess, 'run', side_effect=error), \
                     self.assertRaises(Refused):
                 clients.run(['hcloud', 'server', 'list'], {})
+        # Creating a server waits for Hetzner's action, so it gets a longer limit than lookups.
+        self.assertEqual(clients.call_timeout(['hcloud', 'server', 'create', '--name', 'x']), clients.CREATE_TIMEOUT)
+        self.assertEqual(clients.call_timeout(['hcloud', 'server', 'list']), clients.CALL_TIMEOUT)
+        with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['hcloud'], 900)) as called, \
+                self.assertRaisesRegex(Refused, 'timed out after 900s; the resource may exist now'):
+            clients.run(['hcloud', 'server', 'create', '--name', 'x'], {})
+        self.assertEqual(called.call_args.kwargs['timeout'], clients.CREATE_TIMEOUT)
 
     def test_cli_refusals_exit_2_without_tracebacks(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:

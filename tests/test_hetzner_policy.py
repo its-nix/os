@@ -2,6 +2,8 @@ import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -19,6 +21,7 @@ class HetznerPolicyTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.spec = policy.load_spec()
+        self.spec.update(server_type='cx43', backups=True)
 
     def write(self, name, data):
         path = Path(self.tmp.name) / name
@@ -49,7 +52,9 @@ class HetznerPolicyTest(unittest.TestCase):
     def test_malformed_spec_values_are_refused_not_tracebacks(self):
         for changes, message in (({'firewall': {'rules': 'nope'}}, 'malformed'), ({'backups': 'false'}, 'true or false'),
                                  ({'ipv4_allowance_eur': -1}, 'at least 0'), ({'ipv4_allowance_eur': float('nan')}, 'finite'),
-                                 ({'ipv4_allowance_eur': '1'}, 'finite'), ({'labels': {}}, 'managed-by')):
+                                 ({'ipv4_allowance_eur': '1'}, 'finite'), ({'labels': {}}, 'managed-by'),
+                                 ({'tailscale_tag': 'nix-os'}, 'tag:name'), ({'tailscale_tag': None}, 'tag:name'),
+                                 ({'image': 'ubuntu-22.04'}, 'noble')):
             with self.subTest(changes=changes), self.assertRaisesRegex(policy.Refused, message):
                 policy.load_spec(self.variant(**changes))
         for text, message in (('{not json', 'malformed JSON'), ('[1]', 'JSON object')):
@@ -63,7 +68,8 @@ class HetznerPolicyTest(unittest.TestCase):
     def test_approval_must_name_this_server_and_be_valid(self):
         policy.load_approval(self.approval(), self.spec, TODAY)
         for overrides, message in (({'server_name': 'nix-os-2'}, 'server_name'), ({'server_type': 'cx33'}, 'server_type'),
-                                   ({'location': 'nbg1'}, 'location'), ({'expires': '2026-12-01'}, 'expired'),
+                                   ({'location': 'nbg1'}, 'location'), ({'approved_by': True}, 'missing approved_by'),
+                                   ({'expires': '2026-12-01'}, 'expired'),
                                    ({'expires': 'soon'}, 'ISO date'), ({'monthly_cap_eur': 0}, 'positive'),
                                    ({'monthly_cap_eur': float('inf')}, 'finite'), ({'monthly_cap_eur': True}, 'positive'),
                                    ({'approved_by': ''}, 'missing approved_by'), ({'approval_ref': None}, 'missing approval_ref')):
@@ -84,7 +90,8 @@ class HetznerPolicyTest(unittest.TestCase):
         text = policy.render_user_data('tskey-auth-test', 'nix-os-1')
         self.assertIn('--auth-key=file:/root/.tailscale-authkey --hostname=nix-os-1', text)
         self.assertIn('content: tskey-auth-test', text)
-        for key in ('tskey-api-abc', 'tskey-client-abc', 'tskey-abc', 'tskey-auth-a b', ''):
+        for key in ('tskey-api-abc', 'tskey-client-abc', 'tskey-abc', 'tskey-auth-a b', '', 'tskey-auth-', 'tskey-auth-a"b',
+                    'tskey-auth-a: b', 'tskey-auth-a#b'):
             with self.subTest(key=key), self.assertRaisesRegex(policy.Refused, 'node auth key'):
                 policy.render_user_data(key, 'nix-os-1')
 
@@ -101,6 +108,30 @@ class HetznerPolicyTest(unittest.TestCase):
         join = text.index('tailscale up')
         self.assertLess(text.index('ufw --force enable'), join)
         self.assertLess(text.index('is-active --quiet nix-block-metadata'), join)
+        # The metadata rules are rechecked after ufw rewrites iptables and before the join.
+        recheck = text.index('iptables -C OUTPUT', text.index('ufw --force enable'))
+        self.assertLess(recheck, join)
+        self.assertLess(text.index('iptables -C DOCKER-USER', recheck), join)
+        # The docker group exists only after the package installs, so membership is added in runcmd, not in users.
+        self.assertNotIn('groups: [docker]', text)
+        self.assertIn('[usermod, -aG, docker, nixos]', text)
+
+    @unittest.skipUnless(shutil.which('ruby'), 'needs a YAML parser; Ruby ships one on macOS and GitHub runners')
+    def test_rendered_cloud_init_parses_as_yaml_with_the_expected_structure(self):
+        text = policy.render_user_data('tskey-auth-test_1-x', 'nix-os-1')
+        self.assertTrue(text.startswith('#cloud-config\n'))
+        parsed = json.loads(subprocess.run(
+            ['ruby', '-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load(STDIN.read))'],
+            input=text, text=True, capture_output=True, check=True).stdout)
+        self.assertEqual(set(parsed), {'package_update', 'package_upgrade', 'packages', 'users', 'swap',
+                                       'write_files', 'runcmd'})
+        self.assertIn('docker.io', parsed['packages'])
+        files = {f['path']: f for f in parsed['write_files']}
+        self.assertEqual(files['/root/.tailscale-authkey']['content'].strip(), 'tskey-auth-test_1-x')
+        join = files['/usr/local/sbin/nix-join-tailnet']['content']
+        self.assertIn('--hostname=nix-os-1', join)
+        self.assertTrue(all(isinstance(step, (str, list)) for step in parsed['runcmd']))
+        self.assertIn(['usermod', '-aG', 'docker', 'nixos'], parsed['runcmd'])
 
     def test_inventory_gives_every_item_a_disposition(self):
         inventory = json.loads((ROOT / 'deploy/hetzner/inventory.json').read_text())

@@ -17,8 +17,12 @@ The first draft failed review. Each item below must be met and tested.
 ### Host and tooling
 - On the Hetzner image, inspect the effective default user, sudo grants, authorized-key installation and root key login through the tailnet before switching the deploy target. Record the actual operator accounts with access.
 - Boot the rendered cloud-init once in a local Ubuntu 24.04 VM and validate it with `cloud-init schema`. Check the effective sshd settings with `sshd -T`. Confirm that sysstat and unattended-upgrades are active, and reboot once after `package_upgrade`.
-- Record the minimum `hcloud` version, plus fixtures of its real JSON, "not found" output and `tailscale status --json` states. Replace the assumed shapes in the test fake with them.
-- Match the joined node by its tag or address as well as its name.
+- The "not found" lines are recorded in [`fixtures/hcloud-1.72.1-not-found.json`](../../../deploy/hetzner/fixtures/hcloud-1.72.1-not-found.json). Before any rerun of `apply`, record the real `server describe -o json` of the new host (including `backup_window` with backups off), its firewall JSON and `tailscale status --json` with the peer's tags. Replace the assumed shapes in the test fake with them. This is a gate: no rerun of `apply` against the new host counts as evidence until the fake is rebuilt from those fixtures.
+- Gate before `apply`: on a Hetzner server, confirm in the web console that `hcloud server reset-password` works on the image, because break-glass access depends on it.
+- `peer_online` counts exactly one online peer whose `HostName` is the host name and which carries the tag. It assumes Tailscale suffixes only the DNS name (`nix-os-1-1`) on a collision and keeps `HostName`. In the VM, join a second node with the same name and record both `HostName` and `DNSName`. If `HostName` also changes, match the tag plus the first DNS label instead.
+- Run a post-boot assertion script in the VM: `sshd -T`, `getent group docker` (with `nixos` a member), the metadata `iptables -C` rules, `ufw status`, and the consumed auth key. Record the minimum Tailscale version that supports `--auth-key=file:`, next to hcloud 1.72.1.
+- Join the VM with a `tag:nix-os` key and confirm that the operator machine's `tailscale status --json` shows that tag on it. Then write the JSON boot record that `apply --boot-record` checks ([format](../../../deploy/hetzner/README.md#provision)).
+- On the cx33, check free space before the restore and record the peak disk use during it (`df`, sampled every 10 seconds). If the peak leaves less than 15% of the 80 GB free, stage the restore through a temporary Hetzner Volume or reopen the server type decision.
 
 ### Cutover
 - Bootstrap the new host as in OS delivery's one-time setup: the `nixos` key, its sudo rule for the launcher, the launcher itself, the restricted CI key and the source link. `apply` leaves only the root operator key.
@@ -30,6 +34,11 @@ The first draft failed review. Each item below must be met and tested.
 - Stop all `nixos-*` containers before any `mv` of a state root, and force-recreate them on deploy.
 - Install the Todoist token with mode `0600`, which the worker requires. Name the administrator account that performs the root steps on both hosts.
 - Freeze CI with `gh workflow disable ci.yml` for the window, and confirm no run is in flight. This temporarily changes check enforcement, so it needs the CEO's approval for the window.
+
+### Off-host copies (Hetzner backups are off)
+- Restore the Hetzner host using only the Docker Hub recovery image and the Google Drive copies, then rebuild the host from code. No Hetzner backup or snapshot may be used in this proof.
+- Confirm that a faulty or malicious capture run cannot delete or overwrite the Drive and Docker Hub history. Use retention, version history or a write-only credential. Record the oldest restorable point.
+- Take a manual snapshot before cutover, and delete it after sign-off.
 
 ### Rollback
 - Before resume: disable both Hetzner timers (approval and recovery) as well as the containers, so two approval workers never run. Account for writes on Hetzner after the services started.

@@ -1,5 +1,6 @@
 """Pure checks for the Hetzner host: spec, approval, cap and drift. No I/O beyond reading files."""
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -67,13 +68,17 @@ def _finite(value, minimum):
 def load_spec(path=SPEC):
     spec = read_json(path, 'host spec')
     try:
-        for key in ('name', 'server_type', 'image', 'location', 'labels', 'firewall', 'ssh_key', 'backups'):
+        for key in ('name', 'server_type', 'image', 'location', 'labels', 'firewall', 'ssh_key', 'backups', 'tailscale_tag'):
             if key not in spec:
                 raise Refused(f'host spec is missing {key}')
         if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', str(spec['name'])):
             raise Refused('host spec name must be a lowercase DNS label; it is written into a root shell script')
         if spec['labels'].get('managed-by') != MANAGED.split('=')[1]:
             raise Refused(f'host spec labels must include {MANAGED}')
+        if not isinstance(spec['tailscale_tag'], str) or not re.fullmatch(r'tag:[a-z0-9][a-z0-9-]*', spec['tailscale_tag']):
+            raise Refused('host spec tailscale_tag must look like tag:name; the node key must carry it')
+        if spec['image'] != 'ubuntu-24.04':
+            raise Refused('host spec image must be ubuntu-24.04: cloud-init.yaml installs Tailscale from its noble repository')
         if not isinstance(spec['backups'], bool):
             raise Refused('host spec backups must be true or false')
         if not _finite(spec.get('ipv4_allowance_eur', 1.0), 0):
@@ -88,7 +93,8 @@ def load_spec(path=SPEC):
 def load_approval(path, spec, today=None):
     """Return the approval when it covers this exact server and has not expired."""
     approval = read_json(path, 'approval')
-    missing = [f for f in APPROVAL_FIELDS if not isinstance(approval.get(f), (str, int, float)) or approval.get(f) == '']
+    missing = [f for f in APPROVAL_FIELDS if not isinstance(approval.get(f), (str, int, float)) or approval.get(f) == ''
+               or (f != 'monthly_cap_eur' and isinstance(approval.get(f), bool))]
     if missing:
         raise Refused(f'approval is missing {", ".join(missing)}')
     for field, key in (('server_name', 'name'), ('server_type', 'server_type'), ('location', 'location')):
@@ -120,6 +126,13 @@ def monthly_price(server_type_json, location):
     if not _finite(value, 0):
         raise Refused('hcloud returned a malformed price list')
     return value
+
+
+def backups_active(server):
+    """The Hetzner Cloud API documents `backup_window` as null when backups are disabled. Null and an empty
+    string both count as off. This is not yet pinned by a real server fixture, which needs a purchased server;
+    the rehearsal records one. A wrong guess fails safe: a rerun refuses as drift and the cost is overstated."""
+    return bool(server.get('backup_window'))
 
 
 def monthly_cost(server_type_json, location, backups, ipv4_allowance_eur):
@@ -159,7 +172,7 @@ def check_existing(resource, current, spec, firewall_id=None):
         if live != sorted(json.dumps(r, sort_keys=True) for r in firewall_rules(spec)):
             raise Refused('firewall exists with different rules; reconcile it by hand after review')
     elif resource == 'server':
-        if not spec['backups'] and current.get('backup_window') is not None:
+        if not spec['backups'] and backups_active(current):
             raise Refused('server has active backups outside the spec; reconcile the budget before applying')
         checks = {
             'type': ((current.get('server_type') or {}).get('name'), spec['server_type']),
@@ -172,12 +185,49 @@ def check_existing(resource, current, spec, firewall_id=None):
                 raise Refused(f'server exists with a different {what}: {have!r}, expected {want!r}')
 
 
+def cloud_init_sha256():
+    return hashlib.sha256(CLOUD_INIT.read_bytes()).hexdigest()
+
+
+BOOT_RECORD_MAX_AGE_DAYS = 14
+
+
+def check_boot_record(path, spec, today=None):
+    """The operator's JSON record of a local VM boot of this cloud-init and its tailnet join.
+
+    It is still the operator's own statement, so it cannot prove the boot happened. It does refuse a
+    record from an older template, another image or tag, a failed join, or a tag the operator machine
+    could not see, which the post-purchase join check depends on. Returns the record's SHA-256."""
+    if not path:
+        raise Refused('buying a server needs --boot-record: boot the rendered cloud-init in a local VM and record '
+                      'the join first; nothing was created')
+    record = read_json(path, 'boot record')
+    expected = {'cloud_init_sha256': cloud_init_sha256(), 'image': spec['image'], 'tailnet_joined': True,
+                'tag_seen_from_operator': spec['tailscale_tag'], 'nixos_in_docker_group': True}
+    for field, value in expected.items():
+        if record.get(field) != value or type(record.get(field)) is not type(value):
+            raise Refused(f'boot record {field} must be {json.dumps(value)}; boot the current cloud-init again and '
+                          'record the result; nothing was created')
+    if not isinstance(record.get('booted_on'), str):
+        raise Refused('boot record booted_on must be an ISO date; nothing was created')
+    try:
+        booted = dt.date.fromisoformat(record['booted_on'])
+    except ValueError:
+        raise Refused('boot record booted_on must be an ISO date; nothing was created') from None
+    age = ((today or dt.date.today()) - booted).days
+    if not -1 <= age <= BOOT_RECORD_MAX_AGE_DAYS:  # one day ahead tolerates time-zone skew
+        raise Refused(f'boot record booted_on must be within the last {BOOT_RECORD_MAX_AGE_DAYS} days; boot the current '
+                      'cloud-init again; nothing was created')
+    return hashlib.sha256(Path(os.path.expanduser(str(path))).read_bytes()).hexdigest()
+
+
 def render_user_data(authkey, hostname):
     text = CLOUD_INIT.read_text()
     if TAILSCALE_PLACEHOLDER not in text or '__HOSTNAME__' not in text:
         raise Refused('cloud-init template lost its placeholders')
     # Only a node auth key: API tokens (tskey-api-) and OAuth secrets (tskey-client-) must never
     # reach user-data, which stays readable on the host.
-    if not authkey.startswith('tskey-auth-') or any(c.isspace() for c in authkey):
+    # The key lands in a YAML scalar, so allow only the characters Tailscale keys use.
+    if not re.fullmatch(r'tskey-auth-[A-Za-z0-9_-]+', authkey):
         raise Refused('TAILSCALE_AUTHKEY_FILE must hold a single-use node auth key (tskey-auth-…)')
     return text.replace(TAILSCALE_PLACEHOLDER, authkey).replace('__HOSTNAME__', hostname)

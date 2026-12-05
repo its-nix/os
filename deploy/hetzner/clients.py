@@ -11,17 +11,25 @@ policy = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(policy)
 Refused = policy.Refused
 
-JOIN_TIMEOUT = 900
+JOIN_TIMEOUT = 1800  # first boot runs package_upgrade and the Docker install before the join
 CALL_TIMEOUT = 120
 
 
+CREATE_TIMEOUT = 900  # hcloud waits for the server create action, which can take minutes
+
+
+def call_timeout(argv):
+    return CREATE_TIMEOUT if argv[:3] == ['hcloud', 'server', 'create'] else CALL_TIMEOUT
+
+
 def run(argv, env):
+    timeout = call_timeout(argv)
     try:
-        return subprocess.run(argv, env=env, text=True, capture_output=True, check=False, timeout=CALL_TIMEOUT)
+        return subprocess.run(argv, env=env, text=True, capture_output=True, check=False, timeout=timeout)
     except FileNotFoundError:
         raise Refused(f'{argv[0]} is not installed') from None
     except subprocess.TimeoutExpired:
-        raise Refused(f'{shlex.join(argv[:3])} timed out after {CALL_TIMEOUT}s') from None
+        raise Refused(f'{shlex.join(argv[:3])} timed out after {timeout}s; the resource may exist now') from None
 
 
 def parse(result, what):
@@ -31,15 +39,21 @@ def parse(result, what):
         raise Refused(f'{what} returned malformed JSON') from None
 
 
+# The exact "not found" line, recorded from hcloud 1.72.1 on 2026-12-06. Any other wording refuses
+# rather than being read as "absent", which could otherwise buy a duplicate server.
+NOT_FOUND = {'server': 'Server', 'firewall': 'Firewall', 'ssh-key': 'SSH Key', 'server-type': 'Server Type'}
+
+
 def describe(run, env, resource, name):
-    """The resource's JSON, or None only when hcloud says it does not exist."""
+    """The resource's JSON, or None only when hcloud says exactly that it does not exist."""
     result = run(['hcloud', resource, 'describe', name, '-o', 'json'], env)
     if result.returncode == 0:
         data = parse(result, f'hcloud {resource} describe')
         if not isinstance(data, dict):
             raise Refused(f'hcloud {resource} describe returned no object')
         return data
-    if 'not found' in result.stderr.lower():
+    label = NOT_FOUND.get(resource)
+    if label and result.returncode == 1 and result.stderr.strip() == f'hcloud: {label} not found: {name}':
         return None
     raise Refused(f'could not look up {resource} {name}: {result.stderr.strip()[:300]}')
 
@@ -70,8 +84,19 @@ def managed_monthly_total(run, env, spec, exclude):
         if server.get('name') != exclude:
             server_type = live_server_type(run, env, (server.get('server_type') or {}).get('name'))
             total += policy.monthly_cost(server_type, policy.server_location(server),
-                                         server.get('backup_window') is not None, spec.get('ipv4_allowance_eur', 1.0))
+                                         policy.backups_active(server), spec.get('ipv4_allowance_eur', 1.0))
     return round(total, 2)
+
+
+def managed_snapshots(run, env):
+    """Labelled manual snapshots. They are billed per GB outside the server cap until deleted."""
+    result = run(['hcloud', 'image', 'list', '--type', 'snapshot', '-l', policy.MANAGED, '-o', 'json'], env)
+    if result.returncode != 0:
+        raise Refused('could not list managed snapshots; nothing was created')
+    images = parse(result, 'hcloud image list')
+    if not isinstance(images, list):
+        raise Refused('hcloud image list did not return a list; nothing was created')
+    return [f'{i.get("description") or i.get("id")} ({i.get("image_size") or "?"} GB)' for i in images]
 
 
 def tailnet_peers(run, env):
@@ -83,10 +108,13 @@ def tailnet_peers(run, env):
     return status.get('Peer') or {}
 
 
-def peer_online(name, peers):
-    matches = [p for p in peers.values() if p.get('HostName') == name]
-    return (len(matches) == 1 and matches[0].get('Online') is True
-            and 'tag:nix-os' in (matches[0].get('Tags') or []))
+def peer_online(name, peers, tag):
+    """Exactly one online peer with this host name carries the tag, so a stale offline node of the same name
+    does not hide the host. Assumes Tailscale suffixes only the DNS name on a collision and keeps HostName;
+    the rehearsal records this."""
+    matches = [p for p in peers.values() if p.get('HostName') == name and p.get('Online') is True
+               and tag in (p.get('Tags') or [])]
+    return len(matches) == 1
 
 
 def peer_named(name, peers):
@@ -94,12 +122,12 @@ def peer_named(name, peers):
     return any(p.get('HostName') == name or (p.get('DNSName') or '').split('.')[0] == name for p in peers.values())
 
 
-def wait_for_tailnet(name, run, env, timeout=JOIN_TIMEOUT, sleep=time.sleep):
-    """True once `name` is online. Transient status errors are retried until the deadline."""
+def wait_for_tailnet(name, tag, run, env, timeout=JOIN_TIMEOUT, sleep=time.sleep):
+    """True once `name` is online carrying `tag`. Transient status errors are retried until the deadline."""
     deadline = time.monotonic() + timeout
     while True:
         try:
-            if peer_online(name, tailnet_peers(run, env)):
+            if peer_online(name, tailnet_peers(run, env), tag):
                 return True
         except Refused:
             pass

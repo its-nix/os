@@ -14,12 +14,14 @@ Each row has one status:
 | Requirement | Status | Where | Next step |
 | --- | --- | --- | --- |
 | Hostinger audit: load, workloads, credentials, external dependencies | verified | [`inventory.json`](../deploy/hetzner/inventory.json), measured 2026-12-05 | Refresh at cutover |
-| Sizing from measured workloads | verified | Nine days of sysstat; the recommendation is labelled a projection ([sizing](../deploy/hetzner/README.md#sizing)) | Re-measure on the new host |
+| Sizing: CPU and memory | verified | Nine days of sysstat (CPU peak 1.4 vCPU, memory peak 4 GB) and the CEO's lean-coordinator role (2026-12-06) give `cx33`. The resize rule is in [sizing](../deploy/hetzner/README.md#sizing) | Re-measure on the new host |
+| Sizing: disk | gap | About 34 GB after pruning 27 GB, operator-reported. The cx33 disk is 80 GB and does not grow with a `--keep-disk` resize | Rehearsal prune, then record restore peak disk use |
 | Automated, price-capped provisioning | CEO | [`provision.py`](../deploy/hetzner/README.md#provision): dry-run plan, drift refusal, total-cost cap, tailnet join check. Tested against a fake CLI only | Purchase approval and token |
 | Capacity to add infrastructure when justified | built, off | One approval per named server; the cap covers every server labelled `managed-by=deploy-hetzner` | New approval per server |
 | No premature Hostinger teardown | built, off | Nothing here deletes, resizes or cancels a host; cancellation stays a CEO action after sign-off | Sign-off rules in the rehearsal increment |
 | Secure networking and least privilege | built, off | Tailnet-only firewall and ufw, no Tailscale SSH, root-only metadata access. Checked statically by tests; cloud-init has not booted yet | Boot once in a local VM, then apply with the first host |
-| Backups and verified restoration | gap | Daily hot capture and isolated restore are verified on Hostinger ([recovery](DOCKERHUB-RECOVERY.md)); not yet on Hetzner | [Rehearsal increment](superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md) |
+| Backups and verified restoration | gap | Hetzner backups are off by CEO decision (2026-12-06). Recovery relies on the daily capture to Docker Hub and Google Drive plus a rebuild from code. Daily hot capture and isolated restore are verified on Hostinger ([recovery](DOCKERHUB-RECOVERY.md)), not yet on Hetzner | [Rehearsal increment](superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md): restore from those copies alone |
+| Capture history resists deletion or overwrite | gap | Not verified. The same automation writes the Drive and Docker Hub copies | Rehearsal increment: retention, version history or a write-only credential, and a recorded oldest restorable point |
 | State readback for restore and cutover | gap | Requirements recorded from review | Rehearsal increment |
 | Cutover and rollback without state loss | gap | Requirements recorded from review | Rehearsal increment |
 | CI deploys over the tailnet | gap | `ci.yml` uses public SSH today | Rehearsal increment |
@@ -43,8 +45,8 @@ Each row has one status:
 
 ## CEO actions
 
-1. **Hetzner purchase:** approve a server name, type, location and monthly cap in the [approval file format](../deploy/hetzner/README.md#provision). Recommended: `nix-os-1`, `cx43`, `fsn1`, €25 per month including backups. Answered "not yet" on 2026-12-05.
-2. After purchase approval, set up the Hetzner billing account and payment method. Create one dedicated project and supply its read-write API token through secret delivery.
+1. **Hetzner purchase:** approve a server name, type, location and monthly cap in the [approval file format](../deploy/hetzner/README.md#provision). Operator preconditions are separate from that approval. Before buying, `apply` needs `--boot-record`, a JSON record of a local VM boot and tailnet join. It must match the current cloud-init, image and tag, and show the tag visible from the operator machine. The CEO confirmed this requirement on 2026-12-06. The node key must carry the spec's tag, `tag:nix-os`. Recommended on 2026-12-06: `nix-os-1`, `cx33`, `fsn1`, capped at €12 per month. That is a lean coordinator without Hetzner backups (about €11 per month including IPv4), resized from measurements. The CEO answered "not yet" on 2026-12-05. The CEO stated on 2026-12-06 that the one-year Hostinger term was paid around January 2026, so it renews around January 2027. The exact date is to be read from the Hostinger billing page. Complete the cutover before that date. If renewal is unavoidable, renew for the shortest term offered.
+2. The Hetzner account and project exist, and a read-only project token was supplied on 2026-12-06 for inventory and pricing. After purchase approval, supply a read-write token for that project through secret delivery, and confirm the payment method.
 3. Restrict `tag:nix-os` in the tailnet policy. Permit operator SSH inbound and the approved inference port on `pop` outbound. Verify effective access in both directions, including absence of broader wildcard grants. Then issue a pre-approved, single-use node key carrying `tag:nix-os`, expiring within a day. Supply it through secret file delivery for `TAILSCALE_AUTHKEY_FILE`. When CI moves, permit its ephemeral deploy identity to reach only TCP 22 on this tag.
 4. **GPU node:** bring tailnet node `pop` (RTX 5070 Ti) online. The CEO confirmed on 2026-12-05 that this will happen.
 5. **Docker Hub** sign-in on the new host, and a decision on whether Algua's host services and `nixvert-validation` move.
