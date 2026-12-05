@@ -993,6 +993,30 @@ def install_gate_scripts(source, state, run=run):
             _hermes_install(run, home, f'gate-{loop}.py', collector, '755')
 
 
+NIXKIT_SKILLS = '/opt/data/skills/nixkit'
+
+
+def share_core_skills(state, run=run):
+    """Give each venture lead the NixKit core skills: add the default profile's read-only core mount
+    to its `skills.external_dirs`, keeping any other entries. Profile-local skills still win."""
+    hermes = state / 'hermes'
+    for target in os_skill_targets(state):
+        if target.parent == hermes:
+            continue
+        cli = ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p', target.parent.name]
+        key = 'skills.external_dirs'
+        current = _config_value(run, cli, key)
+        current = [] if current is None else [current] if isinstance(current, str) else current
+        if not isinstance(current, list) or not all(isinstance(entry, str) for entry in current):
+            raise ValueError('A venture skills.external_dirs value is not a list of paths')
+        if NIXKIT_SKILLS in current:
+            continue
+        wanted = current + [NIXKIT_SKILLS]
+        run(cli + ['config', 'set', key, json.dumps(wanted)])
+        if _config_value(run, cli, key) != wanted:
+            raise ValueError('Hermes did not record the NixKit skills directory for a venture lead')
+
+
 def install_company_scripts(source, state):
     """Deployment-owned copies for Hermes' no-agent crons (scripts/nix-os/)."""
     hermes = state / 'hermes'
@@ -1120,6 +1144,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         sync_os_skills(source, state)
         install_company_scripts(source, state)
         install_gate_scripts(source, state, run)
+        share_core_skills(state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.
@@ -1186,7 +1211,7 @@ def prepare_packs(release, state, image):
         if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9-]+', n)
                                               or n not in allowed for n in names):
             raise ValueError('Invalid core mount selection')
-        target = '/opt/data/skills/nixkit' if service == 'hermes' else '/var/lib/t3/.agents/skills'
+        target = NIXKIT_SKILLS if service == 'hermes' else '/var/lib/t3/.agents/skills'
         volumes[service] = {'volumes': [
             {'type': 'bind', 'source': str(core / name), 'target': target + '/' + name, 'read_only': True,
              'bind': {'create_host_path': False}} for name in names]}
