@@ -56,7 +56,7 @@ What the setup does keep out:
 
 | Who | How |
 | --- | --- |
-| T3 and the reviewer | They run on their own bridge networks (`nixos-coding`, `nixos-review`); the server is on `nixos-memory` and published on host loopback only. Probed from both containers on the VPS: host-loopback ports (Hermes's API and dashboard) and a loopback-published container port on another network (T3's) all time out via the bridge gateway and the other container's address. |
+| T3 | T3 runs on `nixos-coding`. The memory server runs on `nixos-memory` and publishes only on host loopback. |
 | Other host processes and users | The API key. Hermes is the only container on the host network. Root and the `nixos` operator (Docker group) can read the key anyway. |
 | The internet | Published on `127.0.0.1` only; the deploy checks the listener. |
 

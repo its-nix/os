@@ -36,7 +36,6 @@ The collector compares the latest sample against the oldest of the last five sam
 
 - Every PR gets a tier.
 - A high-tier PR must explain how to undo it.
-- The independent reviewer applies a stricter bar to high-tier PRs.
 - The founder samples high-tier merges after the fact. This sampling is non-blocking. Decision D18 removed per-PR founder approval, and this gate does not bring it back.
 
 ### Parts
@@ -47,7 +46,6 @@ The collector compares the latest sample against the oldest of the last five sam
 | Classifier | `automation/risk/classify.py` | Pure stdlib functions: `parse_diff`, `classify`, `section` and `body_problems`. It also has a small CLI for CI. |
 | CI job | `risk` in `.github/workflows/ci.yml` | Listed in `verify`'s `needs`. It fails a high-tier PR whose description lacks the required plans. |
 | Sampling marker | `high-stakes` in `ci.yml` | Runs only for high-tier PRs. `verify` waits for it and accepts it as skipped, so a high-tier PR cannot merge before the marker is recorded. |
-| Reviewer | `deploy/reviewer/reviewer.mjs` | A JavaScript copy of the matcher. It adds a stricter prompt block for `high` and shows the tier on the check's `Reviewer:` line. |
 | Digest | `skills/company-ops/scripts/digest.py` | Adds `High-stakes merges to sample · #a, #b` for merged PRs where `high-stakes` succeeded. |
 
 ### Tiers
@@ -71,11 +69,11 @@ The job exits with 3 when a plan is missing. CI reads the description from the `
 
 ### Trust boundaries
 
-- **Rules and classifier come from the base commit.** CI reads `rules.json` and `classify.py` from the PR's base commit when they exist there. The reviewer reads `rules.json` from the exact default-branch commit through the API. A PR therefore cannot lower its own tier by editing either file. A change to the classifier's command line must land in two steps: first a version that accepts both forms, then the workflow change.
-- **Broken rules or a broken classifier fail toward strict, not closed.** An unreadable or invalid `rules.json` makes the CI job and the reviewer treat the PR as `high`. The PR then passes with a rollback plan, so a broken rules file cannot block the PR that fixes it. If the trusted classifier itself fails (any exit other than 0 or 3), CI reruns the same classifier with `--strict`. That mode skips the diff, rates the change `high`, and requires both plans. It never runs the PR's copy of the classifier. If `--strict` also fails, the job fails.
+- **Rules and classifier come from the base commit.** CI reads `rules.json` and `classify.py` from the PR's base commit when they exist there. A PR therefore cannot lower its own tier by editing either file. A change to the classifier's command line must land in two steps: first a version that accepts both forms, then the workflow change.
+- **Broken rules or a broken classifier fail toward strict, not closed.** An unreadable or invalid `rules.json` makes the CI job treat the PR as `high`. The PR then passes with a rollback plan, so a broken rules file cannot block the PR that fixes it. If the trusted classifier itself fails (any exit other than 0 or 3), CI reruns the same classifier with `--strict`. That mode skips the diff, rates the change `high`, and requires both plans. It never runs the PR's copy of the classifier. If `--strict` also fails, the job fails.
 - **PR attributes cannot hide lines.** The diff is generated with `--text --no-textconv`, so a `.gitattributes` entry such as `-diff` added by the PR cannot turn changed lines into a binary stub.
 - **Unusual file names are decoded.** Git's C-style quoted paths (tabs, newlines, quotes, backslashes, octal bytes) are decoded, not rejected. `**` also matches across newlines in a name.
-- **The plan is written by the builder.** The high-tier prompt tells the reviewer to check that the rollback plan is correct for this diff. The founder's post-merge sample is the human check.
+- **The plan is written by the builder.** The founder's post-merge sample is the human check.
 
 ### Calibration
 
@@ -96,13 +94,11 @@ To repeat the measurement, run `classify.py` over `git diff --no-renames <sha>~1
 ### Enable and operate
 
 - **CI (`risk`, `high-stakes`)**: live as soon as this merges. `verify` requires `risk`, which always succeeds on push, schedule and dispatch, so main deploys are unaffected. Because PR CI runs on the merge ref, open PRs pick up the gate on their next run, and a high-tier one fails until its description gains the plans. Adding `edited` to the `pull_request` types means every title or description edit re-runs the full CI.
-- **Reviewer**: takes effect after the reviewer container is recreated (`docker compose … up -d reviewer`, see `deploy/reviewer/README.md`). Recreation re-reviews open `its-nix/os` PRs once, because the policy version now includes a hash of the rules.
 - **Digest**: no setup. The digest calls `gh` for the sampling line only when the venture's `merged_prs` count is above zero. It adds the line only when at least one high-tier merge is known. If `gh` is missing, fails, or returns 100 or more rows, the digest output is unchanged.
 
 **Rollback.** Revert the squash commit.
 
 - `verify` goes back to requiring `evaluate` and `quality`, the `risk` and `high-stakes` jobs disappear, and edits stop re-running CI.
-- The reviewer drops the tier after its container is recreated.
 - The digest loses the sampling line.
 - No state is written anywhere, so there is nothing to migrate or restore.
 
@@ -334,7 +330,7 @@ echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pul
 1. Check that every routed board and Lead profile exists in the running stack (`hermes kanban boards list --json --all`, `hermes profile list`). The routes come from `nix-os.yaml`, the previous-deployment manifest, so fix `routes[]` / `extra_routes` by PR first if any are missing.
 2. Create the secret file on the host as root, mode 0400, owned by the receiver uid: `$NIX_CLEAN_ROOT/events/webhook-secret` (random, at least 16 bytes, one trailing newline allowed). Create `$NIX_CLEAN_ROOT/events/{receiver,applier,spool}/` owned by the Hermes uid.
 3. Start the receiver in dry-run: `docker compose --env-file <pinned deployment env> -f deploy/events/compose.yaml --profile events up -d`. Set `NIX_EVENTS_USER` to the uid:gid that owns `$NIX_CLEAN_ROOT/hermes` and `NIX_EVENTS_RELEASE` to the deployed release checkout. It is published on `127.0.0.1:18650`.
-4. Expose only the path `/events/github` through the existing tunnel to `127.0.0.1:18650`. Keep it separate from the reviewer's `/github` route, and leave the reviewer's ports untouched. Then add a repository webhook on each routed repository: content type `application/json`, the same secret, and events Check runs, Workflow runs, Deployment statuses and Issues.
+4. Expose only the path `/events/github` through the existing tunnel to `127.0.0.1:18650`. Then add a repository webhook on each routed repository: content type `application/json`, the same secret, and events Check runs, Workflow runs, Deployment statuses and Issues.
 5. Watch dry-run receipts (`docker logs nixos-event-router`, `$NIX_CLEAN_ROOT/events/receiver/dry-run/ledger.json`) for a day. GitHub does not retry failed deliveries on its own. After a 5xx, redeliver by hand from the webhook's Recent Deliveries page.
 6. To act: merge a PR that sets `event_router.activation` to `"enabled"`, then restart with `NIX_EVENTS_MODE=apply` and `--profile events --profile events-apply`. Confirm that `/opt/hermes/.venv/bin/hermes` exists in the image (the applier's `PATH` points there). Disable by stopping the applier or setting the mode back to `dry-run`. The ledger and request files are state; never delete them to force a replay.
 
@@ -372,7 +368,7 @@ Always pass `--preview`: without it the run would advance the digest snapshot th
 then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
 attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
 credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as
-"unavailable", never as zero. For a PR, a CI step or the reviewer host can run
+"unavailable", never as zero. For a PR, a CI step or a developer can run
 `python3 -m automation.reports pr --compare ... --checks ... --out change-map.html` and attach the file.
 
 **Verification.** `tests/test_reports.py`: snapshot fixtures for both pages, a malicious-title escaping test, a

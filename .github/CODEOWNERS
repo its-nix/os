@@ -1,4 +1,1 @@
-# Deployed reviewer policy. Use root-anchored literal files or directories ending in /.
-# Every path listed here needs a VPS approval file for the exact head SHA before the reviewer App
-# reviews it (see docs/AUTHORITY.md). The founder removed every protected path on 2026-11-30 for
-# speed: CI and the independent review gate every change. Add a line here to re-protect a path.
+# No paths currently require a designated code owner.

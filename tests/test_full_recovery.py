@@ -142,26 +142,18 @@ class FullRecoveryTests(unittest.TestCase):
             with self.assertRaises(recovery.Refusal, msg=missing):
                 recovery.require_state({k: v for k, v in full.items() if k != missing})
 
-    def test_reviewer_logins_and_app_key_are_captured_but_its_caches_are_not(self):
+    def test_retired_reviewer_is_excluded_from_new_captures(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for name in ('reviewer/secrets/app.pem', 'reviewer/secrets/seed', 'reviewer/reviewer.env',
-                         'reviewer/home/.claude/.credentials.json', 'reviewer/home/.codex/auth.json',
-                         'reviewer/home/.local/share/opencode/auth.json', 'reviewer/home/.grok/auth.json',
-                         'reviewer/home/.gemini/antigravity-cli/state.json',
-                         'reviewer/home/.npm/_cacache/x', 'reviewer/home/.cache/y', 'reviewer/home/.codex/tmp/z'):
-                (root / name).parent.mkdir(parents=True, exist_ok=True)
-                (root / name).write_text('x')
-            (root / 'reviewer/secrets/app.pem').chmod(0o400)
-            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root)}
-        for kept in ('reviewer/secrets/app.pem', 'reviewer/secrets/seed', 'reviewer/reviewer.env',
-                     'reviewer/home/.claude/.credentials.json', 'reviewer/home/.codex/auth.json',
-                     'reviewer/home/.local/share/opencode/auth.json', 'reviewer/home/.grok/auth.json',
-                     'reviewer/home/.gemini/antigravity-cli/state.json'):
-            self.assertIn(kept, rels)
-        self.assertFalse(any(r.startswith(('reviewer/home/.npm/', 'reviewer/home/.cache/',
-                                           'reviewer/home/.codex/tmp/')) for r in rels))
+            for name in ('reviewer/secrets/app.pem', 'reviewer/home/login', 'hermes/profiles/reviewer/role'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fixture')
+            for hot in (True, False):
+                rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=hot)}
+                self.assertFalse(any(p == 'reviewer' or p.startswith('reviewer/') for p in rels))
+                self.assertIn('hermes/profiles/reviewer/role', rels)
 
     def test_hindsight_codex_login_is_captured_but_its_runtime_temp_links_are_not(self):
         recovery = self.module()
