@@ -44,7 +44,7 @@ Each row has one status:
 ## CEO actions
 
 1. **Hetzner purchase:** approve a server name, type, location and monthly cap in the [approval file format](../deploy/hetzner/README.md#provision). Recommended: `nix-os-1`, `cx43`, `fsn1`, €25 per month including backups. Answered "not yet" on 2026-12-05.
-2. **Hetzner API token** for one dedicated project, given through a secret prompt.
-3. **Tailscale:** a node auth key for the host that is tagged, pre-approved, single-use and expires within a day. Later, an ephemeral tagged OAuth client and an ACL for CI deploys.
+2. After purchase approval, set up the Hetzner billing account and payment method. Create one dedicated project and supply its read-write API token through secret delivery.
+3. Before issuing the pre-approved, single-use node key (expires within a day), restrict `tag:nix-os` in the tailnet policy. Permit operator SSH inbound and the approved inference port on `pop` outbound. Verify the effective rules in both directions, including absence of broader wildcard grants. When CI moves, permit its ephemeral deploy identity to reach only TCP 22 on this tag.
 4. **GPU node:** bring tailnet node `pop` (RTX 5070 Ti) online. The CEO confirmed on 2026-12-05 that this will happen.
 5. **Docker Hub** sign-in on the new host, and a decision on whether Algua's host services and `nixvert-validation` move.

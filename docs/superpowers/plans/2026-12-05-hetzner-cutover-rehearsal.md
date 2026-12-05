@@ -15,6 +15,7 @@ The first draft failed review. Each item below must be met and tested.
 - Calibrate against a real capture-and-restore round trip.
 
 ### Host and tooling
+- On the Hetzner image, inspect the effective default user, sudo grants, authorized-key installation and root key login through the tailnet before switching the deploy target. Record the actual operator accounts with access.
 - Boot the rendered cloud-init once in a local Ubuntu 24.04 VM and validate it with `cloud-init schema`. Check the effective sshd settings with `sshd -T`. Confirm that sysstat and unattended-upgrades are active, and reboot once after `package_upgrade`.
 - Record the minimum `hcloud` version, plus fixtures of its real JSON, "not found" output and `tailscale status --json` states. Replace the assumed shapes in the test fake with them.
 - Match the joined node by its tag or address as well as its name.

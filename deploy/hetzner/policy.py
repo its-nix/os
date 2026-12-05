@@ -159,6 +159,8 @@ def check_existing(resource, current, spec, firewall_id=None):
         if live != sorted(json.dumps(r, sort_keys=True) for r in firewall_rules(spec)):
             raise Refused('firewall exists with different rules; reconcile it by hand after review')
     elif resource == 'server':
+        if not spec['backups'] and current.get('backup_window') is not None:
+            raise Refused('server has active backups outside the spec; reconcile the budget before applying')
         checks = {
             'type': ((current.get('server_type') or {}).get('name'), spec['server_type']),
             'location': (server_location(current), spec['location']),

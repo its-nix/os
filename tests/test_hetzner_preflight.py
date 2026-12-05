@@ -74,6 +74,15 @@ class HetznerPreflightTest(unittest.TestCase):
             self.apply(fake)
         self.assertEqual(fake.mutations(), [])
 
+    def test_active_backups_outside_spec_block_reuse(self):
+        built = base.Fake()
+        self.apply(built)
+        self.spec['backups'] = False
+        fake = base.Fake(existing=built.resources, tailnet=(True,))
+        with self.assertRaisesRegex(Refused, 'active backups'):
+            self.apply(fake)
+        self.assertEqual(fake.mutations(), [])
+
     def test_unexpected_output_after_create_still_warns_about_billing(self):
         with self.assertRaisesRegex(Refused, 'unexpected .*may exist and be billed'):
             self.apply(BrokenAfterCreate())
