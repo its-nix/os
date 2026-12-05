@@ -44,11 +44,17 @@ def describe(run, env, resource, name):
     raise Refused(f'could not look up {resource} {name}: {result.stderr.strip()[:300]}')
 
 
-def new_server_cost(run, env, spec):
-    result = run(['hcloud', 'server-type', 'describe', spec['server_type'], '-o', 'json'], env)
-    if result.returncode != 0:
+def live_server_type(run, env, name):
+    if not isinstance(name, str) or not name:
+        raise Refused('missing server type for live pricing')
+    data = describe(run, env, 'server-type', name)
+    if data is None or data.get('name') != name:
         raise Refused('could not read the live server price; nothing was created')
-    return policy.monthly_cost(parse(result, 'hcloud server-type describe'), spec['location'], spec['backups'],
+    return data
+
+
+def new_server_cost(run, env, spec):
+    return policy.monthly_cost(live_server_type(run, env, spec['server_type']), spec['location'], spec['backups'],
                                spec.get('ipv4_allowance_eur', 1.0))
 
 
@@ -62,7 +68,8 @@ def managed_monthly_total(run, env, spec, exclude):
     total = 0.0
     for server in servers:
         if server.get('name') != exclude:
-            total += policy.monthly_cost(server.get('server_type'), policy.server_location(server),
+            server_type = live_server_type(run, env, (server.get('server_type') or {}).get('name'))
+            total += policy.monthly_cost(server_type, policy.server_location(server),
                                          server.get('backup_window') is not None, spec.get('ipv4_allowance_eur', 1.0))
     return round(total, 2)
 
@@ -77,7 +84,9 @@ def tailnet_peers(run, env):
 
 
 def peer_online(name, peers):
-    return any(p.get('HostName') == name and p.get('Online') for p in peers.values())
+    matches = [p for p in peers.values() if p.get('HostName') == name]
+    return (len(matches) == 1 and matches[0].get('Online') is True
+            and 'tag:nix-os' in (matches[0].get('Tags') or []))
 
 
 def peer_named(name, peers):

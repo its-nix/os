@@ -45,6 +45,7 @@ Each row has one status:
 
 1. **Hetzner purchase:** approve a server name, type, location and monthly cap in the [approval file format](../deploy/hetzner/README.md#provision). Recommended: `nix-os-1`, `cx43`, `fsn1`, €25 per month including backups. Answered "not yet" on 2026-12-05.
 2. After purchase approval, set up the Hetzner billing account and payment method. Create one dedicated project and supply its read-write API token through secret delivery.
-3. Before issuing the pre-approved, single-use node key (expires within a day), restrict `tag:nix-os` in the tailnet policy. Permit operator SSH inbound and the approved inference port on `pop` outbound. Verify the effective rules in both directions, including absence of broader wildcard grants. When CI moves, permit its ephemeral deploy identity to reach only TCP 22 on this tag.
+3. Restrict `tag:nix-os` in the tailnet policy. Permit operator SSH inbound and the approved inference port on `pop` outbound. Verify effective access in both directions, including absence of broader wildcard grants. Then issue a pre-approved, single-use node key carrying `tag:nix-os`, expiring within a day. Supply it through secret file delivery for `TAILSCALE_AUTHKEY_FILE`. When CI moves, permit its ephemeral deploy identity to reach only TCP 22 on this tag.
 4. **GPU node:** bring tailnet node `pop` (RTX 5070 Ti) online. The CEO confirmed on 2026-12-05 that this will happen.
 5. **Docker Hub** sign-in on the new host, and a decision on whether Algua's host services and `nixvert-validation` move.
+6. At cutover, approve the CI freeze window and retarget the GitHub `vps` environment after restore and readback pass. If Algua moves, approve the ingress and DNS change in that window.

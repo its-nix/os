@@ -68,6 +68,13 @@ class HetznerPreflightTest(unittest.TestCase):
             self.apply(fake)
         self.assertEqual(fake.mutations(), [])
 
+    def test_online_requires_a_unique_host_with_the_approved_tag(self):
+        peer = {'HostName': 'nix-os-1', 'Online': True}
+        self.assertFalse(clients.peer_online('nix-os-1', {'a': peer}))
+        tagged = {**peer, 'Tags': ['tag:nix-os']}
+        self.assertTrue(clients.peer_online('nix-os-1', {'a': tagged}))
+        self.assertFalse(clients.peer_online('nix-os-1', {'a': peer, 'b': tagged}))
+
     def test_offline_peer_with_the_host_name_blocks_a_purchase(self):
         fake = SameNamePeer()
         with self.assertRaisesRegex(Refused, 'already exists \\(online or not\\)'):

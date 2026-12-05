@@ -53,7 +53,7 @@ class Fake:
         if state == 'NeedsLogin':
             return done(argv, out=json.dumps({'BackendState': 'NeedsLogin', 'Peer': None}))
         listed = state is True or self.other_peer
-        peers = {'n1': {'HostName': 'nix-os-1', 'Online': True}} if listed else None
+        peers = {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': ['tag:nix-os']}} if listed else None
         return done(argv, out=json.dumps({'BackendState': 'Running', 'Peer': peers}))
 
     def __call__(self, argv, env):
@@ -63,7 +63,7 @@ class Fake:
             return self.tailscale(argv)
         kind, verb = argv[1], argv[2]
         if (kind, verb) == ('server-type', 'describe'):
-            return done(argv, out=json.dumps(CX43))
+            return done(argv, out=json.dumps({'cx33': CX33, 'cx43': CX43}[argv[3]]))
         if (kind, verb) == ('server', 'list'):
             return done(argv, out=json.dumps(self.others))
         if verb == 'describe':
@@ -160,6 +160,14 @@ class HetznerApplyTest(unittest.TestCase):
             self.assertEqual(fake.mutations(), [])
         self.assertEqual(self.apply(Fake(others=[server(name='nix-os-2', backups=True)]), monthly_cap_eur=40),
                          round(2 * ONE, 2))
+
+    def test_other_server_price_is_fetched_when_list_omits_prices(self):
+        other = server(name='existing', server_type={'name': 'cx33', 'prices': None})
+        self.assertEqual(self.apply(Fake(others=[other])), round(ONE + 7.0, 2))
+        over = Fake(others=[other])
+        with self.assertRaisesRegex(Refused, 'exceeds the approved cap'):
+            self.apply(over, monthly_cap_eur=20)
+        self.assertEqual(over.mutations(), [])
 
     def test_join_wait_retries_and_billed_messages(self):
         self.assertEqual(self.apply(Fake(tailnet=(False, None, 'NeedsLogin', False, True)), join_timeout=60), ONE)

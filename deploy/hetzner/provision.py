@@ -132,7 +132,7 @@ def apply(spec, approval_path, run=clients.run, today=None, sleep=time.sleep, jo
               f'({approval["approval_ref"]})')
         build(spec, run, env, tmp, user_data_text, peers_before)
     if not clients.wait_for_tailnet(spec['name'], run, ts_env, join_timeout, sleep):
-        raise Refused(f'{spec["name"]} is not online on the tailnet, so its join script did not finish. {BILLED}')
+        raise Refused(f'{spec["name"]} is not online as a unique peer carrying tag:nix-os. {BILLED}')
     print(f'tailnet {spec["name"]}: online')
     return total
 
