@@ -638,6 +638,7 @@ class OrchestrationInvariantTests(GuardCase):
         self.assertEqual(2, code)
         self.assertIn('not the PR head', err['error'])
         self.assertEqual(0, self.complete('--pr', PR, '--review', 'approved', '--review-attestation', ATTESTED, '--head', HEAD)[0])
+        self.assertEqual(2, self.complete('--pr', PR, '--review', 'approved')[0])  # restating approval needs a line
         self.assertEqual(0, self.complete('--pr', PR, '--ci', 'green', '--merge', 'merged')[0])  # same round, still attested
         for bad in (('--tokens', '-1'), ('--cost-usd', 'nan'), ('--cost-usd', 'inf'), ('--cost-usd', '-0.5')):
             self.assertEqual(2, self.complete('--pr', PR, *bad)[0], bad)
@@ -659,6 +660,12 @@ class OrchestrationInvariantTests(GuardCase):
         body = f'## Acceptance criteria\n`node --test tests/*.test.mjs` passes with 119 of 119 tests.\n\n{real}\n'
         self.assertEqual([], classify.body_problems(body, {'tier': 'medium', 'migration_plan': False, 'hits': []},
                                                     'e1a674f47b9c59cd27b9e64c417f663b60951246'))
+
+    def test_guard_and_ci_parse_the_same_attestation_line(self):
+        risk = importlib.util.spec_from_file_location('risk_classify_pattern', ROOT / 'automation/risk/classify.py')
+        classify = importlib.util.module_from_spec(risk)
+        risk.loader.exec_module(classify)
+        self.assertEqual(guard.ATTESTATION.pattern, classify.ATTESTATION.pattern)
 
     def test_low_risk_changes_merge_without_review_only_when_ci_says_low(self):
         self.begin()

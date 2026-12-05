@@ -40,7 +40,7 @@ existed (no stored instruction) keep the earlier behavior. The record also carri
 improvement loop: pattern, models, attempts, verification failures, tokens, cost and timestamps.
 
 Exit codes: 0 ok, 2 invalid input or unreadable record, 3 refused (a launch already exists),
-4 invalid state transition, 5 lock busy.
+4 invalid state transition or a branch held by another card of this venture (`choose_branch`), 5 lock busy.
 """
 
 import argparse
@@ -243,7 +243,8 @@ def orchestration(args):
 
 
 def branch_in_use(path, project, branch):
-    """Another active card of this venture already owns this worktree branch."""
+    """Another active card of this venture already owns this worktree branch. Other ventures are not scanned;
+    default branches embed the venture and card, so only an explicit shared --branch can collide across them."""
     for other in path.parent.glob('*.json'):
         if other == path:
             continue
@@ -400,7 +401,7 @@ def completion_gate(args, previous, receipt):
     """Approval needs this round's attestation; a merge needs green CI and an approved review (n/a only when low)."""
     low = receipt.get('riskTier') == 'low'
     if receipt.get('review') == 'approved' and (not receipt.get('reviewer') or (
-            previous.get('review') != 'approved' and args.review_attestation is None)):
+            (args.review == 'approved' or previous.get('review') != 'approved') and args.review_attestation is None)):
         raise Refusal(INVALID, '--review approved needs --review-attestation for this round: a fresh-context '
                       'review by a different model, from NixKit pre-push-review `attest`')
     if receipt.get('merge') == 'merged' and not (
