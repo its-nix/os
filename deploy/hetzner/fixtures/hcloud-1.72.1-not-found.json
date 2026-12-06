@@ -1,0 +1,12 @@
+{
+  "recorded_on": "2026-12-06",
+  "hcloud_version": "v1.72.1",
+  "command": "hcloud <resource> describe nix-os-fixture-absent -o json",
+  "note": "Read-only calls with a read-only project token against an empty project. Exit code and stderr as printed.",
+  "results": {
+    "server": {"exit": 1, "stderr": "hcloud: Server not found: nix-os-fixture-absent"},
+    "firewall": {"exit": 1, "stderr": "hcloud: Firewall not found: nix-os-fixture-absent"},
+    "ssh-key": {"exit": 1, "stderr": "hcloud: SSH Key not found: nix-os-fixture-absent"},
+    "server-type": {"exit": 1, "stderr": "hcloud: Server Type not found: nix-os-fixture-absent"}
+  }
+}
