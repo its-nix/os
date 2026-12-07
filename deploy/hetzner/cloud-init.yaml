@@ -1,0 +1,104 @@
+#cloud-config
+# Base host for Nix OS on Hetzner. It contains no secrets in Git: provision.py substitutes a
+# single-use, pre-approved, tagged tailnet auth key at apply time into a mode-600 temporary file.
+# User-data stays readable from the metadata service, so the key must be single-use and short-lived
+# (it is worthless once consumed), and only root may reach the metadata address (see below).
+# Application state arrives later through the verified recovery restore, never through cloud-init.
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - docker.io
+  - docker-buildx
+  - docker-compose-v2
+  - git
+  - jq
+  - python3
+  - sysstat
+  - ufw
+  - unattended-upgrades
+  - zstd
+
+users:
+  - default
+  - name: nixos
+    shell: /bin/bash
+    lock_passwd: true
+
+swap:
+  filename: /swapfile
+  size: 4G
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-nix-os.conf
+    permissions: '0644'
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+  - path: /etc/docker/daemon.json
+    permissions: '0644'
+    content: |
+      {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}, "live-restore": true}
+  # Only root may read user-data (and its consumed auth key) from the metadata service. OUTPUT covers
+  # host-network services such as Hermes (non-root uid); DOCKER-USER covers bridged containers. The
+  # rules are re-added after Docker starts on each boot, so containers restarted in that short window
+  # could reach metadata; by then the key has been consumed.
+  - path: /etc/systemd/system/nix-block-metadata.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Allow only root to reach the cloud metadata service
+      After=docker.service
+      Requires=docker.service
+      # Follow Docker through restarts (PartOf) and fresh starts (WantedBy below), so the rules are rechecked each time.
+      PartOf=docker.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'iptables -C OUTPUT -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT 2>/dev/null || iptables -I OUTPUT -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT'
+      ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254 -j REJECT 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j REJECT'
+      [Install]
+      WantedBy=multi-user.target docker.service
+  - path: /root/.tailscale-authkey
+    permissions: '0600'
+    content: __TAILSCALE_AUTHKEY_FILE_CONTENT__
+  - path: /usr/local/sbin/nix-join-tailnet
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      # Join last: the node appears online only after this script's own steps succeeded (metadata
+      # rules active, Tailscale installed, ufw enabled). It does not prove every package or sshd
+      # setting; the rehearsal checks those. If the join itself fails, ufw already blocks public SSH,
+      # so only the Hetzner console reaches the host (README "Break-glass access").
+      set -eu
+      trap 'shred -u /root/.tailscale-authkey 2>/dev/null || true' EXIT
+      systemctl is-active --quiet nix-block-metadata.service
+      curl -fsSL --retry 5 --retry-all-errors -o /usr/share/keyrings/tailscale-archive-keyring.gpg https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
+      curl -fsSL --retry 5 --retry-all-errors -o /etc/apt/sources.list.d/tailscale.list https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list
+      apt-get -o DPkg::Lock::Timeout=300 update
+      apt-get -o DPkg::Lock::Timeout=300 install -y tailscale
+      ufw default deny incoming
+      ufw default allow outgoing
+      ufw allow in on tailscale0
+      ufw allow 41641/udp
+      ufw --force enable
+      # ufw rewrites iptables; confirm the metadata rules survived before joining.
+      iptables -C OUTPUT -d 169.254.169.254 -m owner ! --uid-owner 0 -j REJECT
+      iptables -C DOCKER-USER -d 169.254.169.254 -j REJECT
+      # Retry transient failures; an unconsumed single-use key stays valid between attempts.
+      for attempt in 1 2 3; do
+        tailscale up --auth-key=file:/root/.tailscale-authkey --hostname=__HOSTNAME__ && break
+        [ "$attempt" -lt 3 ] || exit 1
+        sleep 30
+      done
+
+runcmd:
+  # The users stage runs before docker.io creates its group, so add the membership once the package exists.
+  - [usermod, -aG, docker, nixos]
+  # The sysstat package writes ENABLED="false" on install, so turn collection on afterwards; the resize rule reads sar.
+  - [sed, -i, 's/^ENABLED=.*/ENABLED="true"/', /etc/default/sysstat]
+  - [systemctl, enable, --now, docker, sysstat, unattended-upgrades]
+  - [systemctl, enable, --now, nix-block-metadata.service]
+  - [/usr/local/sbin/nix-join-tailnet]
