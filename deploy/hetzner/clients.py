@@ -75,6 +75,7 @@ def new_server_cost(run, env, spec):
                                spec.get('ipv4_allowance_eur', 1.0))
 
 
+@policy.expected_shape('hcloud server list')
 def managed_monthly_total(run, env, spec, exclude):
     result = run(['hcloud', 'server', 'list', '-l', policy.MANAGED, '-o', 'json'], env)
     if result.returncode != 0:
@@ -91,6 +92,7 @@ def managed_monthly_total(run, env, spec, exclude):
     return round(total, 2)
 
 
+@policy.expected_shape('hcloud image list')
 def managed_snapshots(run, env):
     """Labelled manual snapshots. They are billed per GB outside the server cap until deleted."""
     result = run(['hcloud', 'image', 'list', '--type', 'snapshot', '-l', policy.MANAGED, '-o', 'json'], env)
@@ -110,7 +112,10 @@ def tailnet_peers(run, env):
     status = parse(result, 'tailscale status')
     if not isinstance(status, dict) or status.get('BackendState') != 'Running':
         raise LocalToolUnavailable('local Tailscale is not running and logged in')
-    return status.get('Peer') or {}
+    peers = status.get('Peer') or {}
+    if not isinstance(peers, dict) or not all(isinstance(p, dict) for p in peers.values()):
+        raise Refused('tailscale status peers have an unexpected shape')
+    return peers
 
 
 def peer_online(name, peers, tag):
