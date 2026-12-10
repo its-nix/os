@@ -184,8 +184,24 @@ need = {'hermes', 't3', 'hindsight', 'twenty-db', 'twenty-redis', 'twenty-server
 assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
+# Completeness: rows per table and files per store, live against restored. The live system has moved on
+# since the capture, so allow 10% per database and store.
+readback="python3 -I /opt/nix-clean-source/automation/recovery/readback.py"
+$readback count --root "$R/state" --out "$R/restored.json"
+$readback count --root /srv/nix-clean --live --out "$R/live.json"
+$readback compare --drift-percent 10 "$R/live.json" "$R/restored.json"
 echo "restore proof PASSED"
 ```
+
+`readback.py count` covers what the capture keeps. It finds SQLite by file header, and counts Hindsight and Twenty through PostgreSQL itself. It copies each live database with the capture's own online backup and counts the copy, so the live PostgreSQL only sees a base backup and its checkpoint. `--live` holds the deployment lock while it counts and refuses when a deployment or capture is running. Counting the restored tree leaves that tree unchanged.
+
+`readback.py compare` fails when:
+
+- a database, table or store is missing, or a table that had rows is empty;
+- T3 threads, Hermes databases, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
+- a row or file count differs. With `--drift-percent`, only the totals per database and store must stay within that percentage.
+
+At a cutover, stop every writer first and compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
 Expected for a capture taken with CRM running: every listed path exists, and `compose.json` lists the core services and the `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
 
