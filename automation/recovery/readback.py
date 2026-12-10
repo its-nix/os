@@ -30,7 +30,8 @@ Refusal = create.Refusal
 POSTGRES = {'hindsight': ('nixos-hindsight', state.HINDSIGHT_DATA), 'twenty': ('nixos-twenty-db', state.TWENTY_DATA)}
 RESTORE_ONLY = {'APPROVAL-RESTORE-HOLD'}  # written by the restore itself
 T3_USERDATA = 't3/home/.t3/userdata/'
-DRIFT_ROWS = 5  # in a drift comparison a small table may also lag by this many rows, but never be empty
+KEY_TABLES = ('projection_threads', 'public.banks', 'core.workspace')  # every row matters, however few there are
+DRIFT_ROWS = 5  # in a drift comparison any other table may also lag by this many rows, but never be empty
 
 # Single-user mode takes one statement per line. The second line lets parse_rows notice a lost table.
 _TABLES = ("FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -177,7 +178,8 @@ def compare_tables(name, want, have, drift):
         problems += [f'{name}: {table} is unexpected' for table in sorted(have.keys() - want.keys())]
     for table in sorted(want.keys() & have.keys()):
         emptied = want[table] and not have[table]
-        if emptied or differs(want[table], have[table], drift, DRIFT_ROWS):
+        margin = 0 if table.endswith(KEY_TABLES) else DRIFT_ROWS
+        if emptied or differs(want[table], have[table], drift, margin):
             problems.append(f'{name}: {table} has {have[table]} rows, expected {want[table]}')
     return problems
 
@@ -219,7 +221,7 @@ def private_file(path, root):
         with os.fdopen(descriptor, 'w') as handle:
             yield handle
     except BaseException:
-        path.unlink()
+        path.unlink(missing_ok=True)
         raise
 
 
@@ -243,7 +245,8 @@ def main(argv=None):
     comparing.add_argument('actual', type=Path, help='report of the restored root')
     comparing.add_argument('--drift-percent', type=drift_percent, default=0,
                            help='allowed loss per table when the source kept running after the capture; a loss of up to '
-                                f'{DRIFT_ROWS} rows is always allowed then, unless it empties the table (default: exact)')
+                                f'{DRIFT_ROWS} rows also passes, except in threads, banks and workspaces or when it '
+                                'empties the table (default: exact)')
     args = parser.parse_args(argv)
     try:
         if args.command == 'count':

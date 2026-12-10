@@ -194,6 +194,12 @@ class ReadbackTests(unittest.TestCase):
         live['databases']['hermes/sessions'].update(messages=100000, notes=300)
         older['databases']['hermes/sessions'].update(messages=99000, notes=200)
         self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: notes has 200 rows, expected 300'])
+        # A few rows may lag, but not in the tables where a few rows are everything.
+        live['databases']['hermes/sessions'].update(notes=5)
+        older['databases']['hermes/sessions'].update(notes=1)
+        self.assertEqual(readback.compare(live, older, drift=10), [])
+        older['databases']['postgres:hindsight']['public.banks'] = 1
+        self.assertEqual(readback.compare(live, older, drift=10), ['postgres:hindsight: public.banks has 1 rows, expected 2'])
         older['databases']['postgres:hindsight']['public.memory_units'] = 0
         self.assertIn('memory_units has 0 rows, expected 40', '\n'.join(readback.compare(live, older, drift=50)))
         older['files']['hermes'] = 1
@@ -249,12 +255,16 @@ class ReadbackTests(unittest.TestCase):
         def tree():
             return {path: (path.lstat().st_mtime_ns, path.lstat().st_mode, path.is_file() and path.read_bytes())
                     for path in self.root.rglob('*')}
-        for path in (self.root / 'hermes/sessions', self.root / 't3/home/.t3/userdata/statev2.sqlite'):
-            with closing(sqlite3.connect(path)) as conn:  # the capture stores standalone copies
-                conn.execute('PRAGMA journal_mode=DELETE')
-        before = tree()
-        self.count()
-        self.assertEqual(tree(), before)
+        database = self.root / 'hermes/sessions'
+        # The capture stores databases in DELETE mode. A cold capture can also hold a closed WAL database.
+        for mode, header in (('WAL', b'\x02\x02'), ('DELETE', b'\x01\x01')):
+            with self.subTest(mode):
+                with closing(sqlite3.connect(database)) as conn:
+                    conn.execute(f'PRAGMA journal_mode={mode}')
+                self.assertEqual(database.read_bytes()[18:20], header)
+                before = tree()
+                self.count()
+                self.assertEqual(tree(), before)
 
     def test_an_unreadable_database_stops_the_count(self):
         (self.root / 'hermes/bad.db').write_bytes(b'SQLite format 3\x00' + b'\xff' * 200)
