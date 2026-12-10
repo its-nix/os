@@ -252,7 +252,7 @@ class ReadbackTests(unittest.TestCase):
     def test_a_failed_database_copy_is_never_skipped(self):
         for failure, message in ((Refusal('no headroom'), 'no headroom'),
                                  (PermissionError(), 'cannot read hermes/sessions: PermissionError'),
-(FileNotFoundError(), 'scratch copy disappeared')):
+                                 (FileNotFoundError(), 'scratch copy disappeared')):
             for live in (False, True):
                 with self.subTest(message, live=live), patch.object(readback.create, 'DEPLOY_LOCK', self.tmp / 'deploy.lock'), \
                         patch.object(readback.state, 'sqlite_backup', side_effect=failure), \
