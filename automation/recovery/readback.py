@@ -31,7 +31,7 @@ Refusal = create.Refusal
 POSTGRES = {'hindsight': ('nixos-hindsight', state.HINDSIGHT_DATA), 'twenty': ('nixos-twenty-db', state.TWENTY_DATA)}
 RESTORE_ONLY = {'APPROVAL-RESTORE-HOLD'}  # written by the restore itself
 T3_USERDATA = 't3/home/.t3/userdata/'
-KEY_TABLES = ('projection_threads', 'public.banks', 'core.workspace')  # every row matters, however few there are
+T3_THREADS = ('projection_threads', 'orchestration_v2_projection_threads')  # the older and the current T3 schema
 DRIFT_ROWS = 5  # in a drift comparison any other table may also lag by this many rows, but never be empty
 
 # Single-user mode takes one statement per line. The second line lets parse_rows notice a lost table.
@@ -158,17 +158,25 @@ def count(root, work, live):
     return report
 
 
+def key_table(database, table):
+    """The name of a table where every row matters, however few there are, or None."""
+    if database.startswith(T3_USERDATA) and table in T3_THREADS:
+        return 'T3 threads'
+    return {('postgres:hindsight', 'public.banks'): 'Hindsight banks',
+            ('postgres:twenty', 'core.workspace'): 'Twenty workspaces'}.get((database, table))
+
+
 def key_counts(report):
     """Rows that must exist on either side, so an empty source can never match an empty restore."""
-    databases = report['databases']
-    checks = {
-        'T3 threads': sum(rows for path, tables in databases.items() if path.startswith(T3_USERDATA)
-                          for table, rows in tables.items() if table.endswith('projection_threads')),
-        'Hermes rows': sum(sum(t.values()) for path, t in databases.items() if path.startswith('hermes/')),
-        'Hindsight banks': databases.get('postgres:hindsight', {}).get('public.banks', 0)}
+    counts = {'T3 threads': 0, 'Hermes rows': 0, 'Hindsight banks': 0}
     if report['crm']:
-        checks['Twenty workspaces'] = databases.get('postgres:twenty', {}).get('core.workspace', 0)
-    return checks
+        counts['Twenty workspaces'] = 0
+    for database, tables in report['databases'].items():
+        for table, rows in tables.items():
+            name = 'Hermes rows' if database.startswith('hermes/') else key_table(database, table)
+            if name in counts:
+                counts[name] += rows
+    return counts
 
 
 def differs(want, have, drift, margin=0):
@@ -185,7 +193,7 @@ def compare_tables(name, want, have, drift):
         problems += [f'{name}: {table} is unexpected' for table in sorted(have.keys() - want.keys())]
     for table in sorted(want.keys() & have.keys()):
         emptied = want[table] and not have[table]
-        margin = 0 if table.endswith(KEY_TABLES) else DRIFT_ROWS
+        margin = 0 if key_table(name, table) else DRIFT_ROWS
         if emptied or differs(want[table], have[table], drift, margin):
             problems.append(f'{name}: {table} has {have[table]} rows, expected {want[table]}')
     return problems
@@ -255,9 +263,9 @@ def main(argv=None):
                                 f'{DRIFT_ROWS} rows also passes, except in threads, banks and workspaces or when it '
                                 'empties the table (default: exact)')
     args = parser.parse_args(argv)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run still removes its private copies
     try:
         if args.command == 'count':
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a stopped run still removes its private copies
             with private_file(args.out, args.root) as handle:
                 report = count(args.root, args.work, args.live)
                 handle.write(json.dumps(report, indent=2) + '\n')

@@ -187,6 +187,18 @@ class ReadbackTests(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, 'report'):
             readback.compare({}, report)
 
+    def test_key_tables_are_matched_by_database_and_exact_name(self):
+        t3 = 't3/home/.t3/userdata/statev2.sqlite'
+        for database, table, name in ((t3, 'projection_threads', 'T3 threads'),
+                                      (t3, 'orchestration_v2_projection_threads', 'T3 threads'),
+                                      (t3, 'x_projection_threads', None), ('hermes/state.db', 'projection_threads', None),
+                                      ('postgres:hindsight', 'public.banks', 'Hindsight banks'),
+                                      ('postgres:twenty', 'public.banks', None),
+                                      ('postgres:twenty', 'core.workspace', 'Twenty workspaces'),
+                                      ('postgres:twenty', 'xcore.workspace', None)):
+            with self.subTest(database=database, table=table):
+                self.assertEqual(readback.key_table(database, table), name)
+
     def test_drift_allows_small_changes_but_never_an_emptied_or_missing_table(self):
         older, live = self.count(), dict(self.count(), live=True)
         with self.assertRaisesRegex(Refusal, 'live report first'):
