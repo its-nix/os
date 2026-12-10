@@ -91,16 +91,24 @@ before=$(tree)
 $readback count --root /tmp/restored/state --out /tmp/restored.json
 test "$before" = "$(tree)" || { echo "the count changed the restored tree"; exit 1; }
 
-refuses() { if "$@"; then echo "expected a failure: $*"; exit 1; fi; }
+fails_with() {  # fails_with TEXT COMMAND...: the command must fail and say TEXT
+  local text=$1 output; shift
+  if output=$("$@" 2>&1); then echo "expected a failure: $*"; exit 1; fi
+  grep -qF -- "$text" <<<"$output" || { echo "wrong failure for: $*"; echo "$output"; exit 1; }
+}
+loses() {  # loses TABLE FROM TO: a restore that lost rows in TABLE must fail and name it
+  sed "s/\($1\"\): $2\(,\{0,1\}\)\$/\1: $3\2/" /tmp/restored.json > /tmp/lost.json
+  fails_with "$1 has $3 rows, expected $2" $readback compare /tmp/live.json /tmp/lost.json
+}
 $readback compare /tmp/live.json /tmp/restored.json
 $readback compare --drift-percent 10 /tmp/live.json /tmp/restored.json
-refuses $readback compare --drift-percent 10 /tmp/restored.json /tmp/live.json
-for loss in 's/"workspace_a.person": 25/"workspace_a.person": 24/' 's/"public.banks": 2/"public.banks": 1/' \
-            's/projection_threads": 2/projection_threads": 1/'; do
-  sed "$loss" /tmp/restored.json > /tmp/lost.json
-  refuses cmp -s /tmp/restored.json /tmp/lost.json
-  refuses $readback compare /tmp/live.json /tmp/lost.json
-done
-refuses $readback count --root $root --out /tmp/unused.json  # PostgreSQL is running, so this needs --live
+fails_with 'live report first' $readback compare --drift-percent 10 /tmp/restored.json /tmp/live.json
+loses workspace_a.person 25 24
+loses public.banks 2 1
+loses orchestration_v2_projection_threads 2 1
+rm /tmp/restored/state/hermes/config.yaml
+$readback count --root /tmp/restored/state --out /tmp/fewer-files.json
+fails_with 'files in hermes' $readback compare /tmp/live.json /tmp/fewer-files.json
+fails_with 'pass --live' $readback count --root $root --out /tmp/unused.json  # PostgreSQL is running
 test -z "$(ls -A "$work")"
 echo "readback rehearsal PASSED"

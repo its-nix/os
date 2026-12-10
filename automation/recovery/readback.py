@@ -89,7 +89,8 @@ def sqlite_rows(path, original, work):
     state.sqlite_backup(path, original, copy, lambda extra: create.require_disk_headroom(work, extra))
     try:
         with closing(sqlite3.connect(copy)) as conn:
-            # Virtual tables and their shadow tables are indexes over the ordinary tables counted here.
+            # Ordinary tables only. Search (virtual) tables and their shadow tables are skipped, so text held
+            # only in a search table is not counted; the restore's integrity and hash checks still cover it.
             names = [row[1] for row in conn.execute('PRAGMA table_list')
                      if row[0] == 'main' and row[2] == 'table' and not row[1].startswith('sqlite_')]
             quoted = {name: name.replace('"', '""') for name in names}
