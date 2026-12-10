@@ -205,9 +205,9 @@ Run it as root: the restored files keep their original owners, and PostgreSQL re
 
 It also prints the key counts side by side: T3 threads, Hermes rows, Hindsight banks and Twenty workspaces. Read them in a drill, where threads created since the capture also count as missing.
 
-In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss.
+In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss. In the same way, a queue that was empty at the capture and holds rows now shows as emptied. The first drill on the host decides whether such tables need an exception.
 
-At a cutover, stop every writer first and compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
+At a cutover, stop every writer first, but leave the services running for the live count. Count the restore's `state/` directory where the restore wrote it, before moving it to `/srv/nix-clean`: the tool reads the Hindsight image from the `compose.json` beside it. Compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
 Expected for a capture taken with CRM running: every listed path exists, and `compose.json` lists the core services and the `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
 

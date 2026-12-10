@@ -12,6 +12,7 @@ if [[ ${1:-} != inside ]]; then
   trap 'docker rm -fv "$box" >/dev/null 2>&1 || true' EXIT
   docker run -d --privileged --name "$box" -v "$source_dir":/src:ro docker:29-dind >/dev/null
   for _ in {1..30}; do docker exec "$box" docker info >/dev/null 2>&1 && break; sleep 2; done
+  docker exec "$box" docker info >/dev/null
   docker exec "$box" apk add -q python3 bash coreutils findutils
   docker exec "$box" bash /src/automation/recovery/readback-rehearsal.sh inside
   exit
@@ -21,7 +22,8 @@ root=/srv/nix-clean work=/var/lib/nixos-recovery
 readback="python3 -I /src/automation/recovery/readback.py"
 image() { sed -n "s|^    image: \($1@sha256:[0-9a-f]*\).*|\1|p" /src/deploy/compose.yaml | head -1; }
 postgres=$(image postgres) hindsight=$(image ghcr.io/vectorize-io/hindsight-api)
-test -n "$postgres" && test -n "$hindsight"
+test -n "$hindsight"
+grep -qF "'$postgres'" /src/automation/recovery/full_create.py  # the Twenty image the readback itself uses
 
 mkdir -p "$work" /run/lock $root/{twenty/{db,redis},hindsight,hermes,t3/home/.t3/userdata}
 chown 999:999 $root/twenty/db

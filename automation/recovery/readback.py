@@ -159,7 +159,7 @@ def key_counts(report):
     checks = {
         'T3 threads': sum(rows for path, tables in databases.items() if path.startswith(T3_USERDATA)
                           for table, rows in tables.items() if table.endswith('projection_threads')),
-        'Hermes rows':sum(sum(t.values()) for path, t in databases.items() if path.startswith('hermes/')),
+        'Hermes rows': sum(sum(t.values()) for path, t in databases.items() if path.startswith('hermes/')),
         'Hindsight banks': databases.get('postgres:hindsight', {}).get('public.banks', 0)}
     if report['crm']:
         checks['Twenty workspaces'] = databases.get('postgres:twenty', {}).get('core.workspace', 0)
