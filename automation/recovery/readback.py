@@ -96,7 +96,7 @@ def sqlite_rows(path, original, work):
         copy.unlink()
 
 
-def count_files(root, work, report):
+def count_files(root, work, live, report):
     """Files per top-level store, plus rows for each file whose header says SQLite."""
     for path in state.durable_paths(root, skip=tuple(data for _, data in POSTGRES.values()), hot=True):
         rel = path.relative_to(root).as_posix()
@@ -109,7 +109,9 @@ def count_files(root, work, report):
                     if original.read(len(state.SQLITE_HEADER)) == state.SQLITE_HEADER:
                         report['databases'][rel] = sqlite_rows(path, original, work)
         except FileNotFoundError:
-            continue  # a live runtime can remove scratch files
+            if live:
+                continue  # a live runtime can remove scratch files
+            raise Refusal(f'{rel} disappeared while counting') from None
         except Refusal as exc:  # capture refusals are fixed texts
             raise Refusal(f'cannot count {rel}: {exc}') from None
         except sqlite3.Error as exc:  # SQLite's own text can quote private names
@@ -144,7 +146,7 @@ def count(root, work, live):
     with deploy_lock(live), tempfile.TemporaryDirectory(prefix='nixos-readback-', dir=work) as scratch:
         for name in names:
             report['databases']['postgres:' + name] = postgres_rows(name, root, Path(scratch), live)
-        count_files(root, Path(scratch), report)
+        count_files(root, Path(scratch), live, report)
     return report
 
 
@@ -161,12 +163,12 @@ def required(report):
     return [name for name, rows in checks.items() if not rows]
 
 
-def differs(want, have, drift, slack=0):
+def differs(want, have, drift, margin=0):
     """Exact without drift. With drift only a loss counts, because a running source may also delete rows."""
     if not drift:
         return want != have
     lost = want - have
-    return lost > slack and lost * 100 > drift * want
+    return lost > margin and lost * 100 > drift * want
 
 
 def compare_tables(name, want, have, drift):
@@ -187,6 +189,8 @@ def compare(expected, actual, drift=0):
         if report.get('schema_version') != 1:
             raise Refusal(f'the {side} file is not a readback report')
         problems += [f'{side}: {name} is missing or empty' for name in required(report)]
+    if drift and not (expected['live'] and not actual['live']):
+        raise Refusal('--drift-percent needs the live report first and the restored report second')
     if expected['crm'] != actual['crm']:
         problems.append('the CRM enable flag differs')
     want, have = expected['databases'], actual['databases']
@@ -202,9 +206,21 @@ def compare(expected, actual, drift=0):
     return problems
 
 
-def write_private(path, report):
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as handle:
-        handle.write(json.dumps(report, indent=2) + '\n')
+@contextmanager
+def private_file(path, root):
+    """A new mode-0600 file outside the state root, claimed before the work starts and removed if it fails."""
+    if path.resolve().is_relative_to(root.resolve()):
+        raise Refusal('the report must be outside the state root')
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise Refusal('the report file already exists; choose a new path') from None
+    try:
+        with os.fdopen(descriptor, 'w') as handle:
+            yield handle
+    except BaseException:
+        path.unlink()
+        raise
 
 
 def drift_percent(text):
@@ -223,15 +239,16 @@ def main(argv=None):
     counting.add_argument('--work', type=Path, default=Path('/var/lib/nixos-recovery'), help='scratch space outside the root')
     counting.add_argument('--live', action='store_true', help='the OS services are running on this root')
     comparing = commands.add_parser('compare')
-    comparing.add_argument('expected', type=Path)
-    comparing.add_argument('actual', type=Path)
+    comparing.add_argument('expected', type=Path, help='report of the source (live) root')
+    comparing.add_argument('actual', type=Path, help='report of the restored root')
     comparing.add_argument('--drift-percent', type=drift_percent, default=0,
                            help='allowed loss per table when the source kept running after the capture (default: exact)')
     args = parser.parse_args(argv)
     try:
         if args.command == 'count':
-            report = count(args.root, args.work, args.live)
-            write_private(args.out, report)
+            with private_file(args.out, args.root) as handle:
+                report = count(args.root, args.work, args.live)
+                handle.write(json.dumps(report, indent=2) + '\n')
             print(f'counted {len(report["databases"])} databases, {sum(report["files"].values())} files')
             return 0
         expected, actual = (json.loads(path.read_text()) for path in (args.expected, args.actual))

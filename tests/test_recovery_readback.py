@@ -181,12 +181,15 @@ class ReadbackTests(unittest.TestCase):
             readback.compare({}, report)
 
     def test_drift_allows_small_changes_but_never_an_emptied_or_missing_table(self):
-        older, live = self.count(), self.count()
+        older, live = self.count(), dict(self.count(), live=True)
+        with self.assertRaisesRegex(Refusal, 'live report first'):
+            readback.compare(older, live, drift=10)
         live['databases']['hermes/sessions'].update(messages=104, new=1)
         self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: new is missing'])
         del live['databases']['hermes/sessions']['new']
         self.assertEqual(readback.compare(live, older, drift=10), [])
-        self.assertEqual(readback.compare(older, live, drift=10), [])  # growth is not a loss
+        live['databases']['hermes/sessions'].update(messages=10)  # rows deleted on the source since the capture
+        self.assertEqual(readback.compare(live, older, drift=10), [])
         # A large table cannot hide a loss in a smaller one.
         live['databases']['hermes/sessions'].update(messages=100000, notes=300)
         older['databases']['hermes/sessions'].update(messages=99000, notes=200)
@@ -212,6 +215,28 @@ class ReadbackTests(unittest.TestCase):
         with self.assertRaisesRegex(Refusal, 'outside'):
             readback.count(self.root, self.root, False)
 
+    def test_a_live_count_holds_the_deployment_lock_and_tolerates_vanishing_files(self):
+        lock = self.tmp / 'deploy.lock'
+        held = []
+
+        def postgres(name, root, work, live):
+            with self.assertRaisesRegex(Refusal, 'try again later'), readback.deploy_lock(True):
+                self.fail('the lock was free during a live count')
+            held.append((name, live))
+            return fake_postgres(name)
+        (self.root / 'twenty/db/postmaster.pid').write_text('1')
+        paths = readback.state.durable_paths
+        vanishing = lambda *args, **kwargs: [*paths(*args, **kwargs), self.root / 'hermes/gone.tmp']
+        with patch.object(readback.create, 'DEPLOY_LOCK', lock), patch.object(readback, 'postgres_rows', postgres), \
+                patch.object(readback.state, 'durable_paths', vanishing):
+            report = self.count(live=True)
+            (self.root / 'twenty/db/postmaster.pid').unlink()
+            with self.assertRaisesRegex(Refusal, 'gone.tmp disappeared'), patch.object(readback, 'postgres_rows', fake_postgres):
+                self.count()
+        self.assertEqual(held, [('hindsight', True), ('twenty', True)])
+        self.assertTrue(report['live'])
+        self.assertEqual(report['files']['hermes'], 2)
+
     def test_an_unreadable_database_stops_the_count(self):
         (self.root / 'hermes/bad.db').write_bytes(b'SQLite format 3\x00' + b'\xff' * 200)
         with patch.object(readback.state.time, 'sleep'), self.assertRaisesRegex(Refusal, 'hermes/bad.db'):
@@ -225,7 +250,13 @@ class ReadbackTests(unittest.TestCase):
                 self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', out), 0)
             self.assertEqual(os.stat(a).st_mode & 0o777, 0o600)
             self.assertEqual(run('compare', a, b), 0)
-            self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', a), 1)
+            with patch.object(readback, 'count', side_effect=AssertionError('counted before checking the report path')):
+                for out in (a, self.root / 'report.json'):
+                    self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', out), 1)
+            failed = self.tmp / 'failed.json'
+            with patch.object(readback, 'count', side_effect=Refusal('no')):
+                self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', failed), 1)
+            self.assertFalse(failed.exists())
             report = json.loads(b.read_text())
             report['databases']['hermes/sessions']['messages'] = 1
             b.write_text(json.dumps(report))
