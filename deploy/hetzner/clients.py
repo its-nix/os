@@ -113,9 +113,15 @@ def tailnet_peers(run, env):
     if not isinstance(status, dict) or status.get('BackendState') != 'Running':
         raise LocalToolUnavailable('local Tailscale is not running and logged in')
     peers = status.get('Peer') or {}
-    if not isinstance(peers, dict) or not all(isinstance(p, dict) for p in peers.values()):
+    if not isinstance(peers, dict) or not all(map(_valid_peer, peers.values())):
         raise Refused('tailscale status peers have an unexpected shape')
     return peers
+
+
+def _valid_peer(peer):
+    """The fields read below have the expected types, or are absent or null."""
+    return isinstance(peer, dict) and all(isinstance(peer.get(field), (kind, type(None))) for field, kind in
+                                          (('HostName', str), ('DNSName', str), ('Tags', list)))
 
 
 def peer_online(name, peers, tag):

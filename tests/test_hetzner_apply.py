@@ -21,6 +21,9 @@ CX33 = {'name': 'cx33', 'prices': [{'location': 'fsn1', 'price_monthly': {'net':
 PUBKEY = 'ssh-ed25519 AAAAC3Nz operator@test'
 LABELS = {'owner': 'nix-os', 'role': 'company-host', 'managed-by': 'deploy-hetzner'}
 ONE = round(10.71 * 1.2 + 1.0, 2)
+# A string Tags would otherwise match the wanted tag as a substring.
+ODD_PEERS = ({'n1': 'odd'}, {'n1': {'DNSName': 5}}, {'n1': {'HostName': []}}, {'n1': {'Tags': 5}},
+             {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': 'tag:nix-os'}})
 
 
 def done(argv, code=0, out='', err=''):
@@ -56,8 +59,8 @@ class Fake:
             return done(argv, out=json.dumps({'BackendState': 'NeedsLogin', 'Peer': None}))
         listed = state is True or self.other_peer
         peers = {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': ['tag:nix-os']}} if listed else None
-        if state == 'odd':
-            peers = {'n1': 'odd'}
+        if isinstance(state, dict):  # a raw peer list, for malformed shapes
+            peers = state
         return done(argv, out=json.dumps({'BackendState': 'Running', 'Peer': peers}))
 
     def create(self, argv, kind):
@@ -327,7 +330,7 @@ class HetznerApplyTest(unittest.TestCase):
                     self.assertRaisesRegex(Refused, f'{message}.*may exist and be billed'):
                 self.apply(Fake())
         # A peer list in an unexpected shape is retried like any other transient status error.
-        self.assertEqual(self.apply(Fake(tailnet=(False, 'odd', True)), join_timeout=60), ONE)
+        self.assertEqual(self.apply(Fake(tailnet=(False, *ODD_PEERS, True)), join_timeout=60), ONE)
 
     def test_unexpected_cli_shapes_before_a_purchase_are_refused_and_create_nothing(self):
         built = Fake()
@@ -336,7 +339,7 @@ class HetznerApplyTest(unittest.TestCase):
         for fake in (Fake(existing=existing('server', labels='odd')), Fake(existing=existing('server', public_net='odd')),
                      Fake(existing=existing('firewall', rules=['odd'])), Fake(others=['odd']),
                      Fake(others=[{'name': 'nix-os-2', 'server_type': 'odd'}]), Fake(snapshots=['odd']),
-                     Fake(tailnet=('odd',))):
+                     *(Fake(tailnet=(peers,)) for peers in ODD_PEERS)):
             with self.subTest(resources=fake.resources, others=fake.others), \
                     self.assertRaisesRegex(Refused, 'unexpected shape'):
                 self.apply(fake)
