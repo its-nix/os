@@ -245,8 +245,14 @@ class ReadbackTests(unittest.TestCase):
         self.assertTrue(report['live'])
         self.assertEqual(report['files']['hermes'], 2)
 
+    def test_an_old_sqlite_is_refused_instead_of_reporting_no_tables(self):
+        with patch.object(readback.sqlite3, 'sqlite_version_info', (3, 36, 0)), self.assertRaisesRegex(Refusal, '3.37'):
+            self.count()
+
     def test_a_failed_database_copy_is_never_skipped(self):
-        for failure, message in ((Refusal('no headroom'), 'no headroom'), (FileNotFoundError(), 'scratch copy disappeared')):
+        for failure, message in ((Refusal('no headroom'), 'no headroom'),
+                                 (PermissionError(), 'cannot read hermes/sessions: PermissionError'),
+(FileNotFoundError(), 'scratch copy disappeared')):
             for live in (False, True):
                 with self.subTest(message, live=live), patch.object(readback.create, 'DEPLOY_LOCK', self.tmp / 'deploy.lock'), \
                         patch.object(readback.state, 'sqlite_backup', side_effect=failure), \

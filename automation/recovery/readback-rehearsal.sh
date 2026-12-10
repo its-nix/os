@@ -23,6 +23,7 @@ readback="python3 -I /src/automation/recovery/readback.py"
 image() { sed -n "s|^    image: \($1@sha256:[0-9a-f]*\).*|\1|p" /src/deploy/compose.yaml | head -1; }
 postgres=$(image postgres) hindsight=$(image ghcr.io/vectorize-io/hindsight-api)
 test -n "$hindsight"
+test -n "$postgres"
 grep -qF "'$postgres'" /src/automation/recovery/full_create.py  # the Twenty image the readback itself uses
 
 mkdir -p "$work" /run/lock $root/{twenty/{db,redis},hindsight,hermes,t3/home/.t3/userdata}

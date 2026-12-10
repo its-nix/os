@@ -113,6 +113,8 @@ def count_files(root, work, live, report):
             if live and not os.path.lexists(path):
                 continue  # a live runtime can remove scratch files
             raise Refusal(f'{rel} or its scratch copy disappeared while counting') from None
+        except OSError as exc:
+            raise Refusal(f'cannot read {rel}: {exc.__class__.__name__}') from None
         except Refusal as exc:  # capture refusals are fixed texts
             raise Refusal(f'cannot count {rel}: {exc}') from None
         except sqlite3.Error as exc:  # SQLite's own text can quote private names
@@ -136,6 +138,8 @@ def deploy_lock(live):
 
 
 def count(root, work, live):
+    if sqlite3.sqlite_version_info < (3, 37):  # older versions ignore PRAGMA table_list and would report no tables
+        raise Refusal('SQLite 3.37 or newer is required')
     root, work = Path(root).resolve(), Path(work).resolve()
     if work.is_relative_to(root):
         raise Refusal('the work directory must be outside the state root')
