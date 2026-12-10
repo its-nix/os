@@ -46,6 +46,59 @@ def fake_postgres(name, *_):
             'twenty': {'core.workspace': 1, 'workspace_a.person': 7}}[name]
 
 
+class PostgresCommandTests(unittest.TestCase):
+    """The real postgres_rows, with only the commands it runs replaced."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.work = Path(tmp.name).resolve() / 'state', Path(tmp.name).resolve() / 'work'
+        for path in (self.root, self.work):
+            path.mkdir()
+        self.calls = []
+
+    def rows(self, name, live):
+        def run(argv, **kwargs):
+            self.calls.append((argv, kwargs))
+            return 'live-image' if argv[1] == 'inspect' else PG_OUTPUT
+        with patch.multiple(readback.create, run=run, require_disk_headroom=lambda *_: None,
+                            pg_backup=lambda *args: self.calls.append((['pg_backup', *args], {}))):
+            return readback.postgres_rows(name, self.root, self.work, live)
+
+    def test_databases_are_counted_from_a_copy_in_a_locked_down_container(self):
+        (self.root.parent / 'compose.json').write_text(json.dumps({'services': {'hindsight': {'image': 'restored-image'}}}))
+        for name, data, image in (('twenty', 'twenty/db', readback.create.TWENTY_DB_IMAGE),
+                                  ('hindsight', readback.state.HINDSIGHT_DATA, None)):
+            for live in (False, True):
+                with self.subTest(name=name, live=live):
+                    self.calls.clear()
+                    self.assertEqual(self.rows(name, live), {'core.workspace': 5, 'core.empty': 0})
+                    source, copy = self.root / data, self.work / name
+                    container = readback.POSTGRES[name][0]
+                    self.assertEqual(self.calls[0][0], ['pg_backup', container, source, copy] if live
+                                     else ['cp', '-a', str(source), str(copy)])
+                    argv, kwargs = self.calls[-1]
+                    joined = ' '.join(argv)
+                    for flag in ('--network none', '--cap-drop ALL', '--security-opt no-new-privileges', '--read-only'):
+                        self.assertIn(flag, joined)
+                    self.assertIn(image or ('live-image' if live else 'restored-image'), argv)
+                    writable = [a for a in argv if a.startswith('type=bind') and not a.endswith(',readonly')]
+                    self.assertEqual([a.split(',')[1] for a in writable], [f'source={copy}'])
+                    self.assertEqual(kwargs['input'], readback.ROWS_SQL)
+
+    def test_a_restore_without_its_compose_file_is_refused(self):
+        with self.assertRaisesRegex(Refusal, 'compose.json'):
+            self.rows('hindsight', False)
+
+    def test_live_counting_refuses_while_a_deployment_holds_the_lock(self):
+        lock = self.work / 'deploy.lock'
+        with patch.object(readback.create, 'DEPLOY_LOCK', lock):
+            with readback.deploy_lock(True), self.assertRaisesRegex(Refusal, 'try again later'), readback.deploy_lock(True):
+                self.fail('the lock was taken twice')
+            with readback.deploy_lock(True):  # released afterwards
+                pass
+
+
 class ReadbackTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -133,9 +186,18 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: new is missing'])
         del live['databases']['hermes/sessions']['new']
         self.assertEqual(readback.compare(live, older, drift=10), [])
-        self.assertEqual(len(readback.compare(live, older, drift=1)), 1)
+        self.assertEqual(readback.compare(older, live, drift=10), [])  # growth is not a loss
+        # A large table cannot hide a loss in a smaller one.
+        live['databases']['hermes/sessions'].update(messages=100000, notes=300)
+        older['databases']['hermes/sessions'].update(messages=99000, notes=200)
+        self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: notes has 200 rows, expected 300'])
         older['databases']['postgres:hindsight']['public.memory_units'] = 0
         self.assertIn('memory_units has 0 rows, expected 40', '\n'.join(readback.compare(live, older, drift=50)))
+        older['files']['hermes'] = 1
+        self.assertIn('files in hermes: 1, expected 2', '\n'.join(readback.compare(live, older, drift=10)))
+        for value in ('-1', '51', 'x'):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                readback.main(['compare', 'a', 'b', '--drift-percent', value])
 
     def test_postgres_output_must_account_for_every_table(self):
         self.assertEqual(readback.parse_rows(PG_OUTPUT), {'core.workspace': 5, 'core.empty': 0})

@@ -30,6 +30,7 @@ Refusal = create.Refusal
 POSTGRES = {'hindsight': ('nixos-hindsight', state.HINDSIGHT_DATA), 'twenty': ('nixos-twenty-db', state.TWENTY_DATA)}
 RESTORE_ONLY = {'APPROVAL-RESTORE-HOLD'}  # written by the restore itself
 T3_USERDATA = 't3/home/.t3/userdata/'
+DRIFT_ROWS = 20  # in a drift comparison a small table may also lag by this many rows, but never be empty
 
 # Single-user mode takes one statement per line. The second line lets parse_rows notice a lost table.
 _TABLES = ("FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -50,7 +51,10 @@ def parse_rows(output):
 def hindsight_image(root, live):
     if live:
         return create.run(['docker', 'inspect', '--format', '{{.Config.Image}}', 'nixos-hindsight'])
-    return json.loads((root.parent / 'compose.json').read_text())['services']['hindsight']['image']
+    model = root.parent / 'compose.json'  # the restore writes it next to its state directory
+    if not model.is_file():
+        raise Refusal('no compose.json next to the state root; count the state/ directory the restore wrote')
+    return json.loads(model.read_text())['services']['hindsight']['image']
 
 
 def postgres_rows(name, root, work, live):
@@ -106,8 +110,10 @@ def count_files(root, work, report):
                         report['databases'][rel] = sqlite_rows(path, original, work)
         except FileNotFoundError:
             continue  # a live runtime can remove scratch files
-        except (Refusal, sqlite3.Error) as exc:
+        except Refusal as exc:  # capture refusals are fixed texts
             raise Refusal(f'cannot count {rel}: {exc}') from None
+        except sqlite3.Error as exc:  # SQLite's own text can quote private names
+            raise Refusal(f'cannot count {rel}: {exc.__class__.__name__}') from None
         store = rel.split('/')[0]
         report['files'][store] = report['files'].get(store, 0) + 1
 
@@ -155,8 +161,12 @@ def required(report):
     return [name for name, rows in checks.items() if not rows]
 
 
-def within(want, have, drift):
-    return abs(want - have) * 100 <= drift * want
+def differs(want, have, drift, slack=0):
+    """Exact without drift. With drift only a loss counts, because a running source may also delete rows."""
+    if not drift:
+        return want != have
+    lost = want - have
+    return lost > slack and lost * 100 > drift * want
 
 
 def compare_tables(name, want, have, drift):
@@ -165,16 +175,13 @@ def compare_tables(name, want, have, drift):
         problems += [f'{name}: {table} is unexpected' for table in sorted(have.keys() - want.keys())]
     for table in sorted(want.keys() & have.keys()):
         emptied = want[table] and not have[table]
-        if emptied or (not drift and want[table] != have[table]):
+        if emptied or differs(want[table], have[table], drift, DRIFT_ROWS):
             problems.append(f'{name}: {table} has {have[table]} rows, expected {want[table]}')
-    total, found = sum(want.values()), sum(have.values())
-    if drift and not within(total, found, drift):
-        problems.append(f'{name}: {found} rows in total, expected {total} within {drift}%')
     return problems
 
 
 def compare(expected, actual, drift=0):
-    """Every difference, as text. `drift` is the allowed percentage when the source kept running after the capture."""
+    """Every difference, as text. `drift` is the allowed loss in percent when the source kept running after the capture."""
     problems = []
     for side, report in (('expected', expected), ('actual', actual)):
         if report.get('schema_version') != 1:
@@ -190,7 +197,7 @@ def compare(expected, actual, drift=0):
         problems += compare_tables(name, want[name], have[name], drift)
     for store in sorted(expected['files'].keys() | actual['files'].keys()):
         files, found = expected['files'].get(store, 0), actual['files'].get(store, 0)
-        if not within(files, found, drift):
+        if differs(files, found, drift):
             problems.append(f'files in {store}: {found}, expected {files}')
     return problems
 
@@ -219,7 +226,7 @@ def main(argv=None):
     comparing.add_argument('expected', type=Path)
     comparing.add_argument('actual', type=Path)
     comparing.add_argument('--drift-percent', type=drift_percent, default=0,
-                           help='allowed change when the source kept running after the capture (default: exact)')
+                           help='allowed loss per table when the source kept running after the capture (default: exact)')
     args = parser.parse_args(argv)
     try:
         if args.command == 'count':

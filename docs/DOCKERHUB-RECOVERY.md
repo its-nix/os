@@ -185,7 +185,7 @@ assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
 # Completeness: rows per table and files per store, live against restored. The live system has moved on
-# since the capture, so allow 10% per database and store.
+# since the capture, so allow a 10% loss per table and store.
 readback="python3 -I /opt/nix-clean-source/automation/recovery/readback.py"
 $readback count --root "$R/state" --out "$R/restored.json"
 $readback count --root /srv/nix-clean --live --out "$R/live.json"
@@ -199,7 +199,9 @@ echo "restore proof PASSED"
 
 - a database, table or store is missing, or a table that had rows is empty;
 - T3 threads, Hermes databases, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
-- a row or file count differs. With `--drift-percent`, only the totals per database and store must stay within that percentage.
+- a row or file count differs. With `--drift-percent`, only a loss counts: a table fails when it lost more than that percentage and more than 20 rows, and a store when it lost more than that percentage of its files.
+
+In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss.
 
 At a cutover, stop every writer first and compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
