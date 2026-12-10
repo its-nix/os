@@ -220,6 +220,8 @@ class ReadbackTests(unittest.TestCase):
             self.count()
         with self.assertRaisesRegex(Refusal, 'outside'):
             readback.count(self.root, self.root, False)
+        with self.assertRaisesRegex(Refusal, 'does not exist'):
+            readback.count(self.root, self.tmp / 'absent', False)
 
     def test_a_live_count_holds_the_deployment_lock_and_tolerates_vanishing_files(self):
         lock = self.tmp / 'deploy.lock'
@@ -292,7 +294,7 @@ class ReadbackTests(unittest.TestCase):
             self.assertEqual(run('compare', a, b), 1)
         self.assertIn('messages has 1 rows, expected 100', err.getvalue())
         self.assertIn('T3 threads: expected 3, restored 3', printed.getvalue())
-        self.assertIn('Hermes databases: expected 100, restored 1', printed.getvalue())
+        self.assertIn('Hermes rows: expected 100, restored 1', printed.getvalue())
 
 
 if __name__ == '__main__':

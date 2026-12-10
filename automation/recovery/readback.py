@@ -139,6 +139,8 @@ def count(root, work, live):
     root, work = Path(root).resolve(), Path(work).resolve()
     if work.is_relative_to(root):
         raise Refusal('the work directory must be outside the state root')
+    if not work.is_dir():
+        raise Refusal('the work directory does not exist; pass --work')
     report = {'schema_version': 1, 'counted_at': datetime.now(UTC).isoformat(), 'live': live,
               'crm': create.crm_enabled(root), 'databases': {}, 'files': {}}
     names = [name for name, (_, data) in POSTGRES.items() if (root / data / 'PG_VERSION').is_file()]
@@ -157,7 +159,7 @@ def key_counts(report):
     checks = {
         'T3 threads': sum(rows for path, tables in databases.items() if path.startswith(T3_USERDATA)
                           for table, rows in tables.items() if table.endswith('projection_threads')),
-        'Hermes databases': sum(sum(t.values()) for path, t in databases.items() if path.startswith('hermes/')),
+        'Hermes rows':sum(sum(t.values()) for path, t in databases.items() if path.startswith('hermes/')),
         'Hindsight banks': databases.get('postgres:hindsight', {}).get('public.banks', 0)}
     if report['crm']:
         checks['Twenty workspaces'] = databases.get('postgres:twenty', {}).get('core.workspace', 0)

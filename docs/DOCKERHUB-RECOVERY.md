@@ -185,13 +185,15 @@ assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
 # Completeness: rows per table and files per store, live against restored. The live system has moved on
-# since the capture, so allow a 10% loss per table and store.
+# since the capture, so allow a 10% loss per table and store. A failed comparison stops the script here (set -e).
 readback="python3 -I /opt/nix-clean-source/automation/recovery/readback.py"
 $readback count --root "$R/state" --out "$R/restored.json"
 $readback count --root /srv/nix-clean --live --out "$R/live.json"
 $readback compare --drift-percent 10 "$R/live.json" "$R/restored.json"
 echo "restore proof PASSED"
 ```
+
+Run it as root: the restored files keep their original owners, and PostgreSQL refuses data it does not own. After changing the pinned Twenty or Hindsight image, or the readback itself, rerun [`readback-rehearsal.sh`](../automation/recovery/readback-rehearsal.sh) on a workstation. It checks the whole path on sample data.
 
 `readback.py count` covers what the capture keeps. It finds SQLite by file header, and counts Hindsight and Twenty through PostgreSQL itself. It copies each live database with the capture's own online backup and counts the copy, so the live PostgreSQL only sees a base backup and its checkpoint. `--live` holds the deployment lock while it counts and refuses when a deployment or capture is running. Counting the restored tree leaves that tree unchanged.
 
