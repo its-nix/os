@@ -231,11 +231,30 @@ class ReadbackTests(unittest.TestCase):
                 patch.object(readback.state, 'durable_paths', vanishing):
             report = self.count(live=True)
             (self.root / 'twenty/db/postmaster.pid').unlink()
-            with self.assertRaisesRegex(Refusal, 'gone.tmp disappeared'), patch.object(readback, 'postgres_rows', fake_postgres):
+            with self.assertRaisesRegex(Refusal, 'gone.tmp .*disappeared'), patch.object(readback, 'postgres_rows', fake_postgres):
                 self.count()
         self.assertEqual(held, [('hindsight', True), ('twenty', True)])
         self.assertTrue(report['live'])
         self.assertEqual(report['files']['hermes'], 2)
+
+    def test_a_failed_database_copy_is_never_skipped(self):
+        for failure, message in ((Refusal('no headroom'), 'no headroom'), (FileNotFoundError(), 'scratch copy disappeared')):
+            for live in (False, True):
+                with self.subTest(message, live=live), patch.object(readback.create, 'DEPLOY_LOCK', self.tmp / 'deploy.lock'), \
+                        patch.object(readback.state, 'sqlite_backup', side_effect=failure), \
+                        self.assertRaisesRegex(Refusal, message):
+                    self.count(live=live)
+
+    def test_counting_a_restored_tree_changes_nothing_in_it(self):
+        def tree():
+            return {path: (path.lstat().st_mtime_ns, path.lstat().st_mode, path.is_file() and path.read_bytes())
+                    for path in self.root.rglob('*')}
+        for path in (self.root / 'hermes/sessions', self.root / 't3/home/.t3/userdata/statev2.sqlite'):
+            with closing(sqlite3.connect(path)) as conn:  # the capture stores standalone copies
+                conn.execute('PRAGMA journal_mode=DELETE')
+        before = tree()
+        self.count()
+        self.assertEqual(tree(), before)
 
     def test_an_unreadable_database_stops_the_count(self):
         (self.root / 'hermes/bad.db').write_bytes(b'SQLite format 3\x00' + b'\xff' * 200)
@@ -245,7 +264,7 @@ class ReadbackTests(unittest.TestCase):
     def test_command_line_writes_a_private_report_once(self):
         a, b = self.tmp / 'a.json', self.tmp / 'b.json'
         run = lambda *argv: readback.main([str(v) for v in argv])
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+        with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
             for out in (a, b):
                 self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', out), 0)
             self.assertEqual(os.stat(a).st_mode & 0o777, 0o600)
@@ -262,6 +281,8 @@ class ReadbackTests(unittest.TestCase):
             b.write_text(json.dumps(report))
             self.assertEqual(run('compare', a, b), 1)
         self.assertIn('messages has 1 rows, expected 100', err.getvalue())
+        self.assertIn('T3 threads: expected 3, restored 3', printed.getvalue())
+        self.assertIn('Hermes databases: expected 100, restored 1', printed.getvalue())
 
 
 if __name__ == '__main__':

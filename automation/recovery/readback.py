@@ -30,7 +30,7 @@ Refusal = create.Refusal
 POSTGRES = {'hindsight': ('nixos-hindsight', state.HINDSIGHT_DATA), 'twenty': ('nixos-twenty-db', state.TWENTY_DATA)}
 RESTORE_ONLY = {'APPROVAL-RESTORE-HOLD'}  # written by the restore itself
 T3_USERDATA = 't3/home/.t3/userdata/'
-DRIFT_ROWS = 20  # in a drift comparison a small table may also lag by this many rows, but never be empty
+DRIFT_ROWS = 5  # in a drift comparison a small table may also lag by this many rows, but never be empty
 
 # Single-user mode takes one statement per line. The second line lets parse_rows notice a lost table.
 _TABLES = ("FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -93,7 +93,7 @@ def sqlite_rows(path, original, work):
             quoted = {name: name.replace('"', '""') for name in names}
             return {name: conn.execute(f'SELECT count(*) FROM "{quoted[name]}"').fetchone()[0] for name in sorted(names)}
     finally:
-        copy.unlink()
+        copy.unlink(missing_ok=True)
 
 
 def count_files(root, work, live, report):
@@ -109,9 +109,9 @@ def count_files(root, work, live, report):
                     if original.read(len(state.SQLITE_HEADER)) == state.SQLITE_HEADER:
                         report['databases'][rel] = sqlite_rows(path, original, work)
         except FileNotFoundError:
-            if live:
+            if live and not os.path.lexists(path):
                 continue  # a live runtime can remove scratch files
-            raise Refusal(f'{rel} disappeared while counting') from None
+            raise Refusal(f'{rel} or its scratch copy disappeared while counting') from None
         except Refusal as exc:  # capture refusals are fixed texts
             raise Refusal(f'cannot count {rel}: {exc}') from None
         except sqlite3.Error as exc:  # SQLite's own text can quote private names
@@ -150,8 +150,8 @@ def count(root, work, live):
     return report
 
 
-def required(report):
-    """Stores that must hold data on either side, so an empty source can never match an empty restore."""
+def key_counts(report):
+    """Rows that must exist on either side, so an empty source can never match an empty restore."""
     databases = report['databases']
     checks = {
         'T3 threads': sum(rows for path, tables in databases.items() if path.startswith(T3_USERDATA)
@@ -160,7 +160,7 @@ def required(report):
         'Hindsight banks': databases.get('postgres:hindsight', {}).get('public.banks', 0)}
     if report['crm']:
         checks['Twenty workspaces'] = databases.get('postgres:twenty', {}).get('core.workspace', 0)
-    return [name for name, rows in checks.items() if not rows]
+    return checks
 
 
 def differs(want, have, drift, margin=0):
@@ -188,7 +188,7 @@ def compare(expected, actual, drift=0):
     for side, report in (('expected', expected), ('actual', actual)):
         if report.get('schema_version') != 1:
             raise Refusal(f'the {side} file is not a readback report')
-        problems += [f'{side}: {name} is missing or empty' for name in required(report)]
+        problems += [f'{side}: {name} is missing or empty' for name, rows in key_counts(report).items() if not rows]
     if drift and not (expected['live'] and not actual['live']):
         raise Refusal('--drift-percent needs the live report first and the restored report second')
     if expected['crm'] != actual['crm']:
@@ -242,7 +242,8 @@ def main(argv=None):
     comparing.add_argument('expected', type=Path, help='report of the source (live) root')
     comparing.add_argument('actual', type=Path, help='report of the restored root')
     comparing.add_argument('--drift-percent', type=drift_percent, default=0,
-                           help='allowed loss per table when the source kept running after the capture (default: exact)')
+                           help='allowed loss per table when the source kept running after the capture; a loss of up to '
+                                f'{DRIFT_ROWS} rows is always allowed then, unless it empties the table (default: exact)')
     args = parser.parse_args(argv)
     try:
         if args.command == 'count':
@@ -253,6 +254,9 @@ def main(argv=None):
             return 0
         expected, actual = (json.loads(path.read_text()) for path in (args.expected, args.actual))
         problems = compare(expected, actual, args.drift_percent)
+        restored = key_counts(actual)
+        for name, rows in key_counts(expected).items():
+            print(f'{name}: expected {rows}, restored {restored.get(name, 0)}')
     except Refusal as exc:
         print(f'refused: {exc}', file=sys.stderr)
         return 1

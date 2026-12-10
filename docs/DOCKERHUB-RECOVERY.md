@@ -199,7 +199,9 @@ echo "restore proof PASSED"
 
 - a database, table or store is missing, or a table that had rows is empty;
 - T3 threads, Hermes databases, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
-- a row or file count differs. With `--drift-percent`, which needs the live report first, only a loss counts: a table fails when it lost more than that percentage and more than 20 rows, and a store when it lost more than that percentage of its files.
+- a row or file count differs. With `--drift-percent`, which needs the live report first, only a loss counts: a table fails when it lost more than that percentage and more than 5 rows, and a store when it lost more than that percentage of its files. Extra rows or tables in the restore are accepted, because the source may have deleted them since.
+
+It also prints the key counts side by side: T3 threads, Hermes rows, Hindsight banks and Twenty workspaces. Read them in a drill, because a loss of up to 5 rows in a small table passes there.
 
 In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss.
 
