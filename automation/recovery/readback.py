@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -254,6 +255,7 @@ def main(argv=None):
                                 f'{DRIFT_ROWS} rows also passes, except in threads, banks and workspaces or when it '
                                 'empties the table (default: exact)')
     args = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped run still removes its private copies
     try:
         if args.command == 'count':
             with private_file(args.out, args.root) as handle:

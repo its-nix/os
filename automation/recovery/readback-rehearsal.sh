@@ -52,6 +52,7 @@ docker exec nixos-twenty-db psql -v ON_ERROR_STOP=1 -qU twenty -d default -c 'cr
 for name in twenty/ENABLED twenty/db.env twenty/server.env twenty/redis/dump.rdb hermes/config.yaml; do
   echo sample > "$root/$name"
 done
+mkdir $root/approvals  # makes the restore add its approval hold
 python3 - <<'PY'
 import sqlite3
 for path, table, rows in (('t3/home/.t3/userdata/statev2.sqlite', 'orchestration_v2_projection_threads', 2),
@@ -74,12 +75,16 @@ state, root, work = create.state, pathlib.Path('/srv/nix-clean'), pathlib.Path('
 work.mkdir()
 copies = {data: create.pg_backup(container, root / data, work / container) for container, data in
           (('nixos-hindsight', state.HINDSIGHT_DATA), ('nixos-twenty-db', state.TWENTY_DATA))}
-archive = work / 'snapshot.tar.gz'
-files = state.snapshot(root, archive, pg_copies=copies)
-state.restore(archive, {'schema_version': 2, 'archive_sha256': state.digest(archive), 'files': files},
-              pathlib.Path('/tmp/restored/state'))
+payload = work / 'payload'
+payload.mkdir()
+files = state.snapshot(root, payload / 'snapshot.tar.gz', pg_copies=copies)
 image = create.run(['docker', 'inspect', '--format', '{{.Config.Image}}', 'nixos-hindsight'])
-pathlib.Path('/tmp/restored/compose.json').write_text(json.dumps({'services': {'hindsight': {'image': image}}}))
+(payload / 'deployment.json').write_text(json.dumps({'services': {'hindsight': {'image': image}}}))
+(payload / 'manifest.json').write_text(json.dumps({
+    'schema_version': 2, 'state_root': str(root), 'files': files,
+    'archive_sha256': state.digest(payload / 'snapshot.tar.gz'),
+    'deployment_sha256': state.digest(payload / 'deployment.json')}))
+state.restore_bundle(payload, pathlib.Path('/tmp/restored'))
 PY
 tree() { (cd /tmp/restored/state && find . -type f -exec sha256sum {} + | sort); }
 before=$(tree)

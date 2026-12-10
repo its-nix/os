@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import tempfile
 import unittest
@@ -137,14 +138,20 @@ class ReadbackTests(unittest.TestCase):
     def test_a_real_capture_and_restore_round_trip_matches_exactly(self):
         # The fixture's PostgreSQL directories stand in for base backups.
         state = readback.state
-        archive = self.tmp / 'snapshot.tar.gz'
+        payload, restored = self.tmp / 'payload', self.tmp / 'restored/state'
+        payload.mkdir()
+        (self.root / 'approvals').mkdir()
         copies = {name: self.root / name for name in (state.HINDSIGHT_DATA, state.TWENTY_DATA)}
-        inventory = state.snapshot(self.root, archive, pg_copies=copies)
-        restored = self.tmp / 'restored/state'
-        state.restore(archive, {'schema_version': 2, 'archive_sha256': state.digest(archive), 'files': inventory},
-                      restored, preserve_owner=False)
-        (restored / 'APPROVAL-RESTORE-HOLD').write_text('hold')  # restore_bundle adds both of these
-        state.seed_redis_aof(restored / state.REDIS_DUMP)
+        inventory = state.snapshot(self.root, payload / 'snapshot.tar.gz', pg_copies=copies)
+        (payload / 'deployment.json').write_text('{"services": {}}')
+        (payload / 'manifest.json').write_text(json.dumps({
+            'schema_version': 2, 'state_root': str(self.root), 'files': inventory,
+            'archive_sha256': state.digest(payload / 'snapshot.tar.gz'),
+            'deployment_sha256': state.digest(payload / 'deployment.json')}))
+        state.restore_bundle(payload, restored.parent)
+        # What the restore itself adds must not count as a difference.
+        self.assertTrue((restored / 'APPROVAL-RESTORE-HOLD').is_file())
+        self.assertTrue((restored / 'twenty/redis/appendonlydir').is_dir())
         before, after = self.count(), self.count(restored)
         self.assertEqual(readback.compare(before, after), [])
         with closing(sqlite3.connect(restored / 'hermes/sessions')) as conn:
@@ -279,7 +286,19 @@ class ReadbackTests(unittest.TestCase):
         with patch.object(readback.state.time, 'sleep'), self.assertRaisesRegex(Refusal, 'hermes/bad.db'):
             self.count()
 
+    def test_a_terminated_count_removes_its_copies_and_report(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+        def terminated(name, root, work, live):
+            (work / name).mkdir()
+            os.kill(os.getpid(), signal.SIGTERM)
+        out = self.tmp / 'report.json'
+        with patch.object(readback, 'postgres_rows', terminated), self.assertRaises(SystemExit):
+            readback.main(['count', '--root', str(self.root), '--work', str(self.work), '--out', str(out)])
+        self.assertEqual((list(self.work.iterdir()), out.exists()), ([], False))
+
     def test_command_line_writes_a_private_report_once(self):
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
         a, b = self.tmp / 'a.json', self.tmp / 'b.json'
         run = lambda *argv: readback.main([str(v) for v in argv])
         with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()) as err:
