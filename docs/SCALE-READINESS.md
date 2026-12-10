@@ -1,0 +1,56 @@
+# Scale readiness
+
+The CEO's 2026-12-05 mission asks the OS to be ready to run Mint, an autonomous app factory, with minimal CEO intervention. This page maps each requirement to what exists, what ships disabled, what is missing and what waits on the CEO. It is the running record for that work and the base of the final readiness report. **Mint is not provisioned until the CEO starts it through LNX.**
+
+Each row has one status:
+
+- **verified**: checked live, with the evidence recorded in the linked file or ledger.
+- **built, off**: merged and tested, not enabled on the host.
+- **gap**: still to build.
+- **CEO**: blocked on a founder action listed below.
+
+## Phase 1: infrastructure
+
+| Requirement | Status | Where | Next step |
+| --- | --- | --- | --- |
+| Hostinger audit: load, workloads, credentials, external dependencies | verified | [`inventory.json`](../deploy/hetzner/inventory.json), measured 2026-12-05 | Refresh at cutover |
+| Sizing: CPU and memory | verified | Nine days of sysstat (CPU peak 1.4 vCPU, memory peak 4 GB) and the CEO's lean-coordinator role (2026-12-06) give `cx33`. The resize rule is in [sizing](../deploy/hetzner/README.md#sizing) | Re-measure on the new host |
+| Sizing: disk | gap | 61 GB used. On 2026-12-06, `docker system df` showed 27 GB reclaimable: 18.5 GB of unused images, 2.6 GB of unused volumes and 6 GB of build cache. A full prune leaves about 34 GB; pruning only the images leaves about 42.5 GB. Both are operator-reported. The cx33 disk is 80 GB and does not grow with a `--keep-disk` resize | Rehearsal prune, then record restore peak disk use against the 15% headroom gate |
+| Automated, price-capped provisioning | CEO | [`provision.py`](../deploy/hetzner/README.md#provision): dry-run plan, drift refusal, total-cost cap, tailnet join check. Tested against a fake CLI only | Purchase approval and token |
+| Capacity to add infrastructure when justified | built, off | One approval per named server; the cap covers every server labelled `managed-by=deploy-hetzner`. Snapshots and Hetzner Volumes fall outside that cap, so each needs its own CEO approval | New approval per server, snapshot or volume |
+| No premature Hostinger teardown | built, off | Nothing here deletes, resizes or cancels a host; cancellation stays a CEO action after sign-off | Sign-off rules in the rehearsal increment |
+| Secure networking and least privilege | built, off | Tailnet-only firewall and ufw, no Tailscale SSH, root-only metadata access. Checked statically by tests; cloud-init has not booted yet | Boot once in a local VM, then apply with the first host |
+| Backups and verified restoration | gap | Hetzner backups are off by CEO decision (2026-12-06). Recovery relies on the daily capture to Docker Hub and Google Drive plus a rebuild from code. Daily hot capture and isolated restore are verified on Hostinger ([recovery](DOCKERHUB-RECOVERY.md)), not yet on Hetzner | [Rehearsal increment](superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md): restore from those copies alone |
+| Capture history resists deletion or overwrite | gap | Not verified. The same automation writes the Drive and Docker Hub copies | Rehearsal increment: retention, version history or a write-only credential, and a recorded oldest restorable point |
+| State readback for restore and cutover | gap | Requirements recorded from review | Rehearsal increment |
+| Cutover and rollback without state loss | gap | Requirements recorded from review | Rehearsal increment |
+| CI deploys over the tailnet | gap | `ci.yml` uses public SSH today | Rehearsal increment |
+| Health and utilization visibility | gap | cloud-init installs sysstat and turns its collection on. The company health loop arrives with the restore | Rehearsal increment |
+| Private link to the RTX 5070 Ti (`pop`) | CEO | Node offline since early November. Verification and a benchmark are still to build once it is online | CEO brings it online, then verify and benchmark |
+
+## Acceptance
+
+| Acceptance item | Status | Where | Next step |
+| --- | --- | --- | --- |
+| Recover the full production environment on Hetzner | gap | Phase 1 above. Readback, restoration and cutover are unbuilt, so a purchase alone does not unblock this | Build the rehearsal increment; the CEO purchase, provision, rehearsal and cutover follow |
+| Autonomous venture work through Hermes and T3 | verified | `demo` lead: outcome loop and two concurrent T3 worktrees (2026-11-26, [ledger](REFACTOR.md#4-evidence-ledger)) | Re-run on Hetzner after cutover |
+| Find recurring failures and commercial misalignment in real traces | gap | Ledger (`automation/ledger`, GitHub source only, timer not installed). Money test in the [doctrine](../skills/venture-lead/DOCTRINE.md) | T3 and Kanban adapters, CEO-intervention record, enable the ledger |
+| Implement, evaluate and deploy a generalized improvement | verified | Improvement F: health check 6/15 → 15/15, deployed (2026-11-26, [ledger](REFACTOR.md#4-evidence-ledger)) | Repeat with a trace-derived improvement |
+| Reject harmful regressions and roll back | gap | Regression rejection: frozen evaluator fixtures ([#113](https://github.com/its-nix/os/pull/113)) and the risk gate (`automation/risk`). Rollback was rehearsed only as an unmerged draft revert ([#117](https://github.com/its-nix/os/pull/117)); no deployed rollback is shown | Automated post-deploy measurement and a deployed rollback |
+| Discover a missing capability and request minimal authorization | gap | The approval queue carries one-shot requests | Capability registry and onboarding flow |
+| Resume blocked work after verified authorization | gap | Approval receipts exist; nothing resumes a card automatically | Receipt-driven resume |
+| Enforce spending and permission boundaries | gap | Founder-gated actions in [AUTHORITY](AUTHORITY.md); runtimes hold no effect credentials | Standing authorizations with budget, scope, expiry, revocation and an emergency stop, enforced host-side |
+| Provision a disposable venture that inherits all of this | gap | Factory create, pause, resume and retire are verified (2026-11-26); inheritance of the new parts is not | Inheritance check in the Factory |
+| Shared model pool with local-first routing | CEO | Five T3 harnesses. No routing measurements | `pop` online, then benchmark |
+
+## CEO actions
+
+1. **Hetzner purchase:** approve a server name, type, location and monthly cap in the [approval file format](../deploy/hetzner/README.md#provision). Recommended on 2026-12-06: `nix-os-1`, `cx33`, `fsn1`, capped at €12 per month. That is a lean coordinator without Hetzner backups, resized from measurements. `hcloud server-type describe cx33` listed €9.99 gross per month in fsn1 on 2026-12-06, or €10.99 with the €1 IPv4 allowance; `apply` reads the live price again before buying. The CEO answered "not yet" on 2026-12-05.
+2. **Purchase preconditions:** these are operator steps, separate from the approval. Before buying, `apply` needs `--boot-record`, a JSON record of a local VM boot and tailnet join. It must match the current cloud-init, image and tag, and show the tag visible from the operator machine. The CEO confirmed this requirement on 2026-12-06. The node key must carry the spec's tag, `tag:nix-os`.
+3. **Costs outside the cap:** a manual snapshot before cutover and any temporary Hetzner Volume for the restore are billed outside the server cap. Approve each one separately, with its own limit.
+4. **Hostinger renewal:** the CEO stated on 2026-12-06 that the one-year Hostinger term was paid around January 2026, so it renews around January 2027. Read the exact date from the Hostinger billing page. Complete the cutover before that date. If renewal is unavoidable, renew for the shortest term offered.
+5. The Hetzner account and project exist, and a read-only project token was supplied on 2026-12-06 for inventory and pricing. After purchase approval, supply a read-write token for that project through secret delivery, and confirm the payment method.
+6. Restrict `tag:nix-os` in the tailnet policy. Permit operator SSH inbound and the approved inference port on `pop` outbound. Verify effective access in both directions, including absence of broader wildcard grants. Then issue a pre-approved, single-use node key carrying `tag:nix-os`, expiring within a day. Supply it through secret file delivery for `TAILSCALE_AUTHKEY_FILE`. When CI moves, permit its ephemeral deploy identity to reach only TCP 22 on this tag.
+7. **GPU node:** bring tailnet node `pop` (RTX 5070 Ti) online. The CEO confirmed on 2026-12-05 that this will happen.
+8. **Docker Hub** sign-in on the new host, and a decision on whether Algua's host services and `nixvert-validation` move.
+9. At cutover, approve the CI freeze window and retarget the GitHub `vps` environment after restore and readback pass. If Algua moves, approve the ingress and DNS change in that window.
