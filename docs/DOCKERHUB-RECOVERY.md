@@ -184,8 +184,30 @@ need = {'hermes', 't3', 'hindsight', 'twenty-db', 'twenty-redis', 'twenty-server
 assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
+# Completeness: rows per table and files per store, live against restored. The live system has moved on
+# since the capture, so allow a 10% loss per table and store. A failed comparison stops the script here (set -e).
+readback="python3 -I /opt/nix-clean-source/automation/recovery/readback.py"
+$readback count --root "$R/state" --out "$R/restored.json"
+$readback count --root /srv/nix-clean --live --out "$R/live.json"
+$readback compare --drift-percent 10 "$R/live.json" "$R/restored.json"
 echo "restore proof PASSED"
 ```
+
+Run it as root: the restored files keep their original owners, and PostgreSQL refuses data it does not own. After changing the pinned Twenty or Hindsight image, or the readback itself, rerun [`readback-rehearsal.sh`](../automation/recovery/readback-rehearsal.sh) on a workstation. It checks the whole path on sample data.
+
+`readback.py count` covers what the capture keeps. It finds SQLite by file header, and counts Hindsight and Twenty through PostgreSQL itself. It copies each live database with the capture's own online backup and counts the copy, so the live PostgreSQL only sees a base backup and its checkpoint. `--live` holds the deployment lock while it counts and refuses when a deployment or capture is running. Counting the restored tree leaves that tree unchanged. The copies go into a private folder under `/var/lib/nixos-recovery`, which the capture creates and where the script above reads its receipt; on another host pass `--work`. They are removed when the count ends or is stopped. After a hard kill (SIGKILL) or a crash of the host, remove any leftover `nixos-readback-*` folder there, because it holds private data.
+
+`readback.py compare` fails when:
+
+- a database, table or store is missing, or a table that had rows is empty;
+- T3 threads, Hermes rows, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
+- a row or file count differs. With `--drift-percent`, which needs the live report first, only a loss counts: a table fails when it lost more than that percentage and more than 5 rows. T3 threads, Hindsight banks and Twenty workspaces get no 5-row allowance. A store fails when it lost more than that percentage of its files. Extra rows or tables in the restore are accepted, because the source may have deleted them since.
+
+It also prints the key counts side by side: T3 threads, Hermes rows, Hindsight banks and Twenty workspaces. Read them in a drill, where threads created since the capture also count as missing.
+
+In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss. In the same way, a queue that was empty at the capture and holds rows now shows as emptied. The first drill on the host decides whether such tables need an exception.
+
+At a cutover, stop every writer first, but leave the services running for the live count. Count the restore's `state/` directory where the restore wrote it, before moving it to `/srv/nix-clean`: the tool reads the Hindsight image from the `compose.json` beside it. Compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
 Expected for a capture taken with CRM running: every listed path exists, and `compose.json` lists the core services and the `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
 
