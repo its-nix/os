@@ -95,7 +95,7 @@ Operator checklist, in order:
 
 1. Verify the `tag:nix-os` ACLs.
 2. Render the VM user-data with a test key carrying `tag:nix-os`, under its own hostname, for example `TAILSCALE_AUTHKEY_FILE=<test key file> python3 -I deploy/hetzner/provision.py render-vm --hostname nix-os-vm --out <new file>`. This uses the same template, so the boot record's hash matches. The hostname cannot be the real host's, so the test node never blocks the purchase.
-3. Boot that user-data in a local Ubuntu 24.04 VM. Confirm the tag is visible in the operator's `tailscale status --json`, and write the boot record. Save that `tailscale status --json` output as a fixture: it shows the `HostName`, `Online` and `Tags` shapes that the post-purchase join check relies on.
+3. Boot that user-data in a local Ubuntu 24.04 VM. Confirm the tag is visible in the operator's `tailscale status --json`, confirm that `id -nG nixos` in the VM lists `docker` (the record's `nixos_in_docker_group`), and write the boot record. Save that `tailscale status --json` output as a fixture: it shows the `HostName`, `Online` and `Tags` shapes that the post-purchase join check relies on.
 4. Delete the VM, its user-data file and its tailnet node.
 5. Issue the single-use node key for the real host. Do not change the tailnet ACL between step 3 and `apply`. The join check reads tags from the operator's own `tailscale status`.
 6. Run `apply`.
@@ -114,7 +114,7 @@ HCLOUD_TOKEN_FILE=~/.config/nix/hcloud-token TAILSCALE_AUTHKEY_FILE=~/.config/ni
 2. Reads live list prices for every managed server and refuses if the monthly total exceeds the approved cap. The total covers servers, their backups and IPv4 only, not volumes, snapshots or traffic beyond the included allowance. It also lists any leftover labelled snapshots, which are billed outside the cap.
    Before buying a new server, it checks the boot record.
 3. Runs `hcloud` with an empty temporary config, so only the given token is used.
-4. Describes every resource before creating anything. An existing key, firewall or server that differs from the spec is refused, never adopted: that covers type, location, image, labels, rules and attached firewalls. A resource counts as absent only on hcloud's exact not-found line, recorded from hcloud 1.72.1, such as `hcloud: Server not found: nix-os-1`. Any other error or wording stops the run, so a changed CLI cannot make `apply` buy a duplicate.
+4. Describes every resource before creating anything. An existing key, firewall or server that differs from the spec is refused, never adopted: that covers type, location, image, labels, rules and attached firewalls. The one exception is backups: if the spec has them on and the server has them off, `apply` turns them on, so a rerun can finish an interrupted run. The cap already counts them. The shipped spec has backups off, and a server with unapproved backups on is refused. A resource counts as absent only on hcloud's exact not-found line, recorded from hcloud 1.72.1, such as `hcloud: Server not found: nix-os-1`. Any other error or wording stops the run, so a changed CLI cannot make `apply` buy a duplicate.
 5. Ends every run by confirming that the server is online on the tailnet.
 
 The rerun and drift checks match the server, firewall and `tailscale status` JSON shapes assumed by the test fake. They are unproven until the rehearsal records real fixtures.

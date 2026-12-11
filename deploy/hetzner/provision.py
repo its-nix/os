@@ -69,10 +69,11 @@ def billing_warning(attempted):
         yield
     except Refused as exc:
         raise Refused(f'{exc}. {BILLED}' if attempted else str(exc)) from None
-    except Exception as exc:  # unexpected hcloud output must not hide that a server may be billed
+    except (Exception, KeyboardInterrupt) as exc:  # no failure or Ctrl-C may hide that a server may be billed
         if not attempted:
             raise
-        raise Refused(f'unexpected {exc.__class__.__name__}: {exc}. {BILLED}') from None
+        what = 'interrupted' if isinstance(exc, KeyboardInterrupt) else f'unexpected {exc.__class__.__name__}: {exc}'
+        raise Refused(f'{what}. {BILLED}') from None
 
 
 def check_before_create(spec, current, firewall_id, peers_before, boot_record, today):
@@ -175,14 +176,15 @@ def apply(spec, approval_path, boot_record=None, run=clients.run, today=None, sl
             print(f'warning: {len(snapshots)} managed snapshot(s) are billed outside the cap until deleted: '
                   + '; '.join(snapshots))
         build(spec, run, env, tmp, user_data_text, peers_before, boot_record, today)
-    try:
-        joined = clients.wait_for_tailnet(spec['name'], spec['tailscale_tag'], run, ts_env, join_timeout, sleep)
-    except clients.LocalToolUnavailable as exc:
-        raise Refused(f'{exc}, so the join cannot be checked from this machine. {BILLED}') from None
-    if not joined:
-        raise Refused(f'{spec["name"]} is not online as a unique peer carrying {spec["tailscale_tag"]}. Likely causes: '
-                      f'the node key lacks that tag, was already used or has expired; the tailnet ACL hides tagged '
-                      f'nodes from this machine; or a name collision renamed the node. {BILLED}')
+    with billing_warning(True):
+        try:
+            joined = clients.wait_for_tailnet(spec['name'], spec['tailscale_tag'], run, ts_env, join_timeout, sleep)
+        except clients.LocalToolUnavailable as exc:
+            raise Refused(f'{exc}, so the join cannot be checked from this machine') from None
+        if not joined:
+            raise Refused(f'{spec["name"]} is not online as a unique peer carrying {spec["tailscale_tag"]}. Likely '
+                          'causes: the node key lacks that tag, was already used or has expired; the tailnet ACL hides '
+                          'tagged nodes from this machine; or a name collision renamed the node')
     print(f'tailnet {spec["name"]}: online')
     return total
 
