@@ -2,7 +2,7 @@
   "recorded_on": "2026-12-06",
   "hcloud_version": "v1.72.1",
   "command": "hcloud <resource> describe nix-os-fixture-absent -o json",
-  "note": "Read-only calls with a read-only project token against an empty project. Exit code and stderr as printed.",
+  "note": "Read-only calls with a read-only project token against an empty project. Exit code and stderr as printed. Recorded with the operator's default hcloud configuration, not the empty private one that apply uses. On 2026-12-10 a call under such an empty configuration with a dummy token printed only its error line on stderr, so that setup adds no warning that would break the match.",
   "results": {
     "server": {"exit": 1, "stderr": "hcloud: Server not found: nix-os-fixture-absent"},
     "firewall": {"exit": 1, "stderr": "hcloud: Firewall not found: nix-os-fixture-absent"},
