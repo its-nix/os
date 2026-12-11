@@ -121,7 +121,7 @@ def tailnet_peers(run, env):
 def _valid_peer(peer):
     """The fields read below have the expected types, or are absent or null."""
     return isinstance(peer, dict) and all(isinstance(peer.get(field), (kind, type(None))) for field, kind in
-                                          (('HostName', str), ('DNSName', str), ('Tags', list)))
+                                          (('HostName', str), ('DNSName', str), ('Online', bool), ('Tags', list)))
 
 
 def peer_online(name, peers, tag):

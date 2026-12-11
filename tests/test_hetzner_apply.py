@@ -22,7 +22,7 @@ PUBKEY = 'ssh-ed25519 AAAAC3Nz operator@test'
 LABELS = {'owner': 'nix-os', 'role': 'company-host', 'managed-by': 'deploy-hetzner'}
 ONE = round(10.71 * 1.2 + 1.0, 2)
 # A string Tags would otherwise match the wanted tag as a substring.
-ODD_PEERS = ({'n1': 'odd'}, {'n1': {'DNSName': 5}}, {'n1': {'HostName': []}}, {'n1': {'Tags': 5}},
+ODD_PEERS = ({'n1': 'odd'}, {'n1': {'DNSName': 5}}, {'n1': {'HostName': []}}, {'n1': {'Tags': 5}}, {'n1': {'Online': 'yes'}},
              {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': 'tag:nix-os'}})
 
 
@@ -190,6 +190,14 @@ class HetznerApplyTest(unittest.TestCase):
         self.assertEqual(again.mutations(), [])
         with self.assertRaisesRegex(Refused, 'not online.*billed.*cannot repair'):
             self.apply(Fake(existing=built.resources, tailnet=(False,)))
+
+    def test_a_rerun_turns_on_backups_that_an_interrupted_run_left_off(self):
+        built = Fake()
+        self.apply(built)
+        built.resources['server']['backup_window'] = None
+        rerun = Fake(existing=built.resources, tailnet=(True,))
+        self.apply(rerun)
+        self.assertEqual(rerun.mutations(), [['server', 'enable-backup']])
 
     def test_preflight_refusals_buy_nothing(self):
         for fake, message in ((Fake(describe_error='server'), 'could not look up server'),
