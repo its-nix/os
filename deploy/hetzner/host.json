@@ -4,7 +4,7 @@
   "image": "ubuntu-24.04",
   "location": "fsn1",
   "backups": false,
-  "backups_note": "Off. Recovery uses the daily state capture to the private Docker Hub repository and Google Drive, and the host is rebuilt from code. Take a manual snapshot before cutover, an OS upgrade or a resize, and delete it afterwards. The cutover rehearsal must prove a restore from those copies alone.",
+  "backups_note": "Off. Recovery uses the daily state capture to the private Docker Hub repository, the only off-host copy, and the host is rebuilt from code. Take a manual snapshot before cutover, an OS upgrade or a resize, and delete it afterwards. The cutover rehearsal must prove a restore from that copy alone.",
   "ipv4_allowance_eur": 1.0,
   "ipv4_allowance_note": "Margin for the primary IPv4, which is billed separately from the server type and is not read live",
   "tailscale_tag": "tag:nix-os",

@@ -20,6 +20,20 @@ Nothing is imported from the retired VPS setup.
 
 Snapshots are unencrypted by request. They contain working credentials and private company context. Keep the repository private and use the native Docker credential store; never copy payloads into Git, Actions artifacts or logs. The builder refuses publication unless the Hub API explicitly reports `is_private: true`, before and after pushing. Dated UTC tags are retained; no moving `latest` tag or registry deletion is used.
 
+## Protection of the backup history
+
+Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`). The CEO approved the change, and it was read back from the Hub API. While the setting is on, an existing tag cannot be overwritten or deleted, so a faulty capture run cannot destroy old backups. The protection is only as strong as the right to turn the setting off or to delete the whole repository. The account owner has that right, and whether the host's token has it is not verified (see below). Each run pushes a new dated tag, so the daily capture is unaffected. Old backups therefore accumulate. To delete any, the account owner must first turn the setting off in Docker Hub, and turn it on again afterwards.
+
+Still open:
+
+- Docker Hub is the only off-host copy. Nothing copies the capture to Google Drive or anywhere else.
+- It is not verified that the host's Docker Hub token cannot turn the setting off or delete the repository. Docker's [API reference](https://docs.docker.com/reference/api/hub/latest/operations/UpdateRepositoryImmutableTags), read on 2026-12-13, says only users with administrative rights on the repository can change the setting; how that maps to a personal access token's level is not documented.
+- The oldest restorable point is not yet recorded.
+
+## Observed status — 2026-12-13
+
+With CEO approval, the [restore proof](#prove-a-restore-without-touching-live-state) ran on Hostinger at about 06:35 UTC against the capture `20261213T031711267028Z`, published at 03:29 UTC (`liornis/nixos-recovery@sha256:3b98a3d3eb455a0ca8ff5c20f63c6ab5b3abda4e2192bdd90bb1478e160d8f59`). It ran as a low-priority one-off systemd job. Image verification and the isolated restore both passed with 66,609 entries. The readback counted 40 databases on each side: 54,166 files restored and 54,167 live, within the 10% drift limit. The key counts matched exactly: 3 T3 threads, 1,739 Hermes rows, 2 Hindsight banks and 1 Twenty workspace. Nothing was started. Live services stayed healthy, and the temporary restore was removed.
+
 ## Observed status — 2026-11-10
 
 Daily backups are active. The personal repository is explicitly private, and anonymous metadata access returns 404. The first snapshot, `20261110T174037864615Z`, completed at 17:45 UTC with 5,771 preserved entries. Its remote manifest digest was pulled back and passed file/SQLite restoration, isolated native Paperclip PostgreSQL checks and recovery-image verification. Both production services returned healthy.

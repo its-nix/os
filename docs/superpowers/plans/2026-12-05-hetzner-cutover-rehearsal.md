@@ -37,8 +37,9 @@ The first draft failed review. Each item below must be met and tested.
 - Freeze CI with `gh workflow disable ci.yml` for the window, and confirm no run is in flight. This temporarily changes check enforcement, so it needs the CEO's approval for the window.
 
 ### Off-host copies (Hetzner backups are off)
-- Restore the Hetzner host using only the Docker Hub recovery image and the Google Drive copies, then rebuild the host from code. No Hetzner backup or snapshot may be used in this proof.
-- Confirm that a faulty or malicious capture run cannot delete or overwrite the Drive and Docker Hub history. Use retention, version history or a write-only credential. Record the oldest restorable point.
+- Restore the Hetzner host using only the Docker Hub recovery image, then rebuild the host from code. No Hetzner backup or snapshot may be used in this proof. Correction (2026-12-13): an earlier version of this plan also named Google Drive copies. No such copy exists; Docker Hub is the only off-host copy.
+- Confirm that a faulty or malicious capture run cannot delete or overwrite the Docker Hub history. Done on 2026-12-13: the repository's tags are immutable ([recovery](../../DOCKERHUB-RECOVERY.md#protection-of-the-backup-history)). Still open: record the oldest restorable point, and confirm that the host's token cannot turn the setting off.
+- Add a second off-host copy, independent of Docker Hub, under its own CEO approval.
 - Take a manual snapshot before cutover, under its own CEO approval, because it is billed outside the server cap. After sign-off the operator deletes that snapshot by hand. Nothing automated deletes it, and this never applies to a host.
 
 ### Rollback
