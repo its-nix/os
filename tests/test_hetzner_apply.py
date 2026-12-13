@@ -21,6 +21,9 @@ CX33 = {'name': 'cx33', 'prices': [{'location': 'fsn1', 'price_monthly': {'net':
 PUBKEY = 'ssh-ed25519 AAAAC3Nz operator@test'
 LABELS = {'owner': 'nix-os', 'role': 'company-host', 'managed-by': 'deploy-hetzner'}
 ONE = round(10.71 * 1.2 + 1.0, 2)
+# A string Tags would otherwise match the wanted tag as a substring.
+ODD_PEERS = ({'n1': 'odd'}, {'n1': {'DNSName': 5}}, {'n1': {'HostName': []}}, {'n1': {'Tags': 5}}, {'n1': {'Online': 'yes'}},
+             {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': 'tag:nix-os'}})
 
 
 def done(argv, code=0, out='', err=''):
@@ -56,6 +59,8 @@ class Fake:
             return done(argv, out=json.dumps({'BackendState': 'NeedsLogin', 'Peer': None}))
         listed = state is True or self.other_peer
         peers = {'n1': {'HostName': 'nix-os-1', 'Online': True, 'Tags': ['tag:nix-os']}} if listed else None
+        if isinstance(state, dict):  # a raw peer list, for malformed shapes
+            peers = state
         return done(argv, out=json.dumps({'BackendState': 'Running', 'Peer': peers}))
 
     def create(self, argv, kind):
@@ -185,6 +190,14 @@ class HetznerApplyTest(unittest.TestCase):
         self.assertEqual(again.mutations(), [])
         with self.assertRaisesRegex(Refused, 'not online.*billed.*cannot repair'):
             self.apply(Fake(existing=built.resources, tailnet=(False,)))
+
+    def test_a_rerun_turns_on_backups_that_an_interrupted_run_left_off(self):
+        built = Fake()
+        self.apply(built)
+        built.resources['server']['backup_window'] = None
+        rerun = Fake(existing=built.resources, tailnet=(True,))
+        self.apply(rerun)
+        self.assertEqual(rerun.mutations(), [['server', 'enable-backup']])
 
     def test_preflight_refusals_buy_nothing(self):
         for fake, message in ((Fake(describe_error='server'), 'could not look up server'),
@@ -318,6 +331,27 @@ class HetznerApplyTest(unittest.TestCase):
             self.apply(early)
         self.assertNotIn('billed', str(caught.exception))
         self.assertNotIn(['server', 'create'], early.mutations())
+
+    def test_any_failure_during_the_join_wait_says_the_server_may_be_billed(self):
+        for failure, message in ((KeyboardInterrupt(), 'interrupted'), (TypeError('odd'), 'unexpected TypeError: odd')):
+            with self.subTest(message), patch.object(provision.clients, 'wait_for_tailnet', side_effect=failure), \
+                    self.assertRaisesRegex(Refused, f'{message}.*may exist and be billed'):
+                self.apply(Fake())
+        # A peer list in an unexpected shape is retried like any other transient status error.
+        self.assertEqual(self.apply(Fake(tailnet=(False, *ODD_PEERS, True)), join_timeout=60), ONE)
+
+    def test_unexpected_cli_shapes_before_a_purchase_are_refused_and_create_nothing(self):
+        built = Fake()
+        self.apply(built)
+        existing = lambda kind, **change: {**built.resources, kind: {**built.resources[kind], **change}}
+        for fake in (Fake(existing=existing('server', labels='odd')), Fake(existing=existing('server', public_net='odd')),
+                     Fake(existing=existing('firewall', rules=['odd'])), Fake(others=['odd']),
+                     Fake(others=[{'name': 'nix-os-2', 'server_type': 'odd'}]), Fake(snapshots=['odd']),
+                     *(Fake(tailnet=(peers,)) for peers in ODD_PEERS)):
+            with self.subTest(resources=fake.resources, others=fake.others), \
+                    self.assertRaisesRegex(Refused, 'unexpected shape'):
+                self.apply(fake)
+            self.assertEqual(fake.mutations(), [])
 
 
 if __name__ == '__main__':

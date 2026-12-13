@@ -1,4 +1,5 @@
 """Pure checks for the Hetzner host: spec, approval, cap and drift. No I/O beyond reading files."""
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -21,6 +22,15 @@ ANY = ['0.0.0.0/0', '::/0']
 
 class Refused(Exception):
     pass
+
+
+@contextmanager
+def expected_shape(what):
+    """Used as a decorator: valid JSON in a shape the code does not expect is a refusal, not a traceback."""
+    try:
+        yield
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise Refused(f'{what} has an unexpected shape ({exc.__class__.__name__}: {exc})') from None
 
 
 def read_text(path, what, secret=False):
@@ -158,6 +168,7 @@ def check_cap(cost, approval):
     return cost
 
 
+@expected_shape('an existing hcloud resource')
 def check_existing(resource, current, spec, firewall_id=None):
     """Refuse to adopt a resource that differs from the spec, including its managed labels."""
     labels = current.get('labels') or {}
