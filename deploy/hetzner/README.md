@@ -27,7 +27,7 @@ A restore needs more than the resting state. It holds the downloaded and extract
 
 On 2026-12-06, `hcloud server-type describe cx33` listed €9.99 gross per month in fsn1, or €10.99 with the IPv4 allowance. That fits the recommended €12 cap, and a test keeps the recorded price and the cap in step.
 
-Hetzner backups are **off**. Recovery uses the daily state capture to the private Docker Hub repository and Google Drive, and the host is rebuilt from code. The rehearsal must prove a restore from those copies alone.
+Hetzner backups are **off**. Recovery uses the daily state capture to the private Docker Hub repository, and the host is rebuilt from code. That repository is the only off-host copy today; nothing copies the capture to Google Drive. The rehearsal must prove a restore from that copy alone.
 
 Snapshots are taken by hand before cutover, an OS upgrade or a resize. They fall outside the approval cap and are billed per GB per month until deleted, so:
 
