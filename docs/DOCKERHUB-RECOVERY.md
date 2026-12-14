@@ -30,7 +30,7 @@ Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`
 
 ## Monthly copy to your own drive
 
-Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB (2026-12-14).
+Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB, which `ls -lh` shows as 1.7G (2026-12-14).
 
 ```bash
 ( set -eo pipefail; umask 077   # the subshell keeps a failure from closing your terminal
@@ -56,9 +56,9 @@ Before you run it:
 
 Keeping copies: keep the last three files, and delete an older file only after a newer one has loaded. Each file holds working credentials, like the image itself. The block writes it readable by you only (`umask 077`). Also keep the drive private and encrypted: in Finder, right-click the drive and choose Encrypt. Finder can encrypt APFS and Mac OS Extended drives, but not exFAT.
 
-To restore: run `docker load -i <file>` on any Docker host. It prints `Loaded image ID: sha256:…`, which is the capture's manifest digest. Use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
+To restore: run `docker load -i <file>` on any Docker host. It prints `Loaded image ID: sha256:…`. Use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps), and skip that section's `docker pull`, because the image is already local. On the containerd image store (tested) the ID equals the capture's manifest digest. The classic store prints a different ID, the config digest. That ID still names the loaded image locally, but it is untested here. If the output shows no ID, take it from `docker image ls --no-trunc`.
 
-**Tested 2026-12-14:** the block ran to a local Mac folder in 4.5 minutes. It wrote a 1.7 GB file with mode 600, and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
+**Tested 2026-12-14:** the block ran to a local Mac folder in 4.5 minutes. It wrote a file that `ls -lh` shows as 1.7G, with mode 600 (the loaded image reports 1,778,241,188 bytes), and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
 
 ## Observed status — 2026-12-13
 
