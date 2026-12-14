@@ -40,13 +40,14 @@ trap 'rm -f "$out.partial"' EXIT   # a failed run leaves no 1.8 GB leftover
 ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
   ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
   docker pull -q "$ref" >/dev/null; docker save "$ref"; docker image rm "$ref" >/dev/null' > "$out.partial"
+[ "$(stat -f%z "$out.partial")" -gt 1000000000 ]   # size floor: a copy is about 1.8 GB
 tar -tf "$out.partial" >/dev/null   # reads the whole archive; an empty or cut-off export usually fails here
 mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
 ```
 
-The `tar` check catches most broken exports, but it is not proof. Only a load proves a file. Keep the last three files; delete older ones by hand. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt).
+`/Volumes/YOUR_DRIVE` is a placeholder, and `vps` is the operator's ssh alias for the host. If the drive path is wrong, the run fails and leaves nothing behind. The 1.8 GB figure is the uncompressed `docker save` size. The size floor and the `tar` check catch most broken exports, but they are not proof: only a load proves a file. Keep the last three files. Delete an older file only after a newer one has loaded. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt).
 
-To restore from it (untested; nobody has loaded a drive copy yet): run `docker load -i <file>` on any Docker host. A digest export can load without a tag, so the output may not name it. Run `docker image ls -a --no-trunc` and take the newest untagged image ID. Use that ID in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
+To restore from it, untested: nobody has loaded a drive copy yet. First read the image ID from the file itself: `tar -xOf <file> manifest.json | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["Config"].split("/")[-1].removesuffix(".json"))'`. On the classic image store this is the ID; on the containerd store it can differ. Then run `docker load -i <file>`. Its output should include `Loaded image ID: sha256:<that ID>`; use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps). The first monthly copy is also the load test: load it once, record the output here, and then drop the word "untested". Until that is done, this is an open item in [scale readiness](SCALE-READINESS.md).
 
 ## Observed status — 2026-12-13
 
