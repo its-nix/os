@@ -38,8 +38,8 @@ The first draft failed review. Each item below must be met and tested.
 
 ### Off-host copies (Hetzner backups are off)
 - Restore the Hetzner host using only the Docker Hub recovery image, then rebuild the host from code. No Hetzner backup or snapshot may be used in this proof. Correction (2026-12-13): an earlier version of this plan also named Google Drive copies. No such copy exists; Docker Hub is the only off-host copy.
-- Confirm that a faulty or malicious capture run cannot delete or overwrite the Docker Hub history. Done on 2026-12-13: the repository's tags are immutable ([recovery](../../DOCKERHUB-RECOVERY.md#protection-of-the-backup-history)). Still open: record the oldest restorable point, and confirm that the host's token cannot turn the setting off.
-- Add a second off-host copy, independent of Docker Hub, under its own CEO approval.
+- Confirm that a faulty or malicious capture run cannot delete or overwrite the Docker Hub history. Partly done (still a gap): on 2026-12-13 the repository's tags were made immutable ([recovery](../../DOCKERHUB-RECOVERY.md#protection-of-the-backup-history)). On 2026-12-14 the host's token was shown unable to turn the setting off, and the oldest capture was recorded (2026-11-10). Not yet tried: whether the token can delete the whole repository. Still to do: confirm it cannot. On Hetzner, sign in with a Read & Write token only and repeat both checks.
+- Second copy: the CEO decided on 2026-12-13 to keep a monthly copy on their own drive. Take the first one before cutover.
 - Take a manual snapshot before cutover, under its own CEO approval, because it is billed outside the server cap. After sign-off the operator deletes that snapshot by hand. Nothing automated deletes it, and this never applies to a host.
 
 ### Rollback

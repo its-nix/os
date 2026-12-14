@@ -22,13 +22,45 @@ Snapshots are unencrypted by request. They contain working credentials and priva
 
 ## Protection of the backup history
 
-Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`). The CEO approved the change, and it was read back from the Hub API. While the setting is on, an existing tag cannot be overwritten or deleted, so a faulty capture run cannot destroy old backups. The protection is only as strong as the right to turn the setting off or to delete the whole repository. The account owner has that right, and whether the host's token has it is not verified (see below). Each run pushes a new dated tag, so the daily capture is unaffected. Old backups therefore accumulate. To delete any, the account owner must first turn the setting off in Docker Hub, and turn it on again afterwards.
+Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`). The CEO approved the change, and it was read back from the Hub API. While the setting is on, an existing tag cannot be overwritten or deleted, so a faulty capture run cannot destroy old backups. The protection is only as strong as the right to turn the setting off or to delete the whole repository. The account owner has that right. The host's token can no longer change the setting (403, 2026-12-14). Repository deletion with it was not tried. Docker's [token reference](https://docs.docker.com/security/access-tokens/reference/) suggests that deletion needs the Read, Write, Delete level, but that is not tested here. Each run pushes a new dated tag, so the daily capture is unaffected. Old backups therefore accumulate. To delete any, the account owner must first turn the setting off in Docker Hub, and turn it on again afterwards.
 
-Still open:
+- **Host token:** on 2026-12-13 the host's token carried `repo:admin` (Read, Write, Delete) and was accepted when it re-saved the setting. The CEO then reduced it to Read & Write. Its Hub tokens now carry `repo:write`, and the same request is refused with HTTP 403. The 2026-12-14 capture still published and verified with it.
+- **History:** on 2026-12-14 the repository held 32 dated captures, from `20261110T174037864615Z` (the first) to `20261214T031704047867Z`. The restore tool accepts manifest versions 1 and 2, so all of them are restorable in principle; only the newest are drilled.
+- **Second copy:** on 2026-12-13 the CEO decided on a monthly copy on their own drive instead of a second cloud store. The CEO has not yet taken a copy to their drive. On 2026-12-14 the procedure below was run end to end to a local Mac folder and loaded back (details under it). See [Monthly copy to your own drive](#monthly-copy-to-your-own-drive).
 
-- Docker Hub is the only off-host copy. Nothing copies the capture to Google Drive or anywhere else.
-- It is not verified that the host's Docker Hub token cannot turn the setting off or delete the repository. Docker's [API reference](https://docs.docker.com/reference/api/hub/latest/operations/UpdateRepositoryImmutableTags), read on 2026-12-13, says only users with administrative rights on the repository can change the setting; how that maps to a personal access token's level is not documented.
-- The oldest restorable point is not yet recorded.
+## Monthly copy to your own drive
+
+Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB, which `ls -lh` shows as 1.7G (2026-12-14). Open Terminal, type `bash` and press Enter, then paste the block. This is the tested path.
+
+The block runs in a subshell, so a failure does not close your terminal. If the run fails, the trap deletes the unfinished `.partial` file. The block refuses an export under 1 GB, and `tar -tf` reads the whole archive, so an empty or cut-off export usually fails before the file gets its final name.
+
+```bash
+( set -eo pipefail; umask 077
+drive=/Volumes/YOUR_DRIVE
+out="$drive/nixos-recovery-$(date +%Y%m%d).tar"
+[ ! -e "$out" ] || { echo "$out already exists; delete it first to replace it" >&2; exit 1; }
+trap 'rm -f "$out.partial"' EXIT
+ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
+  ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
+  trap "docker image rm \"$ref\" >/dev/null 2>&1 || true" EXIT
+  docker pull -q "$ref" >/dev/null; docker save "$ref"' > "$out.partial"
+[ "$(stat -f%z "$out.partial")" -gt 1000000000 ] || { echo "export under 1 GB; check it" >&2; exit 1; }
+tar -tf "$out.partial" >/dev/null
+mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
+```
+
+Before you run it:
+
+- Replace `/Volumes/YOUR_DRIVE` with the drive's path. A wrong path fails and leaves nothing behind.
+- `vps` is the operator's ssh alias. It logs in as `root` on the host.
+- The block needs macOS, because `stat -f%z` is the macOS form.
+- If today's file already exists, the run stops. Delete that file first to replace it.
+
+Keeping copies: keep the last three files, and delete an older file only after a newer one has loaded. Each file holds working credentials, like the image itself. The block writes it readable by you only (`umask 077`). Also keep the drive private and encrypted: in Finder, right-click the drive and choose Encrypt. Finder can encrypt APFS and Mac OS Extended drives, but not exFAT.
+
+To restore: run `docker load -i <file>` on any Docker host. It prints `Loaded image ID: sha256:…`. Use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps), and skip that section's `docker pull`, because the image is already local. On the containerd image store (tested) the ID equals the capture's manifest digest. The classic store prints a different ID, the config digest. That ID still names the loaded image locally, but it is untested here. If the output shows no ID, take it from `docker image ls --no-trunc`.
+
+**Tested 2026-12-14:** the block ran with `bash` to a local Mac folder in 4.5 minutes. The final text above was run again at 23:41 local time with the same result. It wrote a file that `ls -lh` shows as 1.7G, with mode 600 (the loaded image reports 1,778,241,188 bytes), and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
 
 ## Observed status — 2026-12-13
 
