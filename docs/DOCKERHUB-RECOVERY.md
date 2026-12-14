@@ -36,14 +36,17 @@ Run on the operator's Mac with the drive plugged in. It exports the latest verif
 ( set -eo pipefail   # the subshell keeps a failure from closing your terminal
 drive=/Volumes/YOUR_DRIVE
 out="$drive/nixos-recovery-$(date +%Y%m%d).tar"
+trap 'rm -f "$out.partial"' EXIT   # a failed run leaves no 1.8 GB leftover
 ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
   ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
   docker pull -q "$ref" >/dev/null; docker save "$ref"; docker image rm "$ref" >/dev/null' > "$out.partial"
-tar -tf "$out.partial" manifest.json >/dev/null   # a truncated or empty export fails here
+tar -tf "$out.partial" >/dev/null   # reads the whole archive; an empty or cut-off export usually fails here
 mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
 ```
 
-Keep the last three files; delete older ones by hand. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt). To restore from it, run `docker load -i <file>` on any Docker host, then use the printed image ID in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
+The `tar` check catches most broken exports, but it is not proof. Only a load proves a file. Keep the last three files; delete older ones by hand. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt).
+
+To restore from it (untested; nobody has loaded a drive copy yet): run `docker load -i <file>` on any Docker host. A digest export can load without a tag, so the output may not name it. Run `docker image ls -a --no-trunc` and take the newest untagged image ID. Use that ID in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
 
 ## Observed status — 2026-12-13
 
