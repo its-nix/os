@@ -26,28 +26,39 @@ Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`
 
 - **Host token:** on 2026-12-13 the host's token carried `repo:admin` (Read, Write, Delete) and was accepted when it re-saved the setting. The CEO then reduced it to Read & Write. Its Hub tokens now carry `repo:write`, and the same request is refused with HTTP 403. The 2026-12-14 capture still published and verified with it.
 - **History:** on 2026-12-14 the repository held 32 dated captures, from `20261110T174037864615Z` (the first) to `20261214T031704047867Z`. The restore tool accepts manifest versions 1 and 2, so all of them are restorable in principle; only the newest are drilled.
-- **Second copy:** on 2026-12-13 the CEO decided on a monthly copy on their own drive instead of a second cloud store. No copy has been taken yet. On 2026-12-14 the export was run on the host to `wc -c` only (1.8 GB), not yet to a drive or back through `docker load`. See [Monthly copy to your own drive](#monthly-copy-to-your-own-drive).
+- **Second copy:** on 2026-12-13 the CEO decided on a monthly copy on their own drive instead of a second cloud store. The CEO has not yet taken a copy to their drive. On 2026-12-14 the procedure below was run end to end to a local Mac folder and loaded back (details under it). See [Monthly copy to your own drive](#monthly-copy-to-your-own-drive).
 
 ## Monthly copy to your own drive
 
 Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB (2026-12-14).
 
 ```bash
-( set -eo pipefail   # the subshell keeps a failure from closing your terminal
+( set -eo pipefail; umask 077   # the subshell keeps a failure from closing your terminal
 drive=/Volumes/YOUR_DRIVE
 out="$drive/nixos-recovery-$(date +%Y%m%d).tar"
+[ ! -e "$out" ] || { echo "$out already exists; delete it first to replace it" >&2; exit 1; }
 trap 'rm -f "$out.partial"' EXIT   # a failed run leaves no 1.8 GB leftover
 ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
   ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
-  docker pull -q "$ref" >/dev/null; docker save "$ref"; docker image rm "$ref" >/dev/null' > "$out.partial"
+  trap "docker image rm \"$ref\" >/dev/null 2>&1 || true" EXIT
+  docker pull -q "$ref" >/dev/null; docker save "$ref"' > "$out.partial"
 [ "$(stat -f%z "$out.partial")" -gt 1000000000 ] || { echo "export under 1 GB; check it" >&2; exit 1; }   # a copy is about 1.8 GB
 tar -tf "$out.partial" >/dev/null   # reads the whole archive; an empty or cut-off export usually fails here
-mv -n "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
+mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
 ```
 
-Nobody has run this block end to end yet. It assumes three things: macOS (`stat -f%z`), that `/etc/nixos/recovery.env` sets `DOCKER_CONFIG`, and that `manifest_digest` holds `liornis/nixos-recovery@sha256:…`, the same value the restore proof pulls. `mv -n` keeps an earlier copy from the same day. To replace that copy, delete it first. `/Volumes/YOUR_DRIVE` is a placeholder, and `vps` is the operator's ssh alias for the host. If the drive path is wrong, the run fails and leaves nothing behind. The 1.8 GB figure is the uncompressed `docker save` size. The size floor and the `tar` check catch most broken exports, but they are not proof: only a load proves a file. Keep the last three files. Delete an older file only after a newer one has loaded. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt).
+Before you run it:
 
-To restore from it, untested: nobody has loaded a drive copy yet. First read the image ID from the file itself: `tar -xOf <file> manifest.json | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["Config"].split("/")[-1].removesuffix(".json"))'`. On the classic image store this is the ID; on the containerd store it can differ. Then run `docker load -i <file>`. Its output should include `Loaded image ID: sha256:<that ID>`; use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps). The first monthly copy is also the load test: load it once, record the output here, and then drop the word "untested". Until that is done, this is an open item in [scale readiness](SCALE-READINESS.md).
+- Replace `/Volumes/YOUR_DRIVE` with the drive's path. A wrong path fails and leaves nothing behind.
+- `vps` is the operator's ssh alias. It logs in as `root` on the host.
+- The block needs macOS, because `stat -f%z` is the macOS form.
+- If today's file already exists, the run stops. Delete that file first to replace it.
+
+Keeping copies: keep the last three files, and delete an older file only after a newer one has loaded. Each file holds working credentials, like the image itself. The block writes it readable by you only (`umask 077`). Also keep the drive private and encrypted: in Finder, right-click the drive and choose Encrypt. Finder can encrypt APFS and Mac OS Extended drives, but not exFAT.
+
+To restore: run `docker load -i <file>` on any Docker host. It prints `Loaded image ID: sha256:…`, which is the capture's manifest digest. Use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
+
+**Tested 2026-12-14:** the block ran to a local Mac folder in 4.5 minutes. It wrote a 1.7 GB file with mode 600, and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
 
 ## Observed status — 2026-12-13
 
