@@ -22,13 +22,26 @@ Snapshots are unencrypted by request. They contain working credentials and priva
 
 ## Protection of the backup history
 
-Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`). The CEO approved the change, and it was read back from the Hub API. While the setting is on, an existing tag cannot be overwritten or deleted, so a faulty capture run cannot destroy old backups. The protection is only as strong as the right to turn the setting off or to delete the whole repository. The account owner has that right, and whether the host's token has it is not verified (see below). Each run pushes a new dated tag, so the daily capture is unaffected. Old backups therefore accumulate. To delete any, the account owner must first turn the setting off in Docker Hub, and turn it on again afterwards.
+Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`). The CEO approved the change, and it was read back from the Hub API. While the setting is on, an existing tag cannot be overwritten or deleted, so a faulty capture run cannot destroy old backups. The protection is only as strong as the right to turn the setting off or to delete the whole repository. The account owner has that right; the host's token does not. Each run pushes a new dated tag, so the daily capture is unaffected. Old backups therefore accumulate. To delete any, the account owner must first turn the setting off in Docker Hub, and turn it on again afterwards.
 
-Still open:
+- **Host token:** on 2026-12-13 the host's token carried `repo:admin` (Read, Write, Delete) and was accepted when it re-saved the setting. The CEO then reduced it to Read & Write. Its Hub tokens now carry `repo:write`, and the same request is refused with HTTP 403. The 2026-12-14 capture still published and verified with it.
+- **History:** on 2026-12-14 the repository held 32 dated captures, from `20261110T174037864615Z` (the first) to `20261214T031704047867Z`. The restore tool accepts manifest versions 1 and 2, so all of them are restorable in principle; only the newest are drilled.
+- **Second copy:** the CEO keeps a monthly copy on their own drive instead of a second cloud store (2026-12-13). See [Monthly copy to your own drive](#monthly-copy-to-your-own-drive).
 
-- Docker Hub is the only off-host copy. Nothing copies the capture to Google Drive or anywhere else.
-- It is not verified that the host's Docker Hub token cannot turn the setting off or delete the repository. Docker's [API reference](https://docs.docker.com/reference/api/hub/latest/operations/UpdateRepositoryImmutableTags), read on 2026-12-13, says only users with administrative rights on the repository can change the setting; how that maps to a personal access token's level is not documented.
-- The oldest restorable point is not yet recorded.
+## Monthly copy to your own drive
+
+Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB (2026-12-14).
+
+```bash
+drive=/Volumes/YOUR_DRIVE
+ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
+  ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
+  docker pull -q "$ref" >/dev/null; docker save "$ref"; docker image rm "$ref" >/dev/null' \
+  > "$drive/nixos-recovery-$(date +%Y%m%d).tar"
+ls -lh "$drive"/nixos-recovery-*.tar
+```
+
+Keep the last three files; delete older ones by hand. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt). To restore from it, run `docker load -i <file>` on any Docker host, then use the printed image ID in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
 
 ## Observed status — 2026-12-13
 
