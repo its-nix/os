@@ -33,14 +33,14 @@ Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`
 Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB (2026-12-14).
 
 ```bash
-set -eo pipefail
+( set -eo pipefail   # the subshell keeps a failure from closing your terminal
 drive=/Volumes/YOUR_DRIVE
 out="$drive/nixos-recovery-$(date +%Y%m%d).tar"
 ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
   ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
   docker pull -q "$ref" >/dev/null; docker save "$ref"; docker image rm "$ref" >/dev/null' > "$out.partial"
 tar -tf "$out.partial" manifest.json >/dev/null   # a truncated or empty export fails here
-mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar
+mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
 ```
 
 Keep the last three files; delete older ones by hand. The file holds working credentials, like the image itself, so keep the drive private and encrypted (Finder → right-click the drive → Encrypt). To restore from it, run `docker load -i <file>` on any Docker host, then use the printed image ID in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps).
