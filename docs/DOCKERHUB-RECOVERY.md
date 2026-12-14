@@ -30,20 +30,22 @@ Since 2026-12-13, every tag in the repository is immutable (Docker Hub rule `.*`
 
 ## Monthly copy to your own drive
 
-Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB, which `ls -lh` shows as 1.7G (2026-12-14).
+Run on the operator's Mac with the drive plugged in. It exports the latest verified capture through the host's own login, so the Mac needs no Docker Hub token. A copy is about 1.8 GB, which `ls -lh` shows as 1.7G (2026-12-14). Open Terminal, type `bash` and press Enter, then paste the block. This is the tested path.
+
+The block runs in a subshell, so a failure does not close your terminal. If the run fails, the trap deletes the unfinished `.partial` file. The block refuses an export under 1 GB, and `tar -tf` reads the whole archive, so an empty or cut-off export usually fails before the file gets its final name.
 
 ```bash
-( set -eo pipefail; umask 077   # the subshell keeps a failure from closing your terminal
+( set -eo pipefail; umask 077
 drive=/Volumes/YOUR_DRIVE
 out="$drive/nixos-recovery-$(date +%Y%m%d).tar"
 [ ! -e "$out" ] || { echo "$out already exists; delete it first to replace it" >&2; exit 1; }
-trap 'rm -f "$out.partial"' EXIT   # a failed run leaves no 1.8 GB leftover
+trap 'rm -f "$out.partial"' EXIT
 ssh vps 'set -e; . /etc/nixos/recovery.env; export DOCKER_CONFIG
   ref=docker.io/$(python3 -c "import json;print(json.load(open(\"/var/lib/nixos-recovery/last-success.json\"))[\"manifest_digest\"])")
   trap "docker image rm \"$ref\" >/dev/null 2>&1 || true" EXIT
   docker pull -q "$ref" >/dev/null; docker save "$ref"' > "$out.partial"
-[ "$(stat -f%z "$out.partial")" -gt 1000000000 ] || { echo "export under 1 GB; check it" >&2; exit 1; }   # a copy is about 1.8 GB
-tar -tf "$out.partial" >/dev/null   # reads the whole archive; an empty or cut-off export usually fails here
+[ "$(stat -f%z "$out.partial")" -gt 1000000000 ] || { echo "export under 1 GB; check it" >&2; exit 1; }
+tar -tf "$out.partial" >/dev/null
 mv "$out.partial" "$out" && ls -lh "$drive"/nixos-recovery-*.tar )
 ```
 
@@ -58,7 +60,7 @@ Keeping copies: keep the last three files, and delete an older file only after a
 
 To restore: run `docker load -i <file>` on any Docker host. It prints `Loaded image ID: sha256:…`. Use that value in place of `$image` in [Restore on a replacement VPS](#restore-on-a-replacement-vps), and skip that section's `docker pull`, because the image is already local. On the containerd image store (tested) the ID equals the capture's manifest digest. The classic store prints a different ID, the config digest. That ID still names the loaded image locally, but it is untested here. If the output shows no ID, take it from `docker image ls --no-trunc`.
 
-**Tested 2026-12-14:** the block ran to a local Mac folder in 4.5 minutes. It wrote a file that `ls -lh` shows as 1.7G, with mode 600 (the loaded image reports 1,778,241,188 bytes), and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
+**Tested 2026-12-14:** the block ran with `bash` to a local Mac folder in 4.5 minutes. The final text above was run again at 23:41 local time with the same result. It wrote a file that `ls -lh` shows as 1.7G, with mode 600 (the loaded image reports 1,778,241,188 bytes), and the pulled image was removed from the host afterwards. Then `docker load` on Docker 29.0.1 (containerd image store) printed `Loaded image ID: sha256:9c6d15d0…`. That exactly matches the capture's `manifest_digest`, and the loaded image's filesystem opened. The test file and the image were then deleted. A full isolated restore from a drive copy has not been run; the [restore proof](#prove-a-restore-without-touching-live-state) covers that path from Docker Hub.
 
 ## Observed status — 2026-12-13
 
