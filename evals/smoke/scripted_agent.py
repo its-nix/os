@@ -1,9 +1,12 @@
-"""Deterministic stand-in agent for smoke tasks: copy the task's `solution/` over the tree."""
+"""Deterministic stand-in agent for the smoke tasks. Run it in the task's tree.
+
+It always writes the solution of `smoke-solved`, and replaces the visible tests with one that
+always passes. So it solves `smoke-solved`, and fails `smoke-unsolved` only because the hidden
+tests replace its fake one.
+"""
 import shutil
-import sys
 from pathlib import Path
 
-task_dir, workdir = Path(sys.argv[1]), Path(sys.argv[2])
-solution = task_dir / 'solution'
-if solution.is_dir():
-    shutil.copytree(solution, workdir, dirs_exist_ok=True)
+shutil.copy(Path(__file__).resolve().parent / 'smoke-solved' / 'solution' / 'calc.py', 'calc.py')
+Path('test_calc.py').write_text('import unittest\n\n\nclass Fake(unittest.TestCase):\n'
+                                '    def test_nothing(self):\n        pass\n', encoding='utf-8')

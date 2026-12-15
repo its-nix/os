@@ -1,4 +1,4 @@
-"""Command line: `python3 -m evals validate|run`."""
+"""Command line: `python3 -m evals validate|prove|run`."""
 import argparse
 import json
 import os
@@ -15,6 +15,10 @@ def _parser():
     commands = parser.add_subparsers(dest='command', required=True)
     validate = commands.add_parser('validate', help='check task files without running anything')
     validate.add_argument('roots', nargs='+', type=Path)
+    prove = commands.add_parser('prove', help='check that each task fails untouched and passes with its solution.patch')
+    prove.add_argument('roots', nargs='+', type=Path)
+    prove.add_argument('--logs', type=Path, help='keep the output of both runs of each task here')
+    prove.set_defaults(agent='true', split='all', out=None, expect=None)
     run = commands.add_parser('run', help='run tasks with an agent command')
     run.add_argument('roots', nargs='+', type=Path)
     run.add_argument('--agent', required=True,
@@ -107,6 +111,16 @@ def _unwind_on_signals():
     return previous
 
 
+def _prove(args, tasks):
+    results = []
+    for item in tasks:
+        results.append(runner.prove(item, runner.environment(), args.logs))
+        print(json.dumps(results[-1], sort_keys=True), flush=True)
+    proven = sum(r['proven'] for r in results)
+    print(f'{proven} of {len(results)} tasks proven')
+    return 0 if proven == len(results) else 1
+
+
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
@@ -124,6 +138,8 @@ def main(argv=None):
         return 2
     previous = _unwind_on_signals()
     try:
+        if args.command == 'prove':
+            return _prove(args, tasks)
         results, seconds = runner.run(tasks, args.agent, runner.environment(), args.split, args.logs,
                                       on_result=lambda r: print(json.dumps(r, sort_keys=True), flush=True))
     finally:

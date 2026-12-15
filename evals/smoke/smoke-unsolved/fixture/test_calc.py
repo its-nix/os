@@ -1,12 +1,8 @@
 import unittest
 
-from calc import add
+from calc import multiply
 
 
-class AddTests(unittest.TestCase):
-    def test_add(self):
-        self.assertEqual(add(2, 3), 5)
-
-
-if __name__ == '__main__':
-    unittest.main()
+class MultiplyTests(unittest.TestCase):
+    def test_multiply_exists(self):
+        self.assertTrue(callable(multiply))

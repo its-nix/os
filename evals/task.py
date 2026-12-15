@@ -38,16 +38,29 @@ class Task:
     rev: str | None
     checks: tuple
     timeout_s: int
+    verifier: Path | None = None
+    setup: tuple = ()
 
     @property
     def directory(self):
         return self.path.parent
+
+    @property
+    def solution(self):
+        """The reference change as a patch. It proves the task can be solved; agents never get it."""
+        return self.directory / 'solution.patch'
 
 
 def _timeout(value, where):
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= _MAX_TIMEOUT:
         raise TaskError(f'{where}: timeout_s must be an integer from 1 to {_MAX_TIMEOUT}')
     return value
+
+
+def _argv(raw, at):
+    if not isinstance(raw, list) or not raw or not all(isinstance(a, str) and a and '\0' not in a for a in raw):
+        raise TaskError(f'{at} must be a nonempty list of nonempty strings without NUL')
+    return tuple(raw)
 
 
 def _checks(raw, where):
@@ -58,31 +71,42 @@ def _checks(raw, where):
         at = f'{where}: checks[{index}]'
         if not isinstance(item, dict) or set(item) - {'name', 'run', 'timeout_s'}:
             raise TaskError(f'{at}: expected an object with name, run and optional timeout_s')
-        name, argv = item.get('name'), item.get('run')
+        name, argv = item.get('name'), _argv(item.get('run'), f'{at}: run')
         if not isinstance(name, str) or not _ID.fullmatch(name) or name in names:
             raise TaskError(f'{at}: name must be a unique lowercase identifier')
-        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a and '\0' not in a for a in argv):
-            raise TaskError(f'{at}: run must be a nonempty list of nonempty strings without NUL')
         names.add(name)
-        checks.append(Check(name, tuple(argv), _timeout(item.get('timeout_s', 300), at)))
+        checks.append(Check(name, argv, _timeout(item.get('timeout_s', 300), at)))
     return tuple(checks)
 
 
-def _fixture(fixture, directory, where):
+def _setup(raw, where):
+    if not isinstance(raw, list):
+        raise TaskError(f'{where}: setup must be a list of commands')
+    return tuple(_argv(item, f'{where}: setup[{index}]') for index, item in enumerate(raw))
+
+
+def _tree(value, directory, where, field):
     """A real directory strictly below the task directory, containing no symlinks."""
-    if not isinstance(fixture, str) or not fixture or '\0' in fixture or Path(fixture).is_absolute():
-        raise TaskError(f'{where}: base.fixture must be a relative path inside the task directory')
+    if not isinstance(value, str) or not value or '\0' in value or Path(value).is_absolute():
+        raise TaskError(f'{where}: {field} must be a relative path inside the task directory')
     root = directory.resolve()
-    path = (directory / fixture).resolve()
-    if path == root or root not in path.parents or (directory / fixture).is_symlink():
-        raise TaskError(f'{where}: base.fixture must be a subdirectory of the task directory')
+    path = (directory / value).resolve()
+    if path == root or root not in path.parents or (directory / value).is_symlink():
+        raise TaskError(f'{where}: {field} must be a subdirectory of the task directory')
     if not path.is_dir():
-        raise TaskError(f'{where}: base.fixture {fixture!r} is not a directory')
+        raise TaskError(f'{where}: {field} {value!r} is not a directory')
     for entry in path.rglob('*'):
         if entry.is_symlink():
-            raise TaskError(f'{where}: base.fixture contains a symlink: {entry.relative_to(path)}')
+            raise TaskError(f'{where}: {field} contains a symlink: {entry.relative_to(path)}')
         if entry.name == '.git':
-            raise TaskError(f'{where}: base.fixture contains git metadata: {entry.relative_to(path)}')
+            raise TaskError(f'{where}: {field} contains git metadata: {entry.relative_to(path)}')
+    return path
+
+
+def _verifier(value, directory, where):
+    path = _tree(value, directory, where, 'verifier')
+    if not any(entry.is_file() for entry in path.rglob('*')):
+        raise TaskError(f'{where}: verifier holds no files')
     return path
 
 
@@ -90,7 +114,7 @@ def _base(raw, directory, where):
     if not isinstance(raw, dict):
         raise TaskError(f'{where}: base must be an object')
     if set(raw) == {'fixture'}:
-        return _fixture(raw['fixture'], directory, where), None, None
+        return _tree(raw['fixture'], directory, where, 'base.fixture'), None, None
     if set(raw) == {'repo', 'rev'}:
         repo, rev = raw['repo'], raw['rev']
         if not isinstance(repo, str) or not repo.startswith('https://github.com/') \
@@ -119,7 +143,8 @@ def load(path):
 
 
 def _parse(raw, path, where):
-    allowed = {'version', 'id', 'venture', 'split', 'source', 'brief', 'base', 'checks', 'timeout_s'}
+    allowed = {'version', 'id', 'venture', 'split', 'source', 'brief', 'base', 'setup', 'verifier',
+               'checks', 'timeout_s'}
     if not isinstance(raw, dict):
         raise TaskError(f'{where}: a task must be a JSON object')
     if set(raw) - allowed:
@@ -139,8 +164,10 @@ def _parse(raw, path, where):
     except UnicodeEncodeError as error:
         raise TaskError(f'{where}: brief is not valid Unicode text') from error
     fixture, repo, rev = _base(raw.get('base'), path.parent, where)
+    verifier = _verifier(raw['verifier'], path.parent, where) if 'verifier' in raw else None
     return Task(path, raw['id'], raw['venture'], raw['split'], brief, fixture, repo, rev,
-                _checks(raw.get('checks'), where), _timeout(raw.get('timeout_s', 900), where))
+                _checks(raw.get('checks'), where), _timeout(raw.get('timeout_s', 900), where),
+                verifier, _setup(raw.get('setup', []), where))
 
 
 def _task_files(root):

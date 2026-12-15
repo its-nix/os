@@ -15,7 +15,7 @@ from evals import __main__ as cli, runner, task
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = ROOT / 'evals' / 'smoke'
 PY = f'"{sys.executable}"'
-AGENT = f'{PY} -I "{SMOKE / "scripted_agent.py"}" {{task_dir}} {{workdir}}'
+AGENT = f'{PY} -I "{SMOKE / "scripted_agent.py"}"'
 SOLVED = SMOKE / 'smoke-solved' / 'task.json'
 
 
@@ -69,6 +69,10 @@ class TaskFormatTests(TempDirTest):
             'repo with a space': {'base': {'repo': 'https://github.com/its-nix/algua --upload-pack=x', 'rev': 'a' * 40}},
             'unknown field': {'secret': 'x'},
             'huge timeout': {'timeout_s': 10**6},
+            'missing verifier': {'verifier': 'nowhere'},
+            'escaping verifier': {'verifier': '..'},
+            'setup as one command': {'setup': ['npm', 'ci']},
+            'setup as a string': {'setup': 'npm ci'},
         }
         for label, change in cases.items():
             with self.subTest(label), self.assertRaises(task.TaskError):
@@ -138,8 +142,7 @@ class RunnerTests(TempDirTest):
         self.assertEqual([r['task'] for r in results], ['smoke-unsolved'])
 
     def test_agent_failure_fails_the_task_even_when_checks_pass(self):
-        failing = (f'{PY} -c "import shutil,sys; shutil.copytree(sys.argv[1] + \'/solution\', \'.\', '
-                   f'dirs_exist_ok=True); sys.exit(3)" {{task_dir}}')
+        failing = f"sh -c 'git apply \"{SOLVED.parent / 'solution.patch'}\"; exit 3'"
         result, _ = runner.run_task(task.load(SOLVED), failing, env())
         self.assertEqual((result['agent'], result['checks'][0]['passed'], result['passed']), (3, True, False))
 
@@ -185,7 +188,7 @@ class RunnerTests(TempDirTest):
     def test_repository_base_hides_later_history(self):
         origin = self.dir / 'origin'
         origin.mkdir()
-        git_env = {**env(), 'GIT_CONFIG_GLOBAL': os.devnull}
+        git_env = {**env(), **runner._ISOLATED_GIT}
 
         def git(*args):
             return subprocess.run(['git', *args], cwd=origin, env=git_env, check=True,
@@ -213,6 +216,53 @@ class RunnerTests(TempDirTest):
                                                                 '&& test ! -e __pycache__']}])
         result, _ = runner.run_task(task.load(path), 'true', env())
         self.assertTrue(result['passed'], result)
+
+    def make_verified_task(self, verifier, **fields):
+        """A fixture task whose hidden files are `verifier`, a map of path to text."""
+        path = self.make_task(verifier='verifier', **fields)
+        (path.parent / 'verifier').mkdir()
+        for relative, text in verifier.items():
+            target = path.parent / 'verifier' / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding='utf-8')
+        return path
+
+    def test_the_agent_can_neither_see_nor_change_the_verifier(self):
+        path = self.make_verified_task({'tests/real.txt': 'real\n'}, files={'tests/real.txt': 'old\n'},
+                                       checks=[{'name': 'real', 'run': ['grep', '-qx', 'real', 'tests/real.txt']},
+                                               {'name': 'was-hidden', 'run': ['grep', '-qx', 'old', 'seen.txt']}])
+        agent = "sh -c 'cp tests/real.txt seen.txt; echo fake > tests/real.txt'"
+        result, _ = runner.run_task(task.load(path), agent, env())
+        self.assertTrue(result['passed'], result)
+
+    def test_the_verifier_is_never_written_through_an_agent_symlink(self):
+        outside = self.dir / 'outside'
+        outside.mkdir()
+        (outside / 'real.txt').write_text('precious\n', encoding='utf-8')
+        path = self.make_verified_task({'tests/real.txt': 'real\n'}, files={'tests/real.txt': 'old\n'},
+                                       checks=[{'name': 'real', 'run': ['grep', '-qx', 'real', 'tests/real.txt']}])
+        for agent in (f"sh -c 'rm -r tests; ln -s \"{outside}\" tests'",
+                      f"sh -c 'ln -sf \"{outside / 'real.txt'}\" tests/real.txt'",
+                      "sh -c 'rm -r tests; touch tests'"):
+            with self.subTest(agent):
+                result, _ = runner.run_task(task.load(path), agent, env())
+                self.assertTrue(result['passed'], result)
+                self.assertEqual((outside / 'real.txt').read_text(encoding='utf-8'), 'precious\n')
+
+    def test_an_agent_that_deletes_its_tree_fails_without_a_host_error(self):
+        result, _ = runner.run_task(task.load(self.make_task()), "sh -c 'rm -rf \"$PWD\"'", env())
+        self.assertEqual((result['passed'], 'error' in result), (False, False))
+
+    def test_setup_runs_before_the_agent_and_its_failure_is_a_host_error(self):
+        ready = self.make_task(name='ready', setup=[['touch', 'installed']])
+        result, _ = runner.run_task(task.load(ready), 'test -f installed', env())
+        self.assertTrue(result['passed'], result)
+        broken = self.make_task(name='broken', setup=[['false']])
+        result, _ = runner.run_task(task.load(broken), 'true', env())
+        self.assertEqual((result['agent'], result['error']), ('not-run', 'prepare-failed'))
+
+    def test_agent_commits_do_not_get_the_fixed_identity(self):
+        self.assertFalse([key for key in env() if key.startswith(('GIT_AUTHOR', 'GIT_COMMITTER'))])
 
     def test_unrunnable_agent_is_logged(self):
         logs = self.dir / 'logs'
@@ -242,9 +292,9 @@ class RunnerTests(TempDirTest):
         self.assertIn('hello-from-check', (logs / 't' / 'check-speaks.log').read_text(encoding='utf-8'))
 
     def test_agent_template_fills_only_known_placeholders(self):
-        argv = runner.agent_argv('tool --json {"a":1} ${HOME} {typo} {workdir}', 'b', '/w', 't')
+        argv = runner.agent_argv('tool --json {"a":1} ${HOME} {typo} {workdir}', 'b', '/w')
         self.assertEqual(argv, ['tool', '--json', '{a:1}', '${HOME}', '{typo}', '/w'])
-        for bad in ('', "'unbalanced"):
+        for bad in ('', "'unbalanced", 'tool {task_dir}'):
             with self.subTest(bad), self.assertRaises(ValueError):
                 runner.check_agent(bad)
 
@@ -378,6 +428,28 @@ class CliTests(TempDirTest):
         (path.parent / 'fixture').mkdir()
         result, _ = runner.run_task(task.load(path), 'true', env())
         self.assertTrue(result['passed'], result)
+
+    def test_prove_accepts_only_tasks_that_fail_untouched_and_pass_solved(self):
+        logs = self.dir / 'logs'
+        self.assertEqual(cli.main(['prove', str(SMOKE), '--logs', str(logs)]), 0)
+        self.assertTrue((logs / 'solved' / 'smoke-solved' / 'agent.log').is_file())
+        tasks = self.dir / 'tasks'
+        shutil.copytree(SMOKE, tasks)
+        unsolved = tasks / 'smoke-unsolved' / 'solution.patch'
+        wrong = unsolved.read_text(encoding='utf-8').replace('a * b', 'a - b')
+        unsolved.write_text(wrong, encoding='utf-8')
+        self.assertEqual(cli.main(['prove', str(tasks)]), 1)
+        reasons = {
+            'no solution.patch': self.make_task(name='no-solution'),
+            'checks pass on the untouched tree': self.make_task(name='trivial'),
+            'prepare-failed': self.make_task(name='unpreparable', setup=[['false']]),
+        }
+        for reason, path in reasons.items():
+            if reason != 'no solution.patch':
+                (path.parent / 'solution.patch').write_text('', encoding='utf-8')
+            with self.subTest(reason):
+                self.assertEqual(runner.prove(task.load(path), env()),
+                                 {'task': path.parent.name, 'proven': False, 'reason': reason})
 
     def test_invalid_tasks_exit_2(self):
         self.assertEqual(cli.main(['validate', str(self.dir)]), 2)

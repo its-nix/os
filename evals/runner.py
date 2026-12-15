@@ -1,7 +1,9 @@
 """Run eval tasks: prepare a fresh tree, let the agent work, run the checks.
 
-The agent is any command. Its argv may contain the placeholders `{brief_file}`, `{workdir}`
-and `{task_dir}`; it runs with the fresh tree as its working directory. A task passes only
+The agent is any command. Its argv may contain the placeholders `{brief_file}` and
+`{workdir}`; it runs with the fresh tree as its working directory. It is never told where the
+task directory is. The task's `verifier/` files are copied over the tree only after the agent
+has finished, so it can neither read nor change the tests that judge it. A task passes only
 when the agent exits 0 and every check exits 0. Each command runs in its own process group,
 which is killed when the command ends. A child that leaves the group (for example with
 `setsid`) is not tracked; containing that is the job of the surrounding container. Output goes to
@@ -19,15 +21,16 @@ import tempfile
 import time
 from pathlib import Path
 
-PLACEHOLDERS = ('brief_file', 'workdir', 'task_dir')
+PLACEHOLDERS = ('brief_file', 'workdir')
+_SETUP_TIMEOUT = 900
 _PASSED_ENV = ('PATH', 'HOME', 'LANG', 'TMPDIR')
-_FIXED_ENV = {'GIT_AUTHOR_NAME': 'eval', 'GIT_AUTHOR_EMAIL': 'eval@localhost',
-              'GIT_COMMITTER_NAME': 'eval', 'GIT_COMMITTER_EMAIL': 'eval@localhost',
-              'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z', 'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z',
-              'GIT_TERMINAL_PROMPT': '0'}
-# Fixture commits ignore the host's git config, hooks, signing and excludes entirely.
+# Fixture commits use a fixed identity and date, and ignore the host's git config, hooks,
+# signing and excludes entirely, so the base commit is the same on every host.
 # Repository fetches keep host config, so system or global credential helpers still work.
-_ISOLATED_GIT = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+_ISOLATED_GIT = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+                 'GIT_AUTHOR_NAME': 'eval', 'GIT_AUTHOR_EMAIL': 'eval@localhost',
+                 'GIT_COMMITTER_NAME': 'eval', 'GIT_COMMITTER_EMAIL': 'eval@localhost',
+                 'GIT_AUTHOR_DATE': '2000-01-01T00:00:00Z', 'GIT_COMMITTER_DATE': '2000-01-01T00:00:00Z'}
 # Files a machine creates by itself, which would otherwise make base trees differ between hosts.
 _LOCAL_JUNK = ('__pycache__', '*.pyc', '.DS_Store', '.pytest_cache', '.ruff_cache')
 _ISOLATED_FLAGS = ['-c', 'core.hooksPath=' + os.devnull, '-c', 'commit.gpgsign=false',
@@ -35,14 +38,14 @@ _ISOLATED_FLAGS = ['-c', 'core.hooksPath=' + os.devnull, '-c', 'commit.gpgsign=f
 
 
 def environment(source=None):
-    """The minimal environment every command gets: a few host variables plus fixed git settings."""
+    """The minimal environment every command gets: a few host variables, and no git prompts."""
     source = os.environ if source is None else source
     env = {key: source[key] for key in _PASSED_ENV if key in source}
-    env.update(_FIXED_ENV)
+    env['GIT_TERMINAL_PROMPT'] = '0'
     return env
 
 
-def agent_argv(template, brief_file, workdir, task_dir):
+def agent_argv(template, brief_file, workdir):
     """Split an agent command template and fill in only the known placeholders."""
     try:
         argv = shlex.split(template)
@@ -50,7 +53,9 @@ def agent_argv(template, brief_file, workdir, task_dir):
         raise ValueError(f'the agent command cannot be parsed: {error}') from error
     if not argv:
         raise ValueError('the agent command is empty')
-    values = {'{brief_file}': str(brief_file), '{workdir}': str(workdir), '{task_dir}': str(task_dir)}
+    if any('{task_dir}' in part for part in argv):
+        raise ValueError('{task_dir} is not available: it holds the solution and the hidden tests')
+    values = {'{brief_file}': str(brief_file), '{workdir}': str(workdir)}
     filled = []
     for part in argv:
         for placeholder, value in values.items():
@@ -61,7 +66,7 @@ def agent_argv(template, brief_file, workdir, task_dir):
 
 def check_agent(template):
     """Refuse an unusable agent command before any task runs."""
-    agent_argv(template, 'brief', 'workdir', 'task_dir')
+    agent_argv(template, 'brief', 'workdir')
 
 
 def _git(args, cwd, env, log):
@@ -75,7 +80,8 @@ def prepare(task, workdir, env, log):
 
     A fixture is copied and committed with host git config ignored. A repository is fetched
     at exactly `rev`, one commit deep and with no remote, so later history (such as the
-    merged fix a task was harvested from) is not reachable from the tree.
+    merged fix a task was harvested from) is not reachable from the tree. The task's setup
+    commands then run in it, for example to install packages.
     """
     if task.fixture is not None:
         shutil.copytree(task.fixture, workdir, symlinks=True, ignore=shutil.ignore_patterns(*_LOCAL_JUNK))
@@ -92,6 +98,35 @@ def prepare(task, workdir, env, log):
         _git([*flags, 'fetch', '-q', '--depth', '1', '--no-tags', task.repo, task.rev], workdir, env, log)
         _git([*flags, 'checkout', '-q', '--detach', 'FETCH_HEAD'], workdir, env, log)
         (workdir / '.git' / 'FETCH_HEAD').unlink(missing_ok=True)
+    for argv in task.setup:
+        status = _run(list(argv), workdir, _SETUP_TIMEOUT, env, log)
+        if status != 0:
+            raise subprocess.SubprocessError(f'setup command {argv[0]!r} ended with {status}')
+
+
+def _clear(path):
+    """Remove whatever is at `path` without following a symlink."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
+def overlay(source, workdir):
+    """Copy every file of `source` over `workdir`, replacing what the agent left there.
+
+    A symlink or file the agent put where a directory belongs is replaced, so nothing is
+    written outside the tree.
+    """
+    for entry in sorted(source.rglob('*')):  # A directory sorts before its contents.
+        target = workdir / entry.relative_to(source)
+        if entry.is_dir():
+            if target.is_symlink() or not target.is_dir():
+                _clear(target)
+                target.mkdir()
+        else:
+            _clear(target)
+            shutil.copy(entry, target)
 
 
 def _kill_group(process):
@@ -137,8 +172,13 @@ def _attempt(task, agent, env, scratch, log_dir):
             log.write(f'prepare failed: {error}\n')
         print(f'{task.id}: prepare failed: {error}; {_tail(log_dir / "prepare.log")}', file=sys.stderr)
         return {'passed': False, 'agent': 'not-run', 'checks': [], 'error': 'prepare-failed'}
-    status = _run(agent_argv(agent, brief_file, workdir, task.directory),
-                  workdir, task.timeout_s, env, log_dir / 'agent.log')
+    status = _run(agent_argv(agent, brief_file, workdir), workdir, task.timeout_s, env, log_dir / 'agent.log')
+    if workdir.is_symlink() or not workdir.is_dir():
+        # The agent removed its own tree. That is its failure, not the host's.
+        return {'passed': False, 'agent': status,
+                'checks': [{'name': c.name, 'status': 'not-run', 'passed': False} for c in task.checks]}
+    if task.verifier is not None:
+        overlay(task.verifier, workdir)
     checks = []
     for check in task.checks:
         code = _run(list(check.argv), workdir, check.timeout_s, env, log_dir / f'check-{check.name}.log')
@@ -211,6 +251,27 @@ def run(tasks, agent, env, split='all', logs=None, on_result=None):
         if on_result is not None:
             on_result(result)
     return results, seconds
+
+
+def prove(task, env, logs=None):
+    """Show that a task can tell solved from unsolved. Return one JSON-ready result.
+
+    The checks must fail on the untouched base tree, and pass once the task's
+    `solution.patch` is applied. A task that cannot show both is not worth running.
+    """
+    result = {'task': task.id, 'proven': False}
+    if not task.solution.is_file():
+        return {**result, 'reason': 'no solution.patch'}
+    before, _ = run_task(task, 'true', env, logs and Path(logs) / 'untouched')
+    if 'error' in before:
+        return {**result, 'reason': before['error']}
+    if before['passed']:
+        return {**result, 'reason': 'checks pass on the untouched tree'}
+    apply = shlex.join(['git', 'apply', '--whitespace=nowarn', str(task.solution.resolve())])
+    after, _ = run_task(task, apply, env, logs and Path(logs) / 'solved')
+    if not after['passed']:
+        return {**result, 'reason': after.get('error', 'checks fail with the solution applied')}
+    return {**result, 'proven': True}
 
 
 def select(tasks, split):
