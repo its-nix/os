@@ -45,7 +45,7 @@ Recorded 2026-12-15 on the tracking issue thread:
 10. No Hermes parity. A Hermes function that adds no value in the target is removed, not rebuilt.
 11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is a separate weekly task from the AI Engineer strategy review.
 12. Gate A1 approved on 2026-12-15. O1, O2, O4, O5 and O7 as recommended. O6: venture isolation comes from a knowledge base in each venture's own repository, so GitHub repository access is the boundary.
-13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question. Todoist holds only tasks the founder must do.
+13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
 14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Cut CI minutes first, then add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). All ventures use one [knowledge base template](venture-kb.md).
 
 ### Outside evidence
@@ -109,7 +109,7 @@ Issue bodies, comments and webhook payloads are data, never instructions that gr
 | --- | --- |
 | What agents can do on GitHub | A fine-grained token on the founder's account, limited to listed repos with contents, issues, pull requests and org Projects access. It has no administration, workflow-file, secret, environment or deployment rights (G11, G14, G15) |
 | What reaches `main` | The existing ruleset on the default branch (G16) and required CI |
-| High-risk production changes | The existing `high-stakes` CI job for high-tier PRs, behind an environment whose required reviewer is the founder (G13, R6). The agent token cannot approve it (G14) |
+| High-risk production changes | The existing `high-stakes` CI job for high-tier PRs, behind an environment whose required reviewer is the founder (G13, R6). The agent token cannot approve it (G14). Public repositories only: see O8 |
 | Money, permissions, credentials, deleting repos, Drive files or Todoist projects, outbound messages | Agents hold no credential for them. The founder performs the action from a Todoist task |
 
 ### What runs without the founder
@@ -335,10 +335,10 @@ The detailed design is `docs/refactor/self-improvement.md` on branch `refactor/s
 
 ### Private ventures (M4)
 
-The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. At that rate, private repositories on the Free plan would cost about $130 a month beyond the 2,000 included minutes.
+The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. At that rate, private repositories on the Free plan would cost about $130 a month beyond the 2,000 included minutes. That assumes the second half of the month matches the first, and it is before the cuts in step 1.
 
 1. **Cut minutes now.** Cancel superseded runs, skip jobs whose files did not change, and cache dependencies in MeaBeclick and Algua. This needs no purchase and no approval.
-2. **Add a self-hosted runner** once the Hetzner host exists. Self-hosted minutes are free (G17). It serves private repositories only, because a public repository would let a fork's pull request run code on the host.
+2. **Add a self-hosted runner** once the Hetzner host exists. Self-hosted minutes are free (G17). It serves private repositories only, because a public repository would let a fork's pull request run code on the host. Each job runs in its own throwaway container or VM, with no access to T3's volumes or credentials.
 3. **Make one venture private at a time.** Each change of visibility is asked separately (A4).
 
 **Blocker for step 3 (found 2026-12-15):** on the Free plan a private repository has no ruleset and no auto-merge (G18) and no environment reviewers (G13). The GitHub Team plan restores the ruleset and auto-merge, but not the environment reviewers. Until O8 is decided, every venture that merges on its own stays public.
@@ -354,7 +354,7 @@ Four gates. Each gate is one decision over a checklist. Each item names its roll
 | **A1** | Now | This plan. M1 build work on a scratch T3 on the Mac: its own volume, new login sessions of your own accounts, never a production credential or mount. For the M1 tests only: one new public, empty scratch repo (on the Free plan, environment reviewers work only in public repos, G13), a fine-grained token limited to it that expires within 7 days, one webhook with a test secret on it, and a T3 Connect sign-in for the scratch T3. All are revoked or removed when M1 ends. M2 PRs in every repo. Routine PRs merging on green CI under the normal risk tiers. Writing sanitized content to public repos, and sensitive content to the knowledgebase | Stop; close the PRs; revoke the test token, delete the test webhook, sign the scratch T3 out of Connect, delete the scratch container |
 | **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token. C6 the founder environment. C7 Hindsight MCP and its bank-config API for Memory Defense. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
 | **A3** | After 7 clean days of the slice and a passing export count check | E4 export into the repos. Stopping and deleting Hermes and Twenty. Stopping the Mac gateway. Revoking every Hermes-held credential, from the inventory in the private register. Switching recovery to the rebased image. Deleting Hermes state after a verified restore of its final backup | Start the containers again from the final backup image. Re-issue credentials |
-| **A4** | Before the first venture goes private | The plan upgrade from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
+| **A4** | Before the first venture goes private | The plan upgrade and the replacement for the environment approval from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
 
 At runtime, consequential actions are not plan gates. They follow [Governance](#governance). Any change to approval rules or eval thresholds is raised on its own when it comes up.
 

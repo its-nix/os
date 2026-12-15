@@ -17,10 +17,10 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 - [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](audit.md).
 - [x] Capability checks against upstream source, docs and local tests: [capabilities.md](capabilities.md). Re-checked on 2026-12-15 for T3 webhooks, Workflows and Connect at v0.1.16 (T2c, T2d, T11, T13, T17–T20), GitHub tokens, environments and the ruleset (G11, G13–G16), the worker's status values (TD9) and the CI risk tiers (R6).
-- [x] Revised plan: architecture, governance, source of truth, the vertical slice with acceptance tests, every change sorted into five classes, the Hermes map, effort, three gates and open decisions: [plan.md](plan.md).
+- [x] Revised plan: architecture, governance, source of truth, the vertical slice with acceptance tests, every change sorted into five classes, the Hermes map, effort, four gates and open decisions: [plan.md](plan.md).
 - [x] Verify, checked by hand:
   - Every item H1–H37 in the audit has an outcome in the plan's function map.
-  - Every capability the plan calls native has a **verified** row in the register. Rows the slice needs that are unclear or untested (W1–W3, T15, T2d, R3, HD1c, M10a, R5) are in the plan's table "Test before relying on it", each with a fallback.
+  - Every capability the plan calls native has a **verified** row in the register. Rows the slice needs that are unclear or untested (W1–W3, T15, T21, T2d, R3, HD1c, M10a, R5) are in the plan's table "Test before relying on it", each with a fallback.
 
 ## Open questions
 
@@ -29,7 +29,7 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 ## Next steps
 
 1. M4 step 1, any time: cut CI minutes in MeaBeclick and Algua. One PR per repository.
-2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
+2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T21, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
 3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, the verify rule, and `kb/` from the [template](venture-kb.md).
 4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.

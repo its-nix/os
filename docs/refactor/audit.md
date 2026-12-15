@@ -34,7 +34,7 @@ Outside Compose:
 | Item | Where | What it does | Decision |
 | --- | --- | --- | --- |
 | Nightly recovery capture | VPS host | Hot capture of the state, then a restore check | **Keep.** Rebase it off the Hermes image before Hermes stops (H25, plan N3) |
-| Approval worker, every 90 s | VPS host | Moves agent requests from a spool into the founder's private Todoist project, and publishes each request's status | **Keep.** It becomes the human queue for T3 workflows (plan C8) |
+| Approval worker, every 90 s | VPS host | Moves agent requests from a spool into the founder's private Todoist project, and publishes each request's status | **Keep.** It becomes the queue for founder-only tasks (plan C8) |
 | Idle Hermes gateway (`ai.hermes.gateway` launchd job) | Founder's Mac | A model login, no platforms, no cron and no tasks | **Remove** in M3 (gate A3) |
 | T3 desktop app and CLI, v0.1.9 | Founder's Mac | The founder's T3 client, older than the VPS | **Keep.** Upgrading it is the founder's choice; nothing in the plan needs it |
 | Venture product jobs (Algua video sources, MeaBeclick content machine) | Founder's Mac | Venture products, not company orchestration; they do not use Hermes | **Keep** as venture product runtime (plan decision O7) |
@@ -157,7 +157,7 @@ A historical "Remove" item can go early, in M2, only if no deploy step, deploy i
 | `automation/control` | **Remove** | Reads Kanban and cron. GitHub views replace it |
 | `automation/monitoring`, `automation/skill-scout`, `scripts/setup-skill-scouts.py` | **Remove** | Historical |
 | `automation/bookings` | **Move** to the venture that needs it | Venture domain logic in the company repo |
-| `scripts/approval/` worker and units | **Keep** | Human queue, already proven. Re-point its input from the Hermes spool |
+| `scripts/approval/` worker and units | **Keep** | Queue for founder-only tasks, already proven. Re-point its input from the Hermes spool |
 | `skills/venture-factory` | **Replace** | `venture.py` is pure Hermes. Keep the discovery and approval method as skills |
 | `skills/venture-lead` and `DOCTRINE.md` | **Keep the doctrine, rewrite the verbs** | Business doctrine is reusable; Kanban verbs are not |
 | `skills/t3-delegate` and `launch_guard.py` | **Fold into the master agent's worker skill** | Keep the invariants (verbatim brief, acceptance checks, branch per worker, cross-model review). Native `delegate_task` replaces the MCP path |

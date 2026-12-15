@@ -17,12 +17,12 @@ Create a folder with its first note. Name dated notes `YYYY-MM-DD-slug.md`.
 
 ## Rules
 
-- Search before you write. Extend the existing note instead of adding a second one.
-- A note is `provisional` until a reviewed PR makes it `current`. Then `authority` links to that PR.
-- Replace a decision with a new note, and mark the old one `superseded`. Never delete history.
+- Search before you write. Extend the existing note instead of adding a second one. An experiment note is finished at its verdict: a later test gets a new note.
+- A note is `provisional` until a reviewed PR makes it `current`. A `current` note needs at least one entry in `sources`, and `authority` links to that PR.
+- Replace a decision with a new note, and mark the old one `superseded` with `superseded-by` pointing to the new file. Never delete history.
 - Link to files outside this folder with a full GitHub URL.
 - Never store secrets, customer records, personal data, databases or large datasets here.
-- If this repository is public, sensitive notes (client names, pricing, contracts, strategy) go in the private company knowledgebase under `ventures/<name>/`.
+- If this repository is public, keep only public-safe text here, in the charter too. Sensitive notes (client names, interviews, internal pricing and targets, contracts, strategy) go in the private company knowledgebase under `ventures/<name>/`.
 
 ## Index
 
