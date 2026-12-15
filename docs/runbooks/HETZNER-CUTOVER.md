@@ -124,11 +124,11 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 1. Create `/srv/nix-clean/APPROVAL-RESTORE-HOLD`.
 2. Reconcile the outbox, queue and receipts against Todoist and the CEO, as in step 3.4, then remove the hold.
 3. List the Discord messages that Hetzner already answered, so that Hostinger does not answer them again.
-4. Resume Hostinger.
+4. Resume Hostinger, but keep venture loops, Hermes cron and Twenty sync paused. Check Kanban and venture work against GitHub (pull requests, branches) and the CRM, and mark what Hetzner already did. Only then undo those three pauses.
 
 **In every case, if step 3.10 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
-**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the Hostinger log is undone, the state-stored pauses from any Hetzner log are undone on Hostinger (the Hetzner log's host lines are never undone on Hetzner), exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
+**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the Hostinger log is undone, the state-stored pauses from any Hetzner log are undone on Hostinger (the Hetzner log's host lines are never undone on Hetzner), exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. The logins must also work: one reply from each model provider and harness, one Hindsight extraction and a read-only `gws` call. A login rotated on Hetzner can leave Hostinger's older copy invalid. Fix failures with [provider auth recovery](PROVIDER-AUTH-RECOVERY.md). Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
 
 ## 5. After cutover
 
