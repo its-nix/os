@@ -84,7 +84,7 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 - every `verify` check in `inventory.json` for a moved workload passes;
 - the T3 repositories are present;
 - the first Hetzner capture and its restore proof pass;
-- a test approval appears exactly once;
+- a test approval appears exactly once. Use [Acceptance H](../FOUNDER-APPROVAL-QUEUE.md#acceptance-h-after-deploy) with a venture ID that is not in the venture registry, because `approval.py` refuses requests from a paused venture;
 - Discord answers once;
 - Hindsight's extraction login and API key work;
 - the deploy succeeds.
@@ -143,4 +143,4 @@ A nightly Hetzner capture is **not yet a usable restore point** (open item). It 
 
 ## 6. Sign-off (about 14 days after cutover)
 
-The CEO may cancel Hostinger only after all of these: 14 daily captures from Hetzner, one isolated restore of a Hetzner capture that passes the readback, and silent health runs. Hostinger renews on 2027-01-31 ([CEO action 4](../SCALE-READINESS.md)). If sign-off fails, keep Hetzner running and fix the cause, or roll back (step 4). If sign-off cannot finish before then, renew for the shortest term offered rather than shorten the sign-off. A renewal is a cost, so it needs the CEO's approval, and so does the cancellation.
+The CEO may cancel Hostinger only after all of these: the open item in step 4 is closed (writers can be held before a Hetzner capture first starts, and this is proven), 14 daily captures from Hetzner, one isolated restore of a Hetzner capture that passes the readback, and silent health runs. Hostinger renews on 2027-01-31 ([CEO action 4](../SCALE-READINESS.md)). If sign-off fails, keep Hetzner running and fix the cause, or roll back (step 4). If sign-off cannot finish before then, renew for the shortest term offered rather than shorten the sign-off. A renewal is a cost, so it needs the CEO's approval, and so does the cancellation.
