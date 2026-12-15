@@ -5,7 +5,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 **Rules for the whole window:**
 
 - Hostinger stays intact and paid until sign-off (step 6). Nothing in this runbook deletes Hostinger state.
-- Only one host may run services at a time. A host is **fenced** when CI is disabled with no run in flight, its timers are disabled, its cron jobs are removed and its `nixos-*` containers are stopped.
+- Only one host may run services at a time. A host is **fenced** when CI is disabled with no run in flight, its timers are disabled, the cron jobs on the writer list are removed and its `nixos-*` containers are stopped. Host monitoring and workloads that are not moving keep running.
 - Fence the other host before starting services anywhere.
 
 **Status:** draft. The first real run of steps 1 and 3 is the cutover itself, because the rehearsal starts nothing. Correct this page from what step 1.4 finds before the window opens.
@@ -44,9 +44,9 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 
 ## 2. Freeze (start of the cutover window)
 
-1. The CEO approves the window. That approval covers the CI freeze, every re-enable and every `vps` retarget in this runbook, up to sign-off, including a rollback during that time ([CEO action 9](../SCALE-READINESS.md)). A rollback after sign-off needs its own CEO approval. Run `gh workflow disable ci.yml` and confirm that no run is in flight.
+1. The CEO approves the window ([CEO action 9](../SCALE-READINESS.md)). Request it in these words: "I approve, from the freeze until sign-off: disabling and re-enabling `ci.yml`, and retargeting the `vps` environment, as the cutover and rollback steps of this runbook require." A rollback after sign-off needs its own CEO approval. Run `gh workflow disable ci.yml` and confirm that no run is in flight.
 2. Open the **Hostinger log**, the window log for this freeze. A later rollback appends to a **Hetzner log**, and a retry appends to the same log rather than opening a new one. Every undo below names its log. Record the running `nixos-*` container names and the current `VPS_HOST` and `VPS_KNOWN_HOSTS` values.
-3. On Hostinger, stop every writer from the step 0 writer list while the containers stay up, and log each undo. Run `systemctl disable --now nixos-approval.timer nixos-recovery.timer`, which also survives a reboot. Save each crontab to a file, then remove it. Capture and the live count both need the containers running.
+3. On Hostinger, stop every writer from the step 0 writer list while the containers stay up, and log each undo. Run `systemctl disable --now nixos-approval.timer nixos-recovery.timer`, which also survives a reboot. Save each crontab to a file, then remove only the jobs on the writer list. `health-monitor.sh` and the jobs of workloads that are not moving stay. Capture and the live count both need the containers running.
 4. With T3 sessions stopped, confirm that every T3 worktree is clean, every local branch is pushed and no stash remains. T3 repositories, worktrees and stashes are not in the recovery image.
 5. Run one final capture by hand: `systemctl start nixos-recovery.service`. It must exit 0, and the `started_at` in `/var/lib/nixos-recovery/last-success.json` must be later than step 3. Note that receipt's digest. If the capture fails, run `systemctl stop nixos-recovery.service`, so that its automatic retry cannot run, and resume Hostinger. In a rollback, a failed capture or gate leads to "Hetzner broken" instead.
 6. Straight after it, count the live state: `python3 -I /opt/nix-clean-source/automation/recovery/readback.py count --root /srv/nix-clean --live --out <report>`. Copy the report to Hetzner. It holds counts only, no contents.
@@ -103,7 +103,7 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 
 1. On Hetzner, repeat steps 2.2 to 2.7, writing to the Hetzner log. If its capture or a gate fails, go to "Hetzner broken". Stop every writer, check the T3 worktrees, capture with the same freshness check, and copy a `count --live` report to Hostinger. Then stop the containers. Hetzner is now fenced.
 2. On Hostinger, check that at least 15 GB is free, or the peak measured in step 1.4 if that is larger. Restore that digest into a new empty directory and count its `state/` as in step 3.1. Run `readback.py compare <Hetzner report> <Hostinger report>`.
-   - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with writers, timers and CI still off, then repeat steps 1 and 2. Otherwise, use "Old Hostinger state after real writes" below.
+   - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with writers, timers and CI still off, then repeat steps 1 and 2. Otherwise, the CEO must first choose and accept the loss of every write made on Hetzner, as in "Hetzner broken" step 2. Then use "Old Hostinger state after real writes" below.
    - If it passes, move Hostinger's current `/srv/nix-clean` aside (never delete it), and move the restored `state/` into its place. Copy the Todoist token back with mode `0600`. Reconcile and remove `APPROVAL-RESTORE-HOLD` as in step 3.4.
 3. On Hostinger, remove the logged stopped containers (`docker rm`), so that the deploy creates them fresh on the new state. That is the force-recreate. Then run the deploy launcher as in step 3.5.
 4. On Hostinger, re-clone the T3 repositories as in step 3.8. The restored state carries the pauses from the Hetzner log: undo them. Then resume Hostinger, steps 2 to 4. Its containers already run, and step 3 undoes the Hostinger log and enables the timers.
@@ -125,7 +125,7 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 
 **In every case, if step 3.9 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
-**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the Hostinger log is undone, and so is every line of the Hetzner log if one was opened, exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
+**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the Hostinger log is undone, the state-stored pauses from any Hetzner log are undone on Hostinger (the Hetzner log's host lines are never undone on Hetzner), exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
 
 ## 5. After cutover
 
