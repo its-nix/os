@@ -21,6 +21,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 | CI reaches the tailnet | The deploy job joins the tailnet with an ephemeral tagged identity, because the new host accepts SSH only on `tailscale0` |
 | Decisions | Algua and `nixvert-validation`: move or stay ([CEO action 8](../SCALE-READINESS.md)). A move needs its own steps, written from their `inventory.json` entries: state, timers, and for Algua ports 443 and 80 through a reviewed change |
 | Writer list | On Hostinger, a read-only inspection lists every writer, with the exact command that stops it and the one that starts it again. The writers are: host crontabs, venture loops ([pause each venture](EMERGENCY-DISABLE.md#3-pause-each-venture)), in-container Hermes cron ([pause Hermes cron](EMERGENCY-DISABLE.md#4-pause-remaining-hermes-cron-jobs)), T3 sessions, Hindsight extraction, Twenty sync and the Hermes Discord gateway. Mark which pauses are stored in state, because those travel with the capture. Record the current venture and cron status. List the host cron jobs that move; `/opt/server/monitoring/health-monitor.sh` stays (`inventory.json`) |
+| No container pruner | On Hostinger, nothing can remove stopped `nixos-*` containers. Checked 2026-12-15: `/etc/cron.d/docker-builder-prune` and `health-monitor.sh` run only `docker builder prune` (the system prune was removed on 2026-11-25). Check again before the window |
 | Operator | Name the administrator account that runs the root steps on each host |
 | Approval | The CEO approves the purchase (cx33, backups off, €12 cap) and, separately, the pre-cutover snapshot |
 
@@ -61,7 +62,7 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 
 1. Fence Hetzner, if it has run anything.
 2. Set `VPS_HOST` and `VPS_KNOWN_HOSTS` back to the logged Hostinger values.
-3. On Hostinger, start only the containers in the Hostinger log, undo every line of the Hostinger log, and run `systemctl enable --now` for both timers.
+3. On Hostinger, start only the containers in the Hostinger log. If one is missing, run the deploy launcher instead, as in step 3.5. Then undo every line of the Hostinger log, and run `systemctl enable --now` for both timers.
 4. Run `gh workflow enable ci.yml` and `gh workflow run ci.yml`. The main deploy must succeed against Hostinger.
 
 ## 3. Move
@@ -117,7 +118,7 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 2. The CEO chooses the restore point and accepts the loss of every write after it:
    - Hostinger's old state, as captured in step 2.5;
    - or the newest successful Hetzner capture. Take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
-3. For Hostinger's old state, use "Old Hostinger state after real writes". For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped.
+3. For Hostinger's old state, use "Old Hostinger state after real writes". For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped. A nightly capture carries no pauses, so pause venture loops, Hermes cron, Twenty sync and the Discord gateway in the restored state before the deploy. Then reconcile as in "Old Hostinger state after real writes", steps 2 to 4, before undoing those pauses.
 
 **Old Hostinger state after real writes:** Hostinger's state is older than the outside world. Before any timer or writer resumes:
 
