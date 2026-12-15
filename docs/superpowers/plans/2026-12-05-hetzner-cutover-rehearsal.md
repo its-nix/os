@@ -2,6 +2,8 @@
 
 Increment 1 ships provisioning as code (`deploy/hetzner`). This increment adds state readback, verified restoration and the cutover and rollback procedure. It ships only after a rehearsal against a real restore. The rehearsal needs no purchase: run it first as an isolated restore on Hostinger into a fresh directory with no network ([Prove a restore without touching live state](../../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state)), then on the first Hetzner host.
 
+The ordered steps are in the [cutover and rollback runbook](../../runbooks/HETZNER-CUTOVER.md).
+
 ## Requirements carried from independent review (2026-12-05)
 
 The first draft failed review. Each item below must be met and tested.
