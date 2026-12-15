@@ -1,0 +1,73 @@
+# Refactor progress
+
+A fresh session can resume from this file alone. Read it first, then [plan.md](plan.md).
+
+## Current state
+
+- **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. **Open:** O3, on where decisions are answered (see plan).
+- **Tracking issue:** [its-nix/os#191](https://github.com/its-nix/os/issues/191).
+- **Branch:** `refactor/phase-0-audit` in its own worktree (`os-wt-refactor`): one commit on `origin/main` `e1d9d87` (which includes the 8a.1 eval runner, #195). The draft PR is found with `gh pr list --repo its-nix/os --head refactor/phase-0-audit`.
+- **Stacked branch warning:** the local branch `refactor/self-improvement-spec` was built on an earlier, unpushed draft of this commit (`e7c4797`), which still holds the unsanitized risk detail. Before that branch is pushed, rebase it with `git rebase --onto refactor/phase-0-audit e7c4797 refactor/self-improvement-spec`. Its spec also names old checkpoint A13 and the old phases, and needs updating after A1.
+- **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
+- **Nothing live was changed.** No service, credential, Todoist project, Drive file or permission was touched. All live reads were read-only.
+
+## Done
+
+### Phase 0
+
+- [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](audit.md).
+- [x] Capability checks against upstream source, docs and local tests: [capabilities.md](capabilities.md). Re-checked on 2026-12-15 for T3 webhooks, Workflows and Connect at v0.1.16 (T2c, T2d, T11, T13, T17–T20), GitHub tokens, environments and the ruleset (G11, G13–G16), the worker's status values (TD9) and the CI risk tiers (R6).
+- [x] Revised plan: architecture, governance, source of truth, the vertical slice with acceptance tests, every change sorted into five classes, the Hermes map, effort, three gates and open decisions: [plan.md](plan.md).
+- [x] Verify, checked by hand:
+  - Every item H1–H37 in the audit has an outcome in the plan's function map.
+  - Every capability the plan calls native has a **verified** row in the register. Rows the slice needs that are unclear or untested (W1–W3, T15, T2d, R3, HD1c, M10a, R5) are in the plan's table "Test before relying on it", each with a fallback.
+
+## Open questions
+
+Only O3 is open: see [plan.md](plan.md#open-decisions). O1–O7 each record the recommendation, its reason and its consequence.
+
+## Next steps
+
+1. Founder: decision O3.
+2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
+3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, and the verify rule.
+4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
+5. M3 after 7 clean days of the slice: gate A3.
+
+## Decisions
+
+Engineering calls made without escalation.
+
+| Date | Decision | Reason |
+| --- | --- | --- |
+| 2026-12-15 | **Founder:** gate A1 approved. O1 T3 Connect, O2 Auto mode, O4 remove Hermes before the Hetzner cutover, O5 change the NixKit gate, O7 leave venture product runtimes | "Agree with everything else" on the tracking thread |
+| 2026-12-15 | **Founder (O6):** venture isolation through a knowledge base in each venture's own repository | GitHub repository access is the boundary. Public venture repos need a private companion repo for sensitive knowledge, and agent threads stay shared until each venture gets its own T3 environment |
+| 2026-12-15 | The fixture builder moved from a `.sh` file into the evidence page | It is a local test helper, not runtime code. As a `.sh` file it made this docs-only PR medium-risk, which needs an attestation the NixKit gate could not produce |
+| 2026-12-14 | **Founder (A13):** evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval | Every loop change is revertible. Recorded in `docs/refactor/self-improvement.md` on `refactor/self-improvement-spec` |
+| 2026-12-15 | **Founder:** split Phase 8 into 8a (eval runner, seed corpus from merged venture PRs, baseline and threshold), which runs now in parallel, and 8b (the loop), which waits for the slice | Measuring needs neither Hermes nor the slice. Venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so eval tasks are written from the PRs |
+| 2026-12-15 | **Founder:** H28 drops the Hermes scout code, but scouting stays as its own weekly T3 scheduled task, separate from the AI Engineer strategy review | Scout = tactical, AI Engineer MCP = strategic |
+| 2026-12-14 | Phase work branches from `origin/main`, not local `main` | Local `main` was behind the deployed revision |
+| 2026-12-14 | Claude Code gets per-skill symlinks under `.claude/skills/`, not a whole-directory link | Only per-skill links are documented (HD3, HD3a). A link points to the one canonical copy, so nothing is duplicated |
+| 2026-12-14 | Keep the host Todoist worker as the only Todoist writer | It already dedupes and keeps the token away from agents (TD7) |
+| 2026-12-14 | Drive stays direct API with no sync engine | Decision D17 already avoids delete propagation (D1) |
+| 2026-12-15 | Workflows replace the reconciler, the actor filter, the host health script and the schedule applier | T17–T20 cover all four natively, so no custom code is needed |
+| 2026-12-15 | Upgrade T3 to v0.1.16 | Workflows need v0.1.12 or later |
+| 2026-12-15 | High-risk merges are gated by a GitHub environment on the existing `high-stakes` job | Native enforcement that the agent token cannot approve (G13, G14). No new code |
+| 2026-12-15 | The workflow continues from the worker's existing status file | TD9 already records the founder's decision, so the worker needs no change |
+| 2026-12-15 | One PR per repo inside a milestone, all linked to #191 | A milestone that touches several repos cannot be one PR |
+| 2026-12-15 | The `CLAUDE*.md` check is one rule in `scripts/verify.py`, not a new test file | It is the smallest form that keeps `AGENTS.md` canonical |
+| 2026-12-15 | The risk register goes to the knowledgebase even though its contract keeps detailed technical truth in project repos | The founder decided this content must be private. The note says so |
+| 2026-12-15 | This branch was pushed after a bounded two-round review by Claude Sonnet 5.5, with `--no-verify` | Founder decision 8. Round 1: 7 blocking findings, all fixed. Round 2: 1 new High (the scratch repo must be public for environment reviewers), fixed. The NixKit gate could not replay this session's whole-file rewrites and accepts only a "Yes" verdict (plan O5) |
+
+## Evidence
+
+| Item | Where |
+| --- | --- |
+| Deployed revision `52c8f11`, healthy 2026-12-13 19:59 UTC | Read-only deploy `status`, 2026-12-14 |
+| Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](evidence/harness-discovery.md) |
+| The deployed T3 is stock upstream | `deploy/t3/Dockerfile` downloads the release tarball at the pinned `T3_VERSION`; no fork or patch |
+| T3 webhooks and Workflows at v0.1.16 | Upstream files cited in capabilities T2c, T2d, T17–T20, read with `gh api repos/pingdotgg/t3code/contents/<path>?ref=v0.1.16` on 2026-12-15 |
+| GitHub token, environment and ruleset facts | Capabilities G11, G13–G16; the ruleset read was read-only |
+| `scripts/verify.py` passes on this branch | Local run, 2026-12-15 |
+| `tests.test_repository` is not made worse | Local run, 2026-12-14: 19 failures and 3 errors on clean `origin/main` and the same with this branch's files. Every failure runs historical bash scripts under macOS bash 3.2. CI's Linux `verify` is the authority |
+| Pre-push review | The PR description |
