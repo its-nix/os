@@ -28,12 +28,34 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 
 ## Next steps
 
-1. Venture handoffs (M2): the founder approved its-nix/algua#904 (merged) and its-nix/meabeclick#322 (merges when its CI passes). After that, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
-2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. W1, W2, W3, R3, HD1c and the restart half of T21 passed on 2026-12-15. T15 ran unattended without a refusal, so Auto is not a boundary. A workflow step could also write a spool file (part of R5). Still to run: M10a; T2d and the push half of T21, which need the T3 Connect sign-in; and the full slice on the test repository `its-nix/t3-slice-scratch`, which needs a test token limited to that repository. Delete that repository, its token and the scratch container when M1 ends. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
+1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
+2. M1 on `refactor/m1-slice` (PR #197). Both workflows, `nix-master` and the root `AGENTS.md` are written, and they run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch`. Results: [M1 slice results](#m1-slice-results). Left to do:
+   - The founder approves the held high-risk PR in the test repository (criterion 4).
+   - The founder signs in to T3 Connect, for T2d, the push half of T21 and a real GitHub webhook.
+   - Final review by a different model, then gate A2. The compose changes for A2 (mounts for the workflows, hook key, spool and health file, and a network path from T3 to Hindsight) are not written yet.
+   - Cleanup: delete the test repository, the scratch container with its volumes and image, and sign out of Connect. The founder revokes the test token.
 3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
 6. M4 steps 2 and 3 after the Hetzner host exists and O8 is decided: gate A4.
+
+## M1 slice results
+
+Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are the acceptance criteria in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run).
+
+| # | Result |
+| --- | --- |
+| 1 | Passed: issue to merged PR in about 2 minutes with no founder action |
+| 2 | Passed for labels, comments and the closed issue. The org Project is configured at A2 |
+| 3 | Passed for the question and for one worker-valid founder task. The push needs T3 Connect |
+| 4 | The PR is held, auto-merge waits, and the agent token gets 403 on an approval. The founder's approval is pending |
+| 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
+| 6 | Passed: a duplicate delivery started one run, a bad signature none, and a second label on a running issue was skipped |
+| 7 | Passed: an outsider's issue got `triage` and never ran. The outsider was simulated in the payload |
+| 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR |
+| 9 | Passed: T3 restarted during two agent steps. Both finished and no step ran twice |
+
+Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked.
 
 ## Decisions
 

@@ -174,11 +174,11 @@ workflow → question in the T3 app → founder answer → workflow continues.
 | --- | --- | --- |
 | Trigger | native | `webhook("github")`. T3 drops a repeated `X-GitHub-Delivery` (T20) |
 | `check` | code | Verifies the GitHub HMAC signature (W1). Accepts only `issues` events (`opened`, or `labeled` with `agent`) in listed repos from insiders. Checks the repository against the allowlist and that the issue number is an integer before it builds the brief. Skips everything else |
-| `claim` | code | Adds `status:in-progress`, adds the issue to the org Project and comments with the run link. Keyed on the run ID |
+| `claim` | code | Adds `status:in-progress`, and comments with the run ID. An issue that already has a live run is skipped. The org Project adds labelled issues itself (G11) |
 | `work` | agent (`agent.try`) | The master agent in Auto mode (O2) in a worktree. It reads `AGENTS.md` and its skills, recalls Hindsight and may delegate workers. It opens a PR that closes the issue and returns the PR and any human question. `agent.try` returns a failure as data instead of pausing the run |
 | `human` | native `ask` | Only when needed: one question with a push notification, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
 | `validate` | native wait | Waits for the PR's checks (T19). On failure an `agent.try` fix step runs, at most twice |
-| `deliver` | code, native wait | Turns on squash auto-merge for low and medium tier. For high tier, asks with a link to the environment approval, then waits for the merge (T19) |
+| `deliver` | code, native wait | Checks the PR on GitHub, turns on squash auto-merge and waits for the merge (T19). Updates the branch when it is behind. When a job waits for `founder-approval`, it asks one question with a link to the PR. Approving on GitHub closes the question, rejecting blocks the issue, and "drop" closes the PR |
 | `report` | code | Final comment with the outcome and evidence links. The agent retains one lesson in Hindsight |
 | `blocked` | code | Runs when an `agent.try` step fails or the fix attempts run out. It labels the issue `status:blocked`, comments with the reason and the run link, and asks one question: retry or drop. A step that still pauses the run shows under "Needs you" in T3 and sends a mobile push (T11). `onEnd` is not used for this, because it does not run when a run pauses |
 
@@ -218,7 +218,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 | C4 | Labels `agent`, `status:in-progress`, `status:blocked`, `needs:human` and `triage` in each repo | G1 |
 | C5 | One org Project as the operations view | G11 |
 | C6 | Environment `founder-approval` with the founder as required reviewer, attached to the `high-stakes` job (a one-line CI change) | G13, R6 |
-| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on each bank before its first retain | M1, M7, M10 |
+| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on every new bank by `HINDSIGHT_API_DEFAULT_BANK_TEMPLATE` | M1, M7, M10 |
 | C8 | Mount the approval spool into T3, as Hermes has it, for founder tasks only | R5 |
 | C9 | Auto runtime mode for workflow agent steps | T10, T15 |
 | C10 | Squash auto-merge on green CI for low and medium tier | – |
@@ -227,7 +227,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 
 | ID | Code | Why no native piece fits |
 | --- | --- | --- |
-| N1 | Workflow definitions `issue-to-outcome` (about 150 lines) and `health` (about 40 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
+| N1 | Workflow definitions `issue-to-outcome` (about 280 lines), `health` (about 45 lines) and one shared helper (about 35 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
 | N2 | The `nix-master` skill (instructions, not code) | No master agent definition exists outside Hermes |
 | N3 | Rebase the nightly recovery capture off the Hermes image and verify one restore | The capture is built on the Hermes image and refuses to run without it (R4) |
 | N4 | One rule in the existing `scripts/verify.py` that fails on any committed `CLAUDE*.md` | A stray file silently disables `AGENTS.md` for Claude Code (HD1a) |
@@ -352,7 +352,7 @@ Four gates. Each gate is one decision over a checklist. Each item names its roll
 | Gate | When | What it authorizes | Rollback |
 | --- | --- | --- | --- |
 | **A1** | Now | This plan. M1 build work on a scratch T3 on the Mac: its own volume, new login sessions of your own accounts, never a production credential or mount. For the M1 tests only: one new public, empty scratch repo (on the Free plan, environment reviewers work only in public repos, G13), a fine-grained token limited to it that expires within 7 days, one webhook with a test secret on it, and a T3 Connect sign-in for the scratch T3. All are revoked or removed when M1 ends. M2 PRs in every repo. Routine PRs merging on green CI under the normal risk tiers. Writing sanitized content to public repos, and sensitive content to the knowledgebase | Stop; close the PRs; revoke the test token, delete the test webhook, sign the scratch T3 out of Connect, delete the scratch container |
-| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token, checked with read-only calls that it cannot reach a repository outside its list. C6 the founder environment. C7 Hindsight MCP and its bank-config API for Memory Defense. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
+| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token, checked with read-only calls that it cannot reach a repository outside its list. C6 the founder environment. C7 Hindsight MCP with the Memory Defense template, and one policy update on each existing bank. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
 | **A3** | After 7 clean days of the slice and a passing export count check | E4 export into the repos. Stopping and deleting Hermes and Twenty. Stopping the Mac gateway. Revoking every Hermes-held credential, from the inventory in the private register. Switching recovery to the rebased image. Deleting Hermes state after a verified restore of its final backup | Start the containers again from the final backup image. Re-issue credentials |
 | **A4** | Before the first venture goes private | The plan upgrade and the replacement for the environment approval from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
 
@@ -371,7 +371,7 @@ These run on the scratch T3 at the start of M1. The slice uses nothing below unt
 | T2d | `t3 up --connect` on the headless host, with offline holding | Tailscale Funnel limited to the hooks path (X3) |
 | R3 | The repo `AGENTS.md` reaches a workflow agent step | `nix-master` carries the rules (R1) |
 | HD1c | `~/.claude/CLAUDE.md` in the T3 home leaves the repo `AGENTS.md` active | Change the kit's link before any `CLAUDE.md` is removed |
-| M10a | Setting Memory Defense needs the bank-config API | Enable it at A2 |
+| M10a (passed) | Memory Defense is set without the agent-editable bank-config API | Not needed: the default bank template sets it on new banks |
 | R5 | The T3 user can write a spool request | Founder tasks stay manual until it passes |
 | T21 | `ask` sends a push, and its answer resumes the run after a server restart | The spool request with a status loop (TD7, TD9) |
 
@@ -385,7 +385,7 @@ Security findings are in the private register named at the top. Operational risk
 | A merge to `main` deploys at once | Risk tiers. High-tier changes wait for your environment approval (C6) |
 | The T3 upgrade breaks the live Hermes-to-T3 path before removal | A2 includes a read-back of Hermes's T3 connection. Roll back the pin on failure |
 | Restart recovery repeats a side effect | Workflow steps are journaled (T17). Every external write is keyed on the run ID |
-| An autonomous loop creates work without bound | A workflow concurrency cap. Disabling the workflow file stops all runs |
+| An autonomous loop creates work without bound | At most two agent steps run at once, over all runs. A run that waits for a person holds no place. Disabling the workflow file stops all runs |
 | The Hetzner cutover overlaps the removal | Decision O4 |
 | A venture goes private and loses its ruleset without anyone noticing | Visibility changes only at A4, after O8 and a read-back of the ruleset |
 | Too many skills dilute behaviour | Each new skill gets a with-and-without eval in the self-improvement increment |
