@@ -26,7 +26,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 | Rollback limit | The CEO accepts the limit in writing: until the open item in step 5.4 is closed, a rollback after real writes can go back only to Hostinger's state at cutover (step 2.5). A Hetzner capture proves the data was kept but cannot yet be started safely. If Hetzner is lost before then, that cutover state is the fallback |
 | Approval | The CEO approves the purchase (cx33, backups off, €12 cap) and, separately, the pre-cutover snapshot |
 
-**Go/no-go:** every row is done. If any row is not done, do not buy.
+**Go/no-go:** every row is done, including the CEO's written acceptance of the rollback limit. If any row is not done, do not buy.
 
 ## 1. Build the host (Hostinger untouched)
 
@@ -76,7 +76,7 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 6. Set `VPS_HOST` and `VPS_KNOWN_HOSTS` to Hetzner. `VPS_SSH_KEY` stays as it is. Run `gh workflow enable ci.yml` and `gh workflow run ci.yml`, and the main deploy must succeed against Hetzner.
 7. Run `systemctl enable --now` for both timers on Hetzner. Install only the host cron jobs that the writer list marks as moving.
 8. Run the first Hetzner capture by hand: `systemctl start nixos-recovery.service`. Check its receipt as in step 2.5. Then run the unchanged [restore proof](../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state) on Hetzner. It reads Hetzner's own receipt and live state. This proves that Hetzner's captures keep the data. It does not yet make them a rollback point (step 5.4).
-9. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty. Undo every other pause stored in state from the Hostinger log, such as the Discord gateway and Hindsight extraction, so that the checks can run. Venture loops, Hermes cron and Twenty sync stay paused until the go/no-go passes. Their pauses travelled with the capture.
+9. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty. Undo every other pause stored in state from the Hostinger log, such as Hindsight extraction, so that the checks can run. The Discord gateway has no pause. It is live from step 3.5, and the maintenance notice from the freeze stays posted until the go/no-go passes. Venture loops, Hermes cron and Twenty sync stay paused until the go/no-go passes. Their pauses travelled with the capture.
 10. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
 
 **Go/no-go:** all of these hold:
@@ -96,7 +96,7 @@ The checks run with automation still paused. Their test work, such as one task p
 
 The operator decides on rollback when a go/no-go check fails, or at any time when the CEO asks. **First, always:** run `gh workflow disable ci.yml` and confirm that no run is in flight.
 
-Then decide which case applies. Hetzner has taken **real writes** if, since its services started, any of these happened there: an approval was processed, a Discord message was answered, T3 or Hermes did work, or Twenty synced. The test work from the step 3 go/no-go does not count. A deploy does not count either, because it changes code, not state. If you are unsure, treat it as written.
+Then decide which case applies. Hetzner has taken **real writes** if, since its services started, any of these happened there: an approval was processed, a Discord message was answered, T3 or Hermes did work, or Twenty synced. The test work from the step 3 go/no-go does not count. A deploy does not count either, because it changes code, not state. If you are unsure, treat it as written. The gateway is live from step 3.5, so read the Discord history since then before you choose "no real writes": any reply to a non-test message is a real write.
 
 **No real writes yet:**
 
@@ -141,7 +141,7 @@ A nightly Hetzner capture is **not yet a usable restore point** (step 5.4). It c
 3. Leave Hostinger running and paid. It stays fenced, so a reboot cannot start a second worker.
 4. **Open item, owned by the operator, due before sign-off:** make a Hetzner capture startable without repeating work. Write and review a way to hold venture loops, Hermes cron, Twenty sync and the Discord gateway before the first start of a restored capture. Then prove it on Hetzner in an isolated restore, with outbound network blocked. Record the result here.
 
-**Go/no-go:** the settings change is refused, and the deletion attempt on the disposable repository is refused. A failed check does not undo the cutover. If the settings change goes through, reduce the token on Docker Hub and repeat the check. If deletion goes through, stop and tell the CEO. Treat the backup history as unprotected until that is resolved, for example with a token scoped to the one repository.
+**Go/no-go:** the settings change is refused, and the deletion attempt on the disposable repository is refused. A failed check does not undo the cutover. If the settings change goes through, the CEO reduces the token on Docker Hub (a CEO action, as on 2026-12-14), and the check is repeated. If deletion goes through, stop and tell the CEO. Treat the backup history as unprotected until the CEO decides on a fix, for example a token scoped to the one repository.
 
 ## 6. Sign-off (about 14 days after cutover)
 
