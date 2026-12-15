@@ -115,10 +115,12 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 **Real writes, Hetzner broken:** capture refuses while a required container is down.
 
 1. Fence Hetzner. If it is unreachable, power it off in the Hetzner console. It then stays off until it has been fenced from the Hetzner rescue system: disable its timers, remove its cron jobs and set its containers to `restart: no`, because `unless-stopped` containers come back on boot.
-2. The CEO chooses the restore point and accepts the loss of every write after it:
-   - Hostinger's old state, as captured in step 2.5;
-   - or the newest successful Hetzner capture. Take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
-3. For Hostinger's old state, use "Old Hostinger state after real writes". For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped. A nightly capture carries no pauses, so pause venture loops, Hermes cron, Twenty sync and the Discord gateway in the restored state before the deploy. Then reconcile as in "Old Hostinger state after real writes", steps 2 to 4, before undoing those pauses.
+2. The CEO accepts the loss of every write since Hostinger's state was captured in step 2.5.
+3. Use "Old Hostinger state after real writes".
+
+To find the newest good Hetzner capture later, take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
+
+A nightly Hetzner capture is **not yet a usable restore point** (open item). It carries no pauses, and the pause commands need running containers. Starting it would let cron, ventures, Twenty sync and the Discord gateway repeat work before anyone can pause them. Until a way exists to hold those writers before the first start, and step 1.4 has proven it, the only choice in this case is Hostinger's old state. The Hetzner capture stays in Docker Hub for a later, deliberate recovery.
 
 **Old Hostinger state after real writes:** Hostinger's state is older than the outside world. Before any timer or writer resumes:
 
