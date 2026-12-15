@@ -115,8 +115,8 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 **Real writes, Hetzner broken:** capture refuses while a required container is down.
 
 1. Fence Hetzner. If it is unreachable, power it off in the Hetzner console. It then stays off until it has been fenced from the Hetzner rescue system: disable its timers, remove its cron jobs and set its containers to `restart: no`, because `unless-stopped` containers come back on boot.
-2. The CEO accepts the loss of every write since Hostinger's state was captured in step 2.5.
-3. Use "Old Hostinger state after real writes".
+2. First try to repair Hetzner, with CI, timers and writers still off, for example by restarting a crashed container. If the repair works, use "Hetzner healthy" instead.
+3. If the repair fails, the CEO chooses. **Accept** the loss of every write since step 2.5, and continue with "Old Hostinger state after real writes". Or **decline**: Hetzner stays fenced with its state untouched, and services stay down until it can be repaired.
 
 To find the newest good Hetzner capture later, take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
 
