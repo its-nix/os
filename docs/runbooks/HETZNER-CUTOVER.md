@@ -20,7 +20,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 | Tailnet policy | `tag:nix-os` is restricted as in [CEO action 6](../SCALE-READINESS.md) |
 | CI reaches the tailnet | The deploy job joins the tailnet with an ephemeral tagged identity, because the new host accepts SSH only on `tailscale0` |
 | Decisions | Algua and `nixvert-validation`: move or stay ([CEO action 8](../SCALE-READINESS.md)). A move needs its own steps, written from their `inventory.json` entries: state, timers, and for Algua ports 443 and 80 through a reviewed change |
-| Writer list | On Hostinger, a read-only inspection lists every writer (crontabs, T3 sessions, Hindsight extraction, Twenty sync, the Hermes Discord gateway), with the exact command that stops it and the one that starts it again |
+| Writer list | On Hostinger, a read-only inspection lists every writer, with the exact command that stops it and the one that starts it again. The writers are: host crontabs, venture loops ([pause each venture](EMERGENCY-DISABLE.md#3-pause-each-venture)), in-container Hermes cron ([pause Hermes cron](EMERGENCY-DISABLE.md#4-pause-remaining-hermes-cron-jobs)), T3 sessions, Hindsight extraction, Twenty sync and the Hermes Discord gateway. Mark which pauses are stored in state, because those travel with the capture. Record the current venture and cron status. List the host cron jobs that move; `/opt/server/monitoring/health-monitor.sh` stays (`inventory.json`) |
 | Operator | Name the administrator account that runs the root steps on each host |
 | Approval | The CEO approves the purchase (cx33, backups off, €12 cap) and, separately, the pre-cutover snapshot |
 
@@ -47,8 +47,8 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 1. The CEO approves the window. That approval covers the CI freeze, every re-enable and every `vps` retarget in this runbook ([CEO action 9](../SCALE-READINESS.md)). Run `gh workflow disable ci.yml` and confirm that no run is in flight.
 2. Open the **window log**. Record the running `nixos-*` container names and the current `VPS_HOST` and `VPS_KNOWN_HOSTS` values.
 3. On Hostinger, stop every writer from the step 0 writer list while the containers stay up, and log each undo. Run `systemctl disable --now nixos-approval.timer nixos-recovery.timer`, which also survives a reboot. Save each crontab to a file, then remove it. Capture and the live count both need the containers running.
-4. With T3 sessions stopped, confirm that every T3 worktree is clean or pushed. T3 work trees are not in the recovery image.
-5. Run one final capture by hand: `systemctl start nixos-recovery.service`. It must exit 0, and the `started_at` in `/var/lib/nixos-recovery/last-success.json` must be later than step 3. Note that receipt's digest. If the capture fails, run `systemctl stop nixos-recovery.service`, so that its automatic retry cannot run, and resume Hostinger.
+4. With T3 sessions stopped, confirm that every T3 worktree is clean, every local branch is pushed and no stash remains. T3 repositories, worktrees and stashes are not in the recovery image.
+5. Run one final capture by hand: `systemctl start nixos-recovery.service`. It must exit 0, and the `started_at` in `/var/lib/nixos-recovery/last-success.json` must be later than step 3. Note that receipt's digest. If the capture fails, run `systemctl stop nixos-recovery.service`, so that its automatic retry cannot run, and resume Hostinger. In a rollback, a failed capture or gate leads to "Hetzner broken" instead.
 6. Straight after it, count the live state: `python3 -I /opt/nix-clean-source/automation/recovery/readback.py count --root /srv/nix-clean --live --out <report>`. Copy the report to Hetzner. It holds counts only, no contents.
 7. Stop the logged `nixos-*` containers on Hostinger. Leave them in place, because they are the rollback. Hostinger is now fenced.
 
@@ -65,19 +65,22 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 
 ## 3. Move
 
-1. On Hetzner, restore the digest from step 2.5 into a new empty directory ([restore steps](../DOCKERHUB-RECOVERY.md#restore-on-a-replacement-vps), extraction only). Count the restored `state/` where it was written: `readback.py count --root <restore>/state --work <private scratch> --out <report>`. The count reads the `compose.json` beside it. Then run `readback.py compare <Hostinger report> <Hetzner report>`, without `--drift-percent`, because writers were stopped before the capture. The comparison must pass before anything moves or starts. If it fails, nothing has started on Hetzner: resume Hostinger. To try again later, repeat from step 2.3.
+1. On Hetzner, restore the digest from step 2.5 into a new empty directory ([restore steps](../DOCKERHUB-RECOVERY.md#restore-on-a-replacement-vps), extraction only). Count the restored `state/` where it was written: `readback.py count --root <restore>/state --work <private scratch> --out <report>`. The count reads the `compose.json` beside it. Then run `readback.py compare <Hostinger report> <Hetzner report>`, without `--drift-percent`, because writers were stopped before the capture. The comparison must pass before anything moves or starts. If it fails, nothing has started on Hetzner: resume Hostinger. To try again later, repeat from step 2.1.
 2. Move the bootstrap `/srv/nix-clean` aside, so that the destination does not exist, and run `mv <restore>/state /srv/nix-clean`. `APPROVAL-RESTORE-HOLD` moves with it. Copy the Todoist token from Hostinger with mode `0600`, because captures exclude it.
 3. Install the units without enabling them. From [operator installation](../DOCKERHUB-RECOVERY.md#operator-installation), run only the unit and configuration install. Skip the first publication (`--create-repository`) and the `enable --now` line. From the [queue runbook](../FOUNDER-APPROVAL-QUEUE.md#first-activation-on-the-vps), run the install and `worker.py --check`, and skip `enable --now`.
 4. Reconcile the hold against Todoist and the CEO ([approval queue in recovery](../DOCKERHUB-RECOVERY.md#credentials-in-the-private-image)), then remove it.
 5. Start the services with the deploy launcher on the moved root: `sudo -n /usr/local/sbin/nix-os-deploy <main SHA>`. No old containers exist on Hetzner, so every container is created fresh. The launcher starts the CRM only when `twenty/ENABLED` exists. Never start from the restore's `compose.json`, because its bind paths point at the restore directory. Hostinger is fenced, so exactly one Discord gateway runs.
 6. Set `VPS_HOST` and `VPS_KNOWN_HOSTS` to Hetzner. `VPS_SSH_KEY` stays as it is. Run `gh workflow enable ci.yml` and `gh workflow run ci.yml`, and the main deploy must succeed against Hetzner.
-7. Run `systemctl enable --now` for both timers on Hetzner, and install the logged cron jobs there.
-8. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
+7. Run `systemctl enable --now` for both timers on Hetzner. Install only the host cron jobs that the writer list marks as moving.
+8. On Hetzner, undo every pause that is stored in state, from the window log: venture loops, Hermes cron and Twenty sync. These pauses travelled with the capture. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty.
+9. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
 
 **Go/no-go:** all of these hold:
 
 - containers are healthy;
 - every `verify` check in `inventory.json` for a moved workload passes;
+- the venture and cron status matches what the writer list recorded before the freeze;
+- the T3 repositories are present;
 - a test approval appears exactly once;
 - Discord answers once;
 - Hindsight's extraction login and API key work;
@@ -99,22 +102,22 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 
 **Real writes, Hetzner healthy:**
 
-1. On Hetzner, repeat steps 2.2 to 2.7 with a window log of its own. Stop every writer, check the T3 worktrees, capture with the same freshness check, and copy a `count --live` report to Hostinger. Then stop the containers. Hetzner is now fenced.
-2. On Hostinger, check that free disk space is at least twice the capture's size. Restore that digest into a new empty directory and count its `state/` as in step 3.1. Run `readback.py compare <Hetzner report> <Hostinger report>`.
+1. On Hetzner, repeat steps 2.2 to 2.7 with a window log of its own. If its capture or a gate fails, go to "Hetzner broken". Stop every writer, check the T3 worktrees, capture with the same freshness check, and copy a `count --live` report to Hostinger. Then stop the containers. Hetzner is now fenced.
+2. On Hostinger, check that at least 15 GB is free, or the peak measured in step 1.4 if that is larger. Restore that digest into a new empty directory and count its `state/` as in step 3.1. Run `readback.py compare <Hetzner report> <Hostinger report>`.
    - If it fails, change nothing further and tell the CEO. Then either repeat steps 1 and 2 with a new capture, or resume Hostinger on its old state.
    - If it passes, move Hostinger's current `/srv/nix-clean` aside (never delete it), and move the restored `state/` into its place. Copy the Todoist token back with mode `0600`. Reconcile and remove `APPROVAL-RESTORE-HOLD` as in step 3.4.
 3. On Hostinger, remove the logged stopped containers (`docker rm`), so that the deploy creates them fresh on the new state. That is the force-recreate. Then run the deploy launcher as in step 3.5.
-4. Resume Hostinger, steps 2 to 4 (its containers already run).
+4. On Hostinger, undo the stored pauses and re-clone the T3 repositories as in step 3.8. Then resume Hostinger, steps 2 to 4 (its containers already run).
 
 **Real writes, Hetzner broken:** capture refuses while a required container is down.
 
 1. Fence Hetzner. If it is unreachable, power it off in the Hetzner console.
 2. The CEO chooses the restore point and accepts the loss of every write after it:
    - Hostinger's old state, as captured in step 2.5;
-   - or the newest successful Hetzner capture, whose digest is in Docker Hub's tag list (`liornis/nixos-recovery`, newest dated tag).
+   - or the newest successful Hetzner capture. Take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
 3. For Hostinger's old state, resume Hostinger. For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped.
 
-**In every case, if step 3.8 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
+**In every case, if step 3.9 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
 **Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced, every line of the window log is undone, exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
 
