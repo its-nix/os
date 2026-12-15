@@ -104,22 +104,29 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 
 1. On Hetzner, repeat steps 2.2 to 2.7 with a window log of its own. If its capture or a gate fails, go to "Hetzner broken". Stop every writer, check the T3 worktrees, capture with the same freshness check, and copy a `count --live` report to Hostinger. Then stop the containers. Hetzner is now fenced.
 2. On Hostinger, check that at least 15 GB is free, or the peak measured in step 1.4 if that is larger. Restore that digest into a new empty directory and count its `state/` as in step 3.1. Run `readback.py compare <Hetzner report> <Hostinger report>`.
-   - If it fails, change nothing further and tell the CEO. Then either repeat steps 1 and 2 with a new capture, or resume Hostinger on its old state.
+   - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with writers, timers and CI still off, then repeat steps 1 and 2. Otherwise, use "Old Hostinger state after real writes" below.
    - If it passes, move Hostinger's current `/srv/nix-clean` aside (never delete it), and move the restored `state/` into its place. Copy the Todoist token back with mode `0600`. Reconcile and remove `APPROVAL-RESTORE-HOLD` as in step 3.4.
 3. On Hostinger, remove the logged stopped containers (`docker rm`), so that the deploy creates them fresh on the new state. That is the force-recreate. Then run the deploy launcher as in step 3.5.
 4. On Hostinger, undo the stored pauses and re-clone the T3 repositories as in step 3.8. Then resume Hostinger, steps 2 to 4 (its containers already run).
 
 **Real writes, Hetzner broken:** capture refuses while a required container is down.
 
-1. Fence Hetzner. If it is unreachable, power it off in the Hetzner console.
+1. Fence Hetzner. If it is unreachable, power it off in the Hetzner console. It then stays off until it has been fenced from the Hetzner rescue system: disable its timers, remove its cron jobs and set its containers to `restart: no`, because `unless-stopped` containers come back on boot.
 2. The CEO chooses the restore point and accepts the loss of every write after it:
    - Hostinger's old state, as captured in step 2.5;
    - or the newest successful Hetzner capture. Take its digest from Hetzner's `last-success.json` if the disk is readable, for example from the Hetzner rescue system. Otherwise, use a tag dated after the cutover that passes `verify`. The newest tag alone is not enough, because a failed run can push a tag, and a tag may be Hostinger's.
-3. For Hostinger's old state, resume Hostinger. For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped.
+3. For Hostinger's old state, use "Old Hostinger state after real writes". For a Hetzner capture, follow "Hetzner healthy", steps 2 to 4. There is no live report, so check the restore with `verify` only, and record that the readback was skipped.
+
+**Old Hostinger state after real writes:** Hostinger's state is older than the outside world. Before any timer or writer resumes:
+
+1. Create `/srv/nix-clean/APPROVAL-RESTORE-HOLD`.
+2. Reconcile the outbox, queue and receipts against Todoist and the CEO, as in step 3.4, then remove the hold.
+3. List the Discord messages that Hetzner already answered, so that Hostinger does not answer them again.
+4. Resume Hostinger.
 
 **In every case, if step 3.9 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
-**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced, every line of the window log is undone, exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
+**Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the window log is undone, exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
 
 ## 5. After cutover
 
