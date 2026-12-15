@@ -15,13 +15,13 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 | Check | Done when |
 | --- | --- |
 | Restore rehearsal on Hostinger | Passed on 2026-12-13 ([observed status](../DOCKERHUB-RECOVERY.md#observed-status--2026-12-13), [CEO action 1](../SCALE-READINESS.md)) |
-| Boot record | `apply --boot-record` needs a local VM boot and tailnet-join record at most 14 days old ([CEO action 2](../SCALE-READINESS.md), [format](../../deploy/hetzner/README.md#provision)). The 2026-12-14 VM boot passed every check but the tag, because the key had none |
+| Boot record | `apply --boot-record` needs a local VM boot and tailnet-join record at most 14 days old ([CEO action 2](../SCALE-READINESS.md), [format](../../deploy/hetzner/README.md#provision)). Not done yet: no record exists, and a boot with a tagged key is still needed |
 | Monthly drive copy | The CEO has a copy on their own drive ([procedure](../DOCKERHUB-RECOVERY.md#monthly-copy-to-your-own-drive)) |
 | Tailnet policy | `tag:nix-os` is restricted as in [CEO action 6](../SCALE-READINESS.md) |
-| CI reaches the tailnet | The deploy job joins the tailnet with an ephemeral tagged identity, because the new host accepts SSH only on `tailscale0` |
+| CI reaches the tailnet | Not done yet. Today `ci.yml` deploys over public SSH, but the new host accepts SSH only on `tailscale0`. This needs its own reviewed PR, owned by the operator: the deploy job joins the tailnet with an ephemeral tagged identity ([CEO action 6](../SCALE-READINESS.md), [plan: Network](../superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md#network)) |
 | Decisions | Algua and `nixvert-validation`: move or stay ([CEO action 8](../SCALE-READINESS.md)). A move needs its own steps, written from their `inventory.json` entries: state, timers, and for Algua ports 443 and 80 through a reviewed change |
-| Writer list | On Hostinger, a read-only inspection lists every writer, with the exact command that stops it and the one that starts it again. The writers are: host crontabs, venture loops ([pause each venture](EMERGENCY-DISABLE.md#3-pause-each-venture)), in-container Hermes cron ([pause Hermes cron](EMERGENCY-DISABLE.md#4-pause-remaining-hermes-cron-jobs)), T3 sessions, Hindsight extraction, Twenty sync and the Hermes Discord gateway. Mark which pauses are stored in state, because those travel with the capture. Record the current venture and cron status. List the host cron jobs that move; `/opt/server/monitoring/health-monitor.sh` stays (`inventory.json`) |
-| No container pruner | On Hostinger, nothing can remove stopped `nixos-*` containers. Checked 2026-12-15: `/etc/cron.d/docker-builder-prune` and `health-monitor.sh` run only `docker builder prune` (the system prune was removed on 2026-11-25). Check again before the window |
+| Writer list | On Hostinger, a read-only inspection lists every writer, with the exact command that stops it and the one that starts it again. The writers are: host crontabs, venture loops ([pause each venture](EMERGENCY-DISABLE.md#3-pause-each-venture)), in-container Hermes cron ([pause Hermes cron](EMERGENCY-DISABLE.md#4-pause-remaining-hermes-cron-jobs)), T3 sessions, Hindsight extraction, Twenty sync and the Hermes Discord gateway. Mark which pauses are stored in state, because those travel with the capture. Mark which writers cannot be held while `nixos-hermes` runs: the Discord gateway answers until its container stops ([EMERGENCY-DISABLE](EMERGENCY-DISABLE.md#4-pause-remaining-hermes-cron-jobs)). Record the current `venture.py status` and each profile's `cron list`. Done when every writer has a stop command, a start command and a verify command List the host cron jobs that move; `/opt/server/monitoring/health-monitor.sh` stays (`inventory.json`) |
+| No container pruner | On Hostinger, nothing can remove stopped `nixos-*` containers. Check every crontab, `/etc/cron.d` and `health-monitor.sh`: only `docker builder prune` may run. The system prune was removed on 2026-11-25 ([refactor log](../REFACTOR.md)) |
 | Operator | Name the administrator account that runs the root steps on each host |
 | Rollback limit | The CEO accepts the limit in writing: until the open item in step 5.4 is closed, a rollback after real writes can go back only to Hostinger's state at cutover (step 2.5). A Hetzner capture proves the data was kept but cannot yet be started safely. If Hetzner is lost before then, that cutover state is the fallback |
 | Approval | The CEO approves the purchase (cx33, backups off, €12 cap) and, separately, the pre-cutover snapshot |
@@ -31,7 +31,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 ## 1. Build the host (Hostinger untouched)
 
 1. After approval, the CEO supplies the read-write Hetzner project token and a single-use `tag:nix-os` node key through secret file delivery ([CEO actions 5 and 6](../SCALE-READINESS.md)). Run `apply` ([provision](../../deploy/hetzner/README.md#provision)). In the web console, check that `hcloud server reset-password` works.
-2. Confirm that the operator Mac sees the host as `tag:nix-os` and Online. Record the real `server describe`, firewall and `tailscale status` JSON as fixtures.
+2. Confirm that the operator Mac sees the host as `tag:nix-os` and Online. Record the host's SSH key from the web console's first-boot output, not from a scan, as the future `VPS_KNOWN_HOSTS` value. Record the real `server describe`, firewall and `tailscale status` JSON as fixtures.
 3. Bootstrap as in [one-time operator setup](../OS-DELIVERY.md#one-time-operator-setup): the `nixos` key, sudoers, the launcher and the source link. For the CI key, authorize the **same** CI public key that Hostinger uses, so `VPS_SSH_KEY` never changes. Sign in to Docker Hub with a **Read & Write** token, and write `/etc/nixos/recovery.env` as in [operator installation](../DOCKERHUB-RECOVERY.md#operator-installation). Install no units yet.
 4. Rehearse on Hetzner, using only the Docker Hub image and code from Git. Hetzner backups and snapshots are not used, and **nothing is started**: the restore holds live credentials. The new host has no receipt and no live state, so the [restore proof](../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state) changes in four places:
    - set `image` to the digest in Hostinger's `/var/lib/nixos-recovery/last-success.json`;
@@ -47,7 +47,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 
 ## 2. Freeze (start of the cutover window)
 
-1. The CEO approves the window ([CEO action 9](../SCALE-READINESS.md)). Request it in these words: "I approve, from the freeze until sign-off: disabling and re-enabling `ci.yml`, and retargeting the `vps` environment, as the cutover and rollback steps of this runbook require." A rollback after sign-off needs its own CEO approval. Run `gh workflow disable ci.yml` and confirm that no run is in flight.
+1. The CEO approves the window ([CEO action 9](../SCALE-READINESS.md)). Request it in these words: "I approve, from the freeze until sign-off: disabling and re-enabling `ci.yml`, and retargeting the `vps` environment, as the cutover and rollback steps of this runbook require. I understand that while `ci.yml` is disabled, PR checks (including the required `verify`) and the 05:17 reconcile do not run, so open PRs stall." A rollback after sign-off needs its own CEO approval. Run `gh workflow disable ci.yml` and confirm that no run is in flight.
 2. Open the **Hostinger log**, the window log for this freeze. A later rollback appends to a **Hetzner log**, and a retry appends to the same log rather than opening a new one. Every undo below names its log. Record the running `nixos-*` container names and the current `VPS_HOST` and `VPS_KNOWN_HOSTS` values.
 3. On Hostinger, stop every writer from the step 0 writer list while the containers stay up, and log each undo. Run `systemctl disable --now nixos-approval.timer nixos-recovery.timer`, which also survives a reboot. Save each crontab to a file, then remove only the jobs on the writer list. `health-monitor.sh` and the jobs of workloads that are not moving stay. Capture and the live count both need the containers running.
 4. With T3 sessions stopped, confirm that every T3 worktree is clean, every local branch is pushed and no stash remains. T3 repositories, worktrees and stashes are not in the recovery image.
@@ -55,9 +55,9 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 6. Straight after it, count the live state: `python3 -I /opt/nix-clean-source/automation/recovery/readback.py count --root /srv/nix-clean --live --out <report>`. Copy the report to Hetzner. It holds counts only, no contents.
 7. Stop the logged `nixos-*` containers on Hostinger. Leave them in place, because they are the rollback. Hostinger is now fenced.
 
-The counts catch missing rows and files, not content changed in place. Stopping every writer in step 3 is what prevents a write after the capture.
+The counts catch missing rows and files, not content changed in place. Stopping every writer in step 3 is what prevents a write after the capture. The Discord gateway is the exception, because it runs until step 7. Post a maintenance notice in Discord before step 3. A message answered between steps 5 and 7 adds Hermes rows, so the zero-drift compare in step 3.1 fails and the window is retried.
 
-**Go/no-go:** every writer is stopped and logged, the capture is fresh, the report is on Hetzner and Hostinger is fenced. Otherwise, resume Hostinger.
+**Go/no-go:** every writer is stopped, logged and verified with its verify command (`venture.py status` shows every venture `paused`, `cron list` shows every job paused), the capture is fresh, the report is on Hetzner and Hostinger is fenced. Otherwise, resume Hostinger.
 
 **Resume Hostinger** (used by every abort and rollback):
 
@@ -108,7 +108,7 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 
 1. On Hetzner, repeat steps 2.2 to 2.7, writing to the Hetzner log. If its capture or a gate fails, go to "Hetzner broken". Stop every writer, check the T3 worktrees, capture with the same freshness check, and copy a `count --live` report to Hostinger. Then stop the containers. Hetzner is now fenced.
 2. On Hostinger, check that at least 15 GB is free, or the peak measured in step 1.4 if that is larger. Restore that digest into a new empty directory and count its `state/` as in step 3.1. Run `readback.py compare <Hetzner report> <Hostinger report>`.
-   - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with writers, timers and CI still off, then repeat steps 1 and 2. Otherwise, the CEO must first choose and accept the loss of every write made on Hetzner, as in "Hetzner broken" step 3. Then use "Old Hostinger state after real writes" below.
+   - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with timers and CI still off, then repeat steps 1 and 2. The Discord gateway answers again while they run, which the next compare detects as before. Otherwise, the CEO must first choose and accept the loss of every write made on Hetzner, as in "Hetzner broken" step 3. Then use "Old Hostinger state after real writes" below.
    - If it passes, move Hostinger's current `/srv/nix-clean` aside (never delete it), and move the restored `state/` into its place. Copy the Todoist token back with mode `0600`. Reconcile and remove `APPROVAL-RESTORE-HOLD` as in step 3.4.
 3. On Hostinger, remove the logged stopped containers (`docker rm`), so that the deploy creates them fresh on the new state. That is the force-recreate. Then run the deploy launcher as in step 3.5.
 4. On Hostinger, re-clone the T3 repositories as in step 3.9. The restored state carries the pauses from the Hetzner log: undo them. Then resume Hostinger, steps 2 to 4. Its containers already run, and step 3 undoes the Hostinger log and enables the timers.
@@ -128,7 +128,7 @@ A nightly Hetzner capture is **not yet a usable restore point** (step 5.4). It c
 1. Create `/srv/nix-clean/APPROVAL-RESTORE-HOLD`.
 2. Reconcile the outbox, queue and receipts against Todoist and the CEO, as in step 3.4, then remove the hold.
 3. List the Discord messages that Hetzner already answered, so that Hostinger does not answer them again.
-4. Resume Hostinger, but keep venture loops, Hermes cron and Twenty sync paused. Check Kanban and venture work against GitHub (pull requests, branches) and the CRM, and mark what Hetzner already did. Only then undo those three pauses.
+4. Resume Hostinger, with one exception: in its step 3, leave the venture, Hermes cron and Twenty sync lines of the Hostinger log un-done. Check Kanban and venture work against GitHub (pull requests, branches) and the CRM, and mark what Hetzner already did. Only then undo those three lines.
 
 **In every case, if step 3.10 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
