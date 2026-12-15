@@ -45,6 +45,7 @@ The first draft failed review. Each item below must be met and tested.
 - Take a manual snapshot before cutover, under its own CEO approval, because it is billed outside the server cap. After sign-off the operator deletes that snapshot by hand. Nothing automated deletes it, and this never applies to a host.
 
 ### Rollback
+- Known limit, to be accepted by the CEO before purchase ([runbook](../../runbooks/HETZNER-CUTOVER.md) step 0): when Hetzner is healthy, rollback after real writes uses a fresh Hetzner capture. When Hetzner is broken, rollback goes back only to Hostinger's cutover state, until a restored Hetzner capture can be started without repeating work (runbook step 5.4).
 - Before resume: disable both Hetzner timers (approval and recovery) as well as the containers, so two approval workers never run. Account for writes on Hetzner after the services started.
 - After resume: capture on Hetzner while it runs, then stop **all** `nixos-*` containers. Move Hostinger's state aside (never delete it), restore, compare and force-recreate.
 - Check free disk space before restoring on the 96 GB Hostinger host.
