@@ -46,7 +46,7 @@ Recorded 2026-12-15 on the tracking issue thread:
 11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is a separate weekly task from the AI Engineer strategy review.
 12. Gate A1 approved on 2026-12-15. O1, O2, O4, O5 and O7 as recommended. O6: venture isolation comes from a knowledge base in each venture's own repository, so GitHub repository access is the boundary.
 13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
-14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Cut CI minutes first, then add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). All ventures use one [knowledge base template](venture-kb.md).
+14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). Work inside a venture repository is done by that venture's own subagent, not by this refactor. All ventures use one [knowledge base template](venture-kb.md).
 
 ### Outside evidence
 
@@ -304,10 +304,10 @@ Effort is in focused agent working days, excluding the founder's approval time. 
 | --- | --- | --- |
 | M0 | Audit and plan (this document) | done |
 | M1 | **Vertical slice.** Run the capability tests on a scratch T3 v0.1.16 on the Mac (1). Write `nix-master` and this repo's `AGENTS.md` (0.5). Write both workflows (1.5). Configure Hindsight MCP (0.5). Go live through gate A2 (0.5). Record the acceptance runs on production (1) | 5 |
-| M2 | **Context.** `AGENTS.md` in each venture repo, `CLAUDE.md` removed, skills moved, the verify rule (E2, N4), and `kb/` from the [template](venture-kb.md) | 1.5 |
+| M2 | **Context.** In this repo: `AGENTS.md`, skills moved, the verify rule (E2, N4). In each venture: a handoff, one subagent and one PR per venture repository, for `AGENTS.md`, no `CLAUDE.md`, and `kb/` from the [template](venture-kb.md). Algua and MeaBeclick first. Pulse, dsio and gaitid when each is next active | 1.5 |
 | M3 | **Hermes removal.** Export (0.5). Recovery rebase and one restore (1). Delete Hermes from Compose, the applier, tests and docs (2). Revoke credentials and verify (0.5) | 4 |
-| M4 | **Private ventures.** Cut CI minutes in MeaBeclick and Algua (1, can start now). A self-hosted runner on Hetzner (1). The first venture goes private (0.5). See [below](#private-ventures-m4) | 2.5 |
-| | **Total** | **13** |
+| M4 | **Private ventures.** A self-hosted runner on Hetzner (1). The first venture goes private (0.5). CI changes inside a venture repo belong to that venture. See [below](#private-ventures-m4) | 1.5 |
+| | **Total** | **12** |
 
 The old plan's 25.5 days dropped to 10 on 2026-12-15, before the knowledge base template and M4 were added, for these reasons:
 
@@ -335,9 +335,9 @@ The detailed design is [self-improvement.md](self-improvement.md). The founder a
 
 ### Private ventures (M4)
 
-The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. At that rate, private repositories on the Free plan would cost about $130 a month beyond the 2,000 included minutes. That assumes the second half of the month matches the first, and it is before the cuts in step 1.
+The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. Since then Algua's CI fell from about 24 minutes a run to about 1, because its stock platform was removed. MeaBeclick is now almost all of the use, at about 3,550 minutes a week. As a private repository on the Free plan it would cost about $80 a month beyond the 2,000 included minutes.
 
-1. **Cut minutes now.** Cancel superseded runs, skip jobs whose files did not change, and cache dependencies in MeaBeclick and Algua. This needs no purchase and no approval.
+1. **Cutting minutes is each venture's own decision.** MeaBeclick can save about 590 minutes a week by not repeating on `main` the tests that its pull request run passed on the same files. The branch `ci/skip-duplicate-main-tests` in that repository holds the change. Its PR #321 was closed unmerged.
 2. **Add a self-hosted runner** once the Hetzner host exists. Self-hosted minutes are free (G17). It serves private repositories only, because a public repository would let a fork's pull request run code on the host. Each job runs in its own throwaway container or VM, with no access to T3's volumes or credentials.
 3. **Make one venture private at a time.** Each change of visibility is asked separately (A4).
 
