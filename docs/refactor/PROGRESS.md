@@ -4,7 +4,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 ## Current state
 
-- **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. **Open:** O3, on where decisions are answered (see plan).
+- **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. O3 was approved later that day, with the `kb/` template and the decision to stay on GitHub. **Open:** O8, on what guards merges in a private venture. It blocks only M4 step 3.
 - **Tracking issue:** [its-nix/os#191](https://github.com/its-nix/os/issues/191).
 - **Branch:** `refactor/phase-0-audit` in its own worktree (`os-wt-refactor`): one commit on `origin/main` `e1d9d87` (which includes the 8a.1 eval runner, #195). The draft PR is found with `gh pr list --repo its-nix/os --head refactor/phase-0-audit`.
 - **Stacked branch warning:** the local branch `refactor/self-improvement-spec` was built on an earlier, unpushed draft of this commit (`e7c4797`), which still holds the unsanitized risk detail. Before that branch is pushed, rebase it with `git rebase --onto refactor/phase-0-audit e7c4797 refactor/self-improvement-spec`. Its spec also names old checkpoint A13 and the old phases, and needs updating after A1.
@@ -24,15 +24,16 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 ## Open questions
 
-Only O3 is open: see [plan.md](plan.md#open-decisions). O1–O7 each record the recommendation, its reason and its consequence.
+Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the recommendation, its reason and its consequence.
 
 ## Next steps
 
-1. Founder: decision O3.
+1. M4 step 1, any time: cut CI minutes in MeaBeclick and Algua. One PR per repository.
 2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
-3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, and the verify rule.
+3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, the verify rule, and `kb/` from the [template](venture-kb.md).
 4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
+6. M4 steps 2 and 3 after the Hetzner host exists and O8 is decided: gate A4.
 
 ## Decisions
 
@@ -41,7 +42,12 @@ Engineering calls made without escalation.
 | Date | Decision | Reason |
 | --- | --- | --- |
 | 2026-12-15 | **Founder:** gate A1 approved. O1 T3 Connect, O2 Auto mode, O4 remove Hermes before the Hetzner cutover, O5 change the NixKit gate, O7 leave venture product runtimes | "Agree with everything else" on the tracking thread |
-| 2026-12-15 | **Founder (O6):** venture isolation through a knowledge base in each venture's own repository | GitHub repository access is the boundary. Public venture repos need a private companion repo for sensitive knowledge, and agent threads stay shared until each venture gets its own T3 environment |
+| 2026-12-15 | **Founder (O6):** venture isolation through a knowledge base in each venture's own repository | GitHub repository access is the boundary. Agent threads stay shared until each venture gets its own T3 environment |
+| 2026-12-15 | **Founder (O3):** answer decisions in the T3 app, approve high-risk merges on GitHub, keep Todoist for founder-only tasks | Native `ask` replaces the request file and polling loop for decisions |
+| 2026-12-15 | **Founder:** stay on GitHub. Cut CI minutes, then a self-hosted runner on Hetzner, then private ventures one at a time (M4) | Another forge loses T3 auto-merge and adds a production service. Going private at today's CI use would cost about $130 a month |
+| 2026-12-15 | **Founder:** one `kb/` template for all ventures. While a venture is public, its sensitive notes go in the private knowledgebase under `ventures/<name>/` | This replaces the private companion repository proposed under O6. See [venture-kb.md](venture-kb.md) |
+| 2026-12-15 | The template uses the knowledgebase's real front matter (`type`, `validity`, `owner`, `created`, `updated`, `sources`) | The proposal named other fields by mistake. With the real ones, the existing validator passes the template unchanged |
+| 2026-12-15 | No venture goes private before O8 | On the Free plan private repositories lose the ruleset, auto-merge and environment reviewers (G13, G18). This was found after the founder approved the order |
 | 2026-12-15 | The fixture builder moved from a `.sh` file into the evidence page | It is a local test helper, not runtime code. As a `.sh` file it made this docs-only PR medium-risk, which needs an attestation the NixKit gate could not produce |
 | 2026-12-14 | **Founder (A13):** evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval | Every loop change is revertible. Recorded in `docs/refactor/self-improvement.md` on `refactor/self-improvement-spec` |
 | 2026-12-15 | **Founder:** split Phase 8 into 8a (eval runner, seed corpus from merged venture PRs, baseline and threshold), which runs now in parallel, and 8b (the loop), which waits for the slice | Measuring needs neither Hermes nor the slice. Venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so eval tasks are written from the PRs |
