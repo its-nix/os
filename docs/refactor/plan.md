@@ -174,7 +174,7 @@ workflow → question in the T3 app → founder answer → workflow continues.
 | --- | --- | --- |
 | Trigger | native | `webhook("github")`. T3 drops a repeated `X-GitHub-Delivery` (T20) |
 | `check` | code | Verifies the GitHub HMAC signature (W1). Accepts only `issues` events (`opened`, or `labeled` with `agent`) in listed repos from insiders. Checks the repository against the allowlist and that the issue number is an integer before it builds the brief. Skips everything else |
-| `claim` | code | Adds `status:in-progress`, and comments with the run ID. An issue that already has a live run is skipped. The org Project adds labelled issues itself (G11) |
+| `claim` | code | Adds `status:in-progress`, and comments with the run ID. A second run for the same issue waits for the first, then ends if the issue is closed or no longer labelled `agent`. The org Project adds labelled issues with its built-in auto-add workflow, set up at A2 |
 | `work` | agent (`agent.try`) | The master agent in Auto mode (O2) in a worktree. It reads `AGENTS.md` and its skills, recalls Hindsight and may delegate workers. It opens a PR that closes the issue and returns the PR and any human question. `agent.try` returns a failure as data instead of pausing the run |
 | `human` | native `ask` | Only when needed: one question with a push notification, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
 | `validate` | native wait | Waits for the PR's checks (T19). On failure an `agent.try` fix step runs, at most twice |
@@ -191,7 +191,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 3. A run that needs a decision asks one question with a push notification, and the answer resumes it. A run that needs the founder to do something creates exactly one Todoist task.
 4. A high-tier PR cannot merge until the founder approves the environment.
 5. Hindsight shows a recalled and a retained memory from the run.
-6. The same delivery sent twice starts one run. A delivery with a bad signature starts none.
+6. The same delivery sent twice starts one run. A delivery with a bad signature starts no agent and changes nothing.
 7. An outsider's issue is labelled `triage` and never executed.
 8. A failed step is visible on the issue, in T3 and in a push notification, and it resumes cleanly after the fix.
 9. A T3 restart in the middle of a run continues the run without repeating side effects.
@@ -227,7 +227,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 
 | ID | Code | Why no native piece fits |
 | --- | --- | --- |
-| N1 | Workflow definitions `issue-to-outcome` (about 280 lines), `health` (about 45 lines) and one shared helper (about 35 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
+| N1 | Workflow definitions `issue-to-outcome` (about 310 lines), `health` (about 50 lines) and one shared helper (about 35 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
 | N2 | The `nix-master` skill (instructions, not code) | No master agent definition exists outside Hermes |
 | N3 | Rebase the nightly recovery capture off the Hermes image and verify one restore | The capture is built on the Hermes image and refuses to run without it (R4) |
 | N4 | One rule in the existing `scripts/verify.py` that fails on any committed `CLAUDE*.md` | A stray file silently disables `AGENTS.md` for Claude Code (HD1a) |
@@ -385,7 +385,8 @@ Security findings are in the private register named at the top. Operational risk
 | A merge to `main` deploys at once | Risk tiers. High-tier changes wait for your environment approval (C6) |
 | The T3 upgrade breaks the live Hermes-to-T3 path before removal | A2 includes a read-back of Hermes's T3 connection. Roll back the pin on failure |
 | Restart recovery repeats a side effect | Workflow steps are journaled (T17). Every external write is keyed on the run ID |
-| An autonomous loop creates work without bound | At most two agent steps run at once, over all runs. A run that waits for a person holds no place. Disabling the workflow file stops all runs |
+| An autonomous loop creates work without bound | At most two agent steps run at once, over all runs. A run that waits for a person holds no place. Turning Workflows off in the T3 settings pauses every run, and `t3 workflow cancel` ends one |
+| A high-risk PR in this repo is reviewed and asked about again when `main` moves | CI ties the review line to the exact head, and a branch update makes a new head. Accepted for now: it costs one review and one more question. Changing that check needs its own founder decision |
 | The Hetzner cutover overlaps the removal | Decision O4 |
 | A venture goes private and loses its ruleset without anyone noticing | Visibility changes only at A4, after O8 and a read-back of the ruleset |
 | Too many skills dilute behaviour | Each new skill gets a with-and-without eval in the self-improvement increment |

@@ -83,7 +83,8 @@
       "tier": "high",
       "reason": "Webhook receiver or network-facing contract: callers outside this repository depend on its shape and signature checks.",
       "paths": [
-        "**/*webhook*"
+        "**/*webhook*",
+        "deploy/t3/workflows/**"
       ],
       "patch": "X-Hub-Signature|\\bcreateServer\\(|\\bHTTPServer\\(|@app\\.(?:route|get|post|put|delete)\\b",
       "exclude": [

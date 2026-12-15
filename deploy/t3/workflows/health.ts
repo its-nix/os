@@ -18,13 +18,17 @@ const problems = async (): Promise<{ day: string; found: { check: string; text: 
   if (used > 0.9) bad("disk", `The host disk is ${Math.round(used * 100)}% full.`);
 
   const host = JSON.parse(await readFile(SNAPSHOT, "utf8"));
-  // Founder tasks need this worker. Fail instead, so T3 pauses the run and sends a push.
+  // One host timer refreshes this snapshot and delivers founder tasks. Without it a task would never
+  // arrive, so fail instead: T3 pauses the run and sends a push.
+  if (!(hours(host.observed_at) < 2)) throw new Error("The host health snapshot is stale, so founder tasks may not be delivered either");
   if (!(hours(host.approval_worker_last_success) < 0.25)) throw new Error("The approval worker is stale, so founder tasks are not delivered");
-  if (!(hours(host.observed_at) < 2)) bad("snapshot", "The host health snapshot is stale.");
   if (!(hours(host.backup_last_success) < 36)) bad("backup", "The last good recovery backup is older than 36 hours.");
   if (host.deploy_attempt_status === "failed") bad("deploy", "The latest deployment attempt failed.");
   for (const [name, state] of Object.entries(host.containers ?? {}))
     if (!["healthy", "running", "disabled"].includes(String(state))) bad(`container-${name}`, `Container ${name} is ${state}.`);
+  if (!(hours(host.pack_sync?.synced_at) < 36)) bad("packs", "The NixKit packs were not synced in the last 36 hours.");
+  for (const [name, present] of Object.entries(host.t3_provider_auth ?? {}))
+    if (["claude", "codex"].includes(name) && !present) bad(`login-${name}`, `T3 has no ${name} login.`);
   if (host.builder_pat_expires_on && -hours(host.builder_pat_expires_on) < 14 * 24) bad("token", `The builder token expires on ${host.builder_pat_expires_on}.`);
   return { day: new Date(now).toISOString().slice(0, 10), found };
 };

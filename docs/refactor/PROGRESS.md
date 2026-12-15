@@ -50,7 +50,7 @@ Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are t
 | 3 | Passed for the question and for one worker-valid founder task. The push needs T3 Connect |
 | 4 | The PR is held, auto-merge waits, and the agent token gets 403 on an approval. The founder's approval is pending |
 | 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
-| 6 | Passed: a duplicate delivery started one run, a bad signature none, and a second label on a running issue was skipped |
+| 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second label on a running issue waits for the first run |
 | 7 | Passed: an outsider's issue got `triage` and never ran. The outsider was simulated in the payload |
 | 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR |
 | 9 | Passed: T3 restarted during two agent steps. Both finished and no step ran twice |

@@ -9,7 +9,7 @@ const STATUS = process.env.NIX_APPROVAL_STATUS ?? "/run/nix-approvals-status";
 
 // The worker refuses backticks, control characters and empty fields.
 export const clean = (text: string, limit: number): string =>
-  text.replace(/[`\p{C}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, limit).trim() || "-";
+  Array.from(text.replace(/[`\p{C}]+/gu, " ").replace(/\s+/g, " ").trim()).slice(0, limit).join("").trim() || "-";
 
 export const request = async (venture: string, id: string, target: string, task: string, why: string): Promise<string> => {
   const key = createHash("sha256").update(id).digest("hex").slice(0, 32);
