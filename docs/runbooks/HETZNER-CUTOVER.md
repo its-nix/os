@@ -67,13 +67,13 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 ## 3. Move
 
 1. On Hetzner, restore the digest from step 2.5 into a new empty directory ([restore steps](../DOCKERHUB-RECOVERY.md#restore-on-a-replacement-vps), extraction only). Count the restored `state/` where it was written: `readback.py count --root <restore>/state --work <private scratch> --out <report>`. The count reads the `compose.json` beside it. Then run `readback.py compare <Hostinger report> <Hetzner report>`, without `--drift-percent`, because writers were stopped before the capture. The comparison must pass before anything moves or starts. If it fails, nothing has started on Hetzner: resume Hostinger. To try again later, repeat from step 2.1.
-2. Move the bootstrap `/srv/nix-clean` aside, so that the destination does not exist, and run `mv <restore>/state /srv/nix-clean`. `APPROVAL-RESTORE-HOLD` moves with it. Copy the Todoist token from Hostinger with mode `0600`, because captures exclude it.
+2. On a second attempt after a rollback, first remove the stopped `nixos-*` containers on Hetzner (`docker rm`), so that step 3.5 creates them fresh. Move the existing `/srv/nix-clean` aside, whether it is the bootstrap root or an earlier attempt (never delete it), so that the destination does not exist, and run `mv <restore>/state /srv/nix-clean`. `APPROVAL-RESTORE-HOLD` moves with it. Copy the Todoist token from Hostinger with mode `0600`, because captures exclude it.
 3. Install the units without enabling them. From [operator installation](../DOCKERHUB-RECOVERY.md#operator-installation), run only the unit and configuration install. Skip the first publication (`--create-repository`) and the `enable --now` line. From the [queue runbook](../FOUNDER-APPROVAL-QUEUE.md#first-activation-on-the-vps), run the install and `worker.py --check`, and skip `enable --now`.
 4. Reconcile the hold against Todoist and the CEO ([approval queue in recovery](../DOCKERHUB-RECOVERY.md#credentials-in-the-private-image)), then remove it.
-5. Start the services with the deploy launcher on the moved root: `sudo -n /usr/local/sbin/nix-os-deploy <main SHA>`. No old containers exist on Hetzner, so every container is created fresh. The launcher starts the CRM only when `twenty/ENABLED` exists. Never start from the restore's `compose.json`, because its bind paths point at the restore directory. Hostinger is fenced, so exactly one Discord gateway runs.
+5. Start the services with the deploy launcher on the moved root: `sudo -n /usr/local/sbin/nix-os-deploy <main SHA>`. No old containers exist on Hetzner (step 3.2 removed any), so every container is created fresh. The launcher starts the CRM only when `twenty/ENABLED` exists. Never start from the restore's `compose.json`, because its bind paths point at the restore directory. Hostinger is fenced, so exactly one Discord gateway runs.
 6. Set `VPS_HOST` and `VPS_KNOWN_HOSTS` to Hetzner. `VPS_SSH_KEY` stays as it is. Run `gh workflow enable ci.yml` and `gh workflow run ci.yml`, and the main deploy must succeed against Hetzner.
 7. Run `systemctl enable --now` for both timers on Hetzner. Install only the host cron jobs that the writer list marks as moving.
-8. Run the first Hetzner capture by hand: `systemctl start nixos-recovery.service`. Check its receipt as in step 2.5, and restore that capture in isolation as in step 1.4. Hetzner then has a capture to roll back from.
+8. Run the first Hetzner capture by hand: `systemctl start nixos-recovery.service`. Check its receipt as in step 2.5. Then run the unchanged [restore proof](../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state) on Hetzner. It reads Hetzner's own receipt and live state. Hetzner then has a capture to roll back from.
 9. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty. Undo every other pause stored in state from the Hostinger log, such as the Discord gateway and Hindsight extraction, so that the checks can run. Venture loops, Hermes cron and Twenty sync stay paused until the go/no-go passes. Their pauses travelled with the capture.
 10. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
 
@@ -82,6 +82,7 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 - containers are healthy;
 - every `verify` check in `inventory.json` for a moved workload passes;
 - the T3 repositories are present;
+- the first Hetzner capture and its restore proof pass;
 - a test approval appears exactly once;
 - Discord answers once;
 - Hindsight's extraction login and API key work;
