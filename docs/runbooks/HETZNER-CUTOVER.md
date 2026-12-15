@@ -38,9 +38,10 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
    - on Hostinger, take a `count --live` report at about the same time. Run `compare --drift-percent 10 <Hostinger live report> <Hetzner restored report>`, live report first.
 
    Sample `df` every 10 seconds. Build the T3 image. If less than 15% of the disk stays free, stop. The options are then a temporary Hetzner Volume, which is billed outside the cap and needs its own CEO approval, or a new server decision.
-5. Delete the rehearsal restore and scratch. Confirm that no `nixos-*` container exists and that `/srv/nix-clean` holds nothing but `installed-inputs.json`. Then take the manual Hetzner snapshot, under its own CEO approval, because it is billed outside the cap. The snapshot is a safety net only, never part of a restore proof.
+5. Run the host gates in the rehearsal plan's ["Host and tooling"](../superpowers/plans/2026-12-05-hetzner-cutover-rehearsal.md#host-and-tooling) section. They cover effective users and sudo grants, root key login over the tailnet, a record of who has access, `sshd -T`, the metadata rules after a Docker restart, and `sar -u`. The `reset-password` check can only run on a bought server, so it runs in step 1.1, after `apply`, and not before.
+6. Delete the rehearsal restore and scratch. Confirm that no `nixos-*` container exists and that `/srv/nix-clean` holds nothing but `installed-inputs.json`. Then take the manual Hetzner snapshot, under its own CEO approval, because it is billed outside the cap. The snapshot is a safety net only, never part of a restore proof.
 
-**Go/no-go:** the readback passes, the T3 image builds and the snapshot exists. If any of them fails, fix the cause and repeat the failed step (4 or 5). If the snapshot is not approved, stop here. Hostinger keeps serving.
+**Go/no-go:** the readback passes, the T3 image builds, the host gates pass and the snapshot exists. If any of them fails, fix the cause and repeat the failed step (4 to 6). If the snapshot is not approved, stop here. Hostinger keeps serving.
 
 ## 2. Freeze (start of the cutover window)
 
@@ -72,8 +73,9 @@ The counts catch missing rows and files, not content changed in place. Stopping 
 5. Start the services with the deploy launcher on the moved root: `sudo -n /usr/local/sbin/nix-os-deploy <main SHA>`. No old containers exist on Hetzner, so every container is created fresh. The launcher starts the CRM only when `twenty/ENABLED` exists. Never start from the restore's `compose.json`, because its bind paths point at the restore directory. Hostinger is fenced, so exactly one Discord gateway runs.
 6. Set `VPS_HOST` and `VPS_KNOWN_HOSTS` to Hetzner. `VPS_SSH_KEY` stays as it is. Run `gh workflow enable ci.yml` and `gh workflow run ci.yml`, and the main deploy must succeed against Hetzner.
 7. Run `systemctl enable --now` for both timers on Hetzner. Install only the host cron jobs that the writer list marks as moving.
-8. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty. Venture loops, Hermes cron and Twenty sync stay paused until the go/no-go passes. Their pauses travelled with the capture.
-9. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
+8. Run the first Hetzner capture by hand: `systemctl start nixos-recovery.service`. Check its receipt as in step 2.5, and restore that capture in isolation as in step 1.4. Hetzner then has a capture to roll back from.
+9. Re-clone the T3 repositories from GitHub, because captures leave `t3/work` empty. Undo every other pause stored in state from the Hostinger log, such as the Discord gateway and Hindsight extraction, so that the checks can run. Venture loops, Hermes cron and Twenty sync stay paused until the go/no-go passes. Their pauses travelled with the capture.
+10. Only if Algua moves: under the CEO's separate approval of the ingress and DNS change ([CEO action 9](../SCALE-READINESS.md)), carry out its move steps from step 0. Record the old DNS A records for rollback.
 
 **Go/no-go:** all of these hold:
 
@@ -106,7 +108,7 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
    - If it fails, change nothing further and tell the CEO. To retry, start the logged Hetzner containers with writers, timers and CI still off, then repeat steps 1 and 2. Otherwise, the CEO must first choose and accept the loss of every write made on Hetzner, as in "Hetzner broken" step 2. Then use "Old Hostinger state after real writes" below.
    - If it passes, move Hostinger's current `/srv/nix-clean` aside (never delete it), and move the restored `state/` into its place. Copy the Todoist token back with mode `0600`. Reconcile and remove `APPROVAL-RESTORE-HOLD` as in step 3.4.
 3. On Hostinger, remove the logged stopped containers (`docker rm`), so that the deploy creates them fresh on the new state. That is the force-recreate. Then run the deploy launcher as in step 3.5.
-4. On Hostinger, re-clone the T3 repositories as in step 3.8. The restored state carries the pauses from the Hetzner log: undo them. Then resume Hostinger, steps 2 to 4. Its containers already run, and step 3 undoes the Hostinger log and enables the timers.
+4. On Hostinger, re-clone the T3 repositories as in step 3.9. The restored state carries the pauses from the Hetzner log: undo them. Then resume Hostinger, steps 2 to 4. Its containers already run, and step 3 undoes the Hostinger log and enables the timers.
 
 **Real writes, Hetzner broken:** capture refuses while a required container is down.
 
@@ -123,13 +125,13 @@ Then decide which case applies. Hetzner has taken **real writes** if, since its 
 3. List the Discord messages that Hetzner already answered, so that Hostinger does not answer them again.
 4. Resume Hostinger.
 
-**In every case, if step 3.9 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
+**In every case, if step 3.10 ran:** stop Algua on Hetzner, set the DNS A records back to the recorded Hostinger values and start Algua on Hostinger.
 
 **Rollback is done when** Hostinger's containers are healthy, Hetzner is fenced (or powered off and not yet fenced, and kept off), every line of the Hostinger log is undone, the state-stored pauses from any Hetzner log are undone on Hostinger (the Hetzner log's host lines are never undone on Hetzner), exactly one approval worker and one Discord gateway are running, and a main deploy succeeds against Hostinger. Until then, keep going with the steps above. Hetzner's state stays in place until the CEO decides.
 
 ## 5. After cutover
 
-1. Keep the step 1.5 snapshot. After sign-off the operator deletes it by hand. Nothing automated deletes it, and this deletion never applies to a host.
+1. Keep the step 1.6 snapshot. After sign-off the operator deletes it by hand. Nothing automated deletes it, and this deletion never applies to a host.
 2. Run the token check on Hetzner. The Read & Write token must fail to change the immutable-tags setting. Test repository deletion only against a disposable private repository, with a token of the same permissions, and never against `nixos-recovery` ([status](../SCALE-READINESS.md)).
 3. Leave Hostinger running and paid. It stays fenced, so a reboot cannot start a second worker.
 
