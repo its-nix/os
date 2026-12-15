@@ -266,7 +266,7 @@ IDs come from the [audit](audit.md#hermes-functions).
 | H6 | Kanban ledger and dispatcher | **Replace:** issues, labels and the `issue-to-outcome` workflow. Open cards are exported (E4) |
 | H7a | Health check every 6 h | **Replace:** the `health` workflow |
 | H7b | Daily founder digest | **Remove.** GitHub and Todoist answer "what is blocked" on demand |
-| H7c | Weekly improvement loop | **Replace** in Phase 8b with the `improve-*` scheduled tasks |
+| H7c | Weekly improvement loop | **Replace** in Phase 8b with the `improve-*` workflows |
 | H8 | Venture factory | **Deferred:** venture template and lifecycle skills. Registry exported (E4) |
 | H9 | Venture outcome and distill loops | **Deferred:** a workflow schedule per active venture |
 | H10 | Delegation to T3 and the launch guard | **Replace:** native `delegate_task`. The guard's rules move into `nix-master` |
@@ -287,7 +287,7 @@ IDs come from the [audit](audit.md#hermes-functions).
 | H25 | Recovery image built on Hermes | **Replace:** N3 |
 | H26 | Event router (off) | **Remove.** Replaced by the webhook workflow |
 | H27 | Portfolio monitor and watchdog (historical) | **Remove** |
-| H28 | Skill scouts (historical) | **Replace.** Drop the Hermes scout code. Scouting becomes its own weekly T3 scheduled task, `improve-scout` (Phase 8b.2): the tactical source. The strategy review that uses the AI Engineer MCP is a separate task: the strategic source |
+| H28 | Skill scouts (historical) | **Replace.** Drop the Hermes scout code. Scouting becomes its own weekly T3 workflow, `improve-scout` (Phase 8b.2): the tactical source. The strategy review that uses the AI Engineer MCP is a separate task: the strategic source |
 | H29–H31 | Continuity, governance proposals, control plane (historical or off) | **Remove** |
 | H32 | Outcome ledger (off) | **Deferred** |
 | H33 | Bookings rehearsal (not Hermes) | **Deferred:** move to its venture |
@@ -321,12 +321,12 @@ M2 can run alongside M1, and Phase 8a runs alongside both. M3 starts after the s
 
 ### Self-improvement: 8a now, 8b after the slice
 
-The detailed design is `docs/refactor/self-improvement.md` on branch `refactor/self-improvement-spec`, which is not merged yet. The founder approved the split on 2026-12-15.
+The detailed design is [self-improvement.md](self-improvement.md). The founder approved the split on 2026-12-15.
 
 | Part | Scope | When |
 | --- | --- | --- |
 | 8a | An eval runner, a seed corpus from merged venture PRs, a baseline and a threshold. It needs neither Hermes nor the slice | Now, in parallel with M1 and M2, on its own branch `refactor/phase-8a-evals`. Its effort is not in the total |
-| 8b | The loop itself: hypothesis issues, `improve-execute`, auto-merge with the eval check, auto-revert, and the `improve-internal`, `improve-scout` and `improve-strategy` tasks | After M1. Lesson promotion follows the Hindsight setup in M1 |
+| 8b | The loop itself: hypothesis issues, `improve-execute`, auto-merge with the eval check, auto-revert, and the `improve-internal`, `improve-scout` and `improve-strategy` workflows | After M1. Lesson promotion follows the Hindsight setup in M1 |
 
 - **Seed corpus:** venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so each eval task is written from the PR itself.
 - **Merge rule (A13, founder decision of 2026-12-14):** loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval, because every change is revertible. A loop PR that CI tiers high still waits for the founder environment approval, because that job is part of the required CI.
