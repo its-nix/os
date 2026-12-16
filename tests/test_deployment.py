@@ -231,6 +231,32 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'T3 state path'):
                 apply('a' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
 
+    def test_workflow_inputs_are_synced_in_place_and_keep_one_key(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(deployment.os, 'chown'):
+            state, source = Path(td) / 'state', Path(td) / 'source'
+            state.mkdir()
+            reviewed = source / 'deploy/t3/workflows'
+            (reviewed / 'lib').mkdir(parents=True)
+            (reviewed / 'a.ts').write_text('one')
+            (reviewed / 'lib/helper.ts').write_text('help')
+            deployment.ensure_t3_workflow_inputs(source, state)
+            target, key = state / 't3-workflows', state / 't3-hook/github-key'
+            inode, first = target.stat().st_ino, key.read_text()
+            self.assertRegex(first, r'^[0-9a-f]{64}\n$')
+            self.assertEqual(0o400, key.stat().st_mode & 0o777)
+            (reviewed / 'a.ts').write_text('two')
+            (reviewed / 'lib/helper.ts').unlink()
+            deployment.ensure_t3_workflow_inputs(source, state)
+            self.assertEqual('two', (target / 'a.ts').read_text())
+            self.assertFalse((target / 'lib/helper.ts').exists())
+            self.assertEqual(inode, target.stat().st_ino)  # a replaced directory would leave T3 on the old mount
+            self.assertEqual(first, key.read_text())
+            (state / 't3-hook/github-key').unlink()
+            (state / 't3-hook').rmdir()
+            (state / 't3-hook').symlink_to(td)
+            with self.assertRaises(ValueError):
+                deployment.ensure_t3_workflow_inputs(source, state)
+
     def test_versions_manifest_matches_t3_dockerfile_pins(self):
         versions = json.loads((ROOT / 'deploy/versions.json').read_text())['t3']
         dockerfile = (ROOT / 'deploy/t3/Dockerfile').read_text()

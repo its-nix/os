@@ -100,6 +100,33 @@ def ensure_t3_state(state):
             os.chown(path, T3_UID, T3_GID)
 
 
+def ensure_t3_workflow_inputs(source, state):
+    """What T3 workflows read: their reviewed code, the webhook key and the health snapshot directory.
+    Files are replaced one by one inside a fixed directory: T3 reloads them, and the mounts stay valid."""
+    for name in ('t3-workflows', 't3-hook', 'health'):
+        path = state / name
+        path.mkdir(mode=0o755, exist_ok=True)
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError('T3 workflow input path is not a plain directory')
+        path.chmod(0o755)
+    key = state / 't3-hook/github-key'
+    if not key.exists() and not key.is_symlink():
+        _root_write(key.parent, key.name, secrets.token_hex(32) + '\n', 0o400)
+        os.chown(key, T3_UID, T3_GID)
+    reviewed, target = source / 'deploy/t3/workflows', state / 't3-workflows'
+    wanted = {path.relative_to(reviewed) for path in reviewed.rglob('*') if path.is_file()}
+    # Helpers and configuration first, so a reloaded workflow never sees an older one.
+    for path in sorted(wanted, key=lambda item: (-len(item.parts), item)):
+        directory = target / path.parent
+        directory.mkdir(mode=0o755, exist_ok=True)
+        text = (reviewed / path).read_text()
+        if not (target / path).is_file() or (target / path).read_text() != text:
+            _root_write(directory, path.name, text, 0o644)
+    for path in target.rglob('*'):
+        if not path.is_dir() and path.relative_to(target) not in wanted:
+            path.unlink()
+
+
 ROOT_UID = ROOT_GID = 0
 def _token_module():
     spec = importlib.util.spec_from_file_location('hermes_token', Path(__file__).resolve().parents[1] / 'deploy/t3/hermes_token.py')
@@ -195,8 +222,7 @@ def ensure_hindsight_state(state):
             os.chown(path, HINDSIGHT_UID, HINDSIGHT_GID)
     key_file = state / 'hindsight.env'
     if not key_file.exists() and not key_file.is_symlink():
-        import secrets as _secrets
-        _root_write(state, key_file.name, f'{HINDSIGHT_KEY_NAME}={_secrets.token_hex(32)}\n', 0o600)
+        _root_write(state, key_file.name, f'{HINDSIGHT_KEY_NAME}={secrets.token_hex(32)}\n', 0o600)
     hindsight_api_key(state)
 
 
@@ -955,7 +981,10 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
                 status['builder_pat_expires_on'] = date.fromisoformat(expiry).isoformat()
             except ValueError:
                 pass
-        _write_in_hermes(state / 'hermes', ['nix'], 'health.json', json.dumps(status, indent=2) + '\n', 0o644)
+        text = json.dumps(status, indent=2) + '\n'
+        if (state / 'health').is_dir():
+            _root_write(state / 'health', 'health.json', text, 0o644)  # read by the T3 health workflow
+        _write_in_hermes(state / 'hermes', ['nix'], 'health.json', text, 0o644)
     except (OSError, ValueError):
         print('Health status publication failed; deployment outcome unchanged.', file=sys.stderr)
 
@@ -1105,6 +1134,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
             'T3_BUILD_TAG': t3_build_tag(source),
         }.items()))
         ensure_t3_state(state)
+        ensure_t3_workflow_inputs(source, state)
         ensure_approval_state(state)
         ensure_hindsight_state(state)
         candidate.chmod(0o600)

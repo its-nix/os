@@ -42,8 +42,8 @@
     }
   },
   "t3": {
-    "version": "0.1.11",
-    "sha256": "2b691c07f5bcb5adea4a863d5324aae7db21bd6d82280cec7787836dcaa013e1",
+    "version": "0.1.16",
+    "sha256": "f1ba7ef3a640126cfdffd328e2ddbc3d634aa251189889f10b2242a481d413ca",
     "build": "deploy/t3/Dockerfile",
     "harnesses": {
       "claude-code": "2.1.330",

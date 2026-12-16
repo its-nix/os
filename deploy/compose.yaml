@@ -53,9 +53,14 @@ services:
     # unrelated deploy never produces a new image ID and never recreates T3 mid-thread.
     image: nixos-t3:${T3_BUILD_TAG:?Prepare the pinned deployment environment first}
     pull_policy: never
-    networks: [coding]
+    networks: [coding, memory]  # memory: agents recall and retain over Hindsight's MCP endpoint
     ports:
       - 127.0.0.1:3773:3773
+    environment:
+      T3CODE_WORKFLOWS: /workflows
+    env_file:
+      - path: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/hindsight.env
+        required: true  # the Hindsight key, for the harnesses' MCP configuration
     restart: unless-stopped
     stop_grace_period: 60s
     mem_limit: 2g
@@ -71,6 +76,31 @@ services:
         source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/t3/work
         target: /work
         bind: {create_host_path: false}
+      # Fixed paths that the deployment writes, so a new release never recreates T3 mid-thread.
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/t3-workflows
+        target: /workflows
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/t3-hook
+        target: /run/nix-hook
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/health
+        target: /run/nix-health
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/approvals/outbox
+        target: /run/nix-approvals-outbox
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/approvals/status
+        target: /run/nix-approvals-status
+        read_only: true
+        bind: {create_host_path: false}
   hindsight:
     # Long-term memory server for Hermes (PRD 7.4); the Hindsight plugin talks to it in
     # local_external mode, one bank per profile. Separate container, not the plugin's embedded
@@ -81,7 +111,7 @@ services:
     # run in nixos-hermes as one uid and can read each other's bank names and this server's API key,
     # so any Hermes profile can address any bank, personal included; hard isolation needs a separate
     # container and uid (out of scope). The API key keeps non-Hermes host processes out.
-    # T3 cannot reach this loopback-published port from its bridge network.
+    # T3 reaches the server over the memory network with the same key, so T3 agents can address any bank too.
     # Secrets: the pinned Hermes scrubs every memory hand-off before the plugin sees it (the deploy
     # proves it with deploy/hindsight/redaction_probe.py); the retain mission below is a second layer.
     container_name: nixos-hindsight
@@ -106,7 +136,11 @@ services:
       HINDSIGHT_API_HOST: 0.0.0.0  # inside its own network; published on host loopback only
       HINDSIGHT_API_PORT: '8888'
       HINDSIGHT_ENABLE_CP: 'false'
-      HINDSIGHT_API_MCP_ENABLED: 'false'
+      HINDSIGHT_API_MCP_ENABLED: 'true'
+      HINDSIGHT_API_MCP_ENABLED_TOOLS: recall,retain
+      # Memory Defense on every new bank. Agents cannot change it, because the config API below is off.
+      HINDSIGHT_API_DEFAULT_BANK_TEMPLATE: >-
+        {"version":"1","bank":{"memory_defense":{"enabled":true,"rules":[{"on":"sensitive_data","action":"redact"}]}}}
       HINDSIGHT_API_ENABLE_BANK_CONFIG_API: 'false'  # missions below are reviewed config, not agent-editable
       # Every bank call needs the key (/health does not); the plugin sends it from each profile's config.
       HINDSIGHT_API_TENANT_EXTENSION: hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension

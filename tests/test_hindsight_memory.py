@@ -283,7 +283,10 @@ class HindsightMemoryTests(unittest.TestCase):
                          'HINDSIGHT_API_LLM_CODEX_HOME: /var/lib/hindsight/codex',
                          'HINDSIGHT_API_EMBEDDINGS_PROVIDER: local', 'HINDSIGHT_API_RERANKER_PROVIDER: rrf',
                          'HINDSIGHT_API_DECISION_MODEL_PROVIDER: none', "HF_HUB_OFFLINE: '1'",
-                         "HINDSIGHT_API_MCP_ENABLED: 'false'", 'HINDSIGHT_API_RETAIN_MISSION:',
+                         # Agents get recall and retain only, behind the key, and cannot turn redaction off.
+                         "HINDSIGHT_API_MCP_ENABLED: 'true'", 'HINDSIGHT_API_MCP_ENABLED_TOOLS: recall,retain\n',
+                         '"memory_defense":{"enabled":true,"rules":[{"on":"sensitive_data","action":"redact"}]}',
+                         "HINDSIGHT_API_ENABLE_BANK_CONFIG_API: 'false'", 'HINDSIGHT_API_RETAIN_MISSION:',
                          '}/hindsight\n        target: /var/lib/hindsight\n',
                          'HOME=/var/lib/hindsight exec /app/start-all.sh',
                          'HINDSIGHT_API_TENANT_EXTENSION: hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension',
