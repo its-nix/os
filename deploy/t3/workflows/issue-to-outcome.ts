@@ -4,7 +4,7 @@
 // the ruleset, and the founder-approval environment for high-risk changes.
 import { clean, request, status as requestStatus } from "./lib/spool.ts";
 
-const { workflow, step, agent, ask, sleep, skip, stop, title, subject, webhook, within, withdraw } = T3;
+const { workflow, step, agent, ask, sleep, skip, stop, title, subject, runs, webhook, within, withdraw } = T3;
 const { pullRequests, WebhookRequest } = T3;
 
 const env = (name: string, fallback: string) => process.env[name] ?? fallback;
@@ -148,6 +148,11 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
     return now.state === "OPEN" && now.labels.some((l: { name: string }) => l.name === "agent");
   });
   if (!released) return yield* skip("the issue is closed or no longer released");
+  // A paused run gives its place back, but it still owns the issue: someone will resume or cancel it.
+  const owned = yield* step("owner", { returns: Schema.Boolean }, runs({ workflow: "issue-to-outcome", subject: issue, status: "paused" }).pipe(
+    Effect.map((paused) => paused.some((other) => other.id !== runId)),
+  ));
+  if (owned) return yield* skip("a paused run already has this issue");
 
   const short = runId.slice(0, 12);
   const say = (name: string, body: string, add: string[], remove: string[]) =>
@@ -218,7 +223,10 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
       }
 
       const url = work.url ?? "";
-      const refused = yield* code(`arm-${at}`, Schema.String, () => arm(repo, number, url));
+      const refused = yield* code(`arm-${at}`, Schema.String, async () => {
+        if (open && open !== url) await disarm(open); // replaced, so it must not merge later
+        return await arm(repo, number, url);
+      });
       if (refused) { brief = `${refused} Fix this and return the result again.`; continue; }
       open = url;
 
@@ -235,7 +243,7 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
 
         // One question, however often the branch is updated while it waits. Only GitHub's answer merges.
         const name = `approve-${at}-${look}`;
-        const [answered] = yield* Effect.all([
+        const [answered, seen] = yield* Effect.all([
           Effect.gen(function* () {
             const said = yield* ask(name, {
               title: `High-risk merge: approve ${repo} PR ${url.split("/").pop()} on GitHub`, kind: "approval",
@@ -245,19 +253,24 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
             return Option.isSome(said) ? yield* code(`drop-${at}-${look}`, Schema.String, () => close(url)) : "pending";
           }),
           Effect.gen(function* () {
-            for (let seen = 1, idle = 0; idle < IDLE; seen++) {
-              yield* pullRequests.wait(`settled-${at}-${look}-${seen}`, { project, url }, { until: "checks", timeout: "15 minutes" });
-              const { at: now } = yield* code(`watch-${at}-${look}-${seen}`, Standing, () => standing(url));
-              if (now === "updated") updated = true;
-              if (now !== "approval" && now !== "updated" && now !== "pending") break;
-              idle = now === "pending" ? idle + 1 : 0;
-              if (now !== "approval") yield* sleep(`watch-settle-${at}-${look}-${seen}`, "1 minute");
+            let last: typeof Standing.Type = { at: "pending", detail: "" };
+            for (let n = 1, idle = 0; idle < IDLE; n++) {
+              yield* pullRequests.wait(`settled-${at}-${look}-${n}`, { project, url }, { until: "checks", timeout: "15 minutes" });
+              last = yield* code(`watch-${at}-${look}-${n}`, Standing, () => standing(url));
+              if (last.at === "updated") updated = true;
+              if (!["approval", "updated", "pending"].includes(last.at)) break;
+              idle = last.at === "pending" ? idle + 1 : 0;
+              if (last.at !== "approval") yield* sleep(`watch-settle-${at}-${look}-${n}`, "1 minute");
             }
             yield* step(`unask-${at}-${look}`, { returns: Schema.Void }, withdraw({ run: runId, name, reason: "Settled on GitHub" }).pipe(Effect.asVoid));
+            return last;
           }),
         ], { concurrency: 2 });
-        result = answered;
         dropped = answered === "closed";
+        // Use what ended the wait. A later look could miss a rejection that a new CI run replaced.
+        if (answered !== "pending") result = answered;
+        else if (["merged", "closed", "rejected", "failing"].includes(seen.at)) [result, detail] = [seen.at, seen.detail];
+        else result = "pending";
       }
 
       if (result === "merged") return yield* delivered(url, work.summary);

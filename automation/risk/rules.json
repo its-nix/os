@@ -79,12 +79,19 @@
       ]
     },
     {
+      "id": "agent-workflows",
+      "tier": "high",
+      "reason": "T3 workflow or its repository list: it decides which issues start agents and which pull requests may merge. T3 loads every file here, whatever its name.",
+      "paths": [
+        "deploy/t3/workflows/**"
+      ]
+    },
+    {
       "id": "public-contract",
       "tier": "high",
       "reason": "Webhook receiver or network-facing contract: callers outside this repository depend on its shape and signature checks.",
       "paths": [
-        "**/*webhook*",
-        "deploy/t3/workflows/**"
+        "**/*webhook*"
       ],
       "patch": "X-Hub-Signature|\\bcreateServer\\(|\\bHTTPServer\\(|@app\\.(?:route|get|post|put|delete)\\b",
       "exclude": [
