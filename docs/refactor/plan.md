@@ -43,7 +43,7 @@ Recorded 2026-12-15 on the tracking issue thread:
 8. Reviews are bounded by severity. Critical and high findings block. Others become follow-up issues.
 9. `AGENTS.md` only: no `CLAUDE.md`, no compatibility shims, no duplicated instructions.
 10. No Hermes parity. A Hermes function that adds no value in the target is removed, not rebuilt.
-11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is a separate weekly task from the AI Engineer strategy review.
+11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): the metric is how often the founder corrects agents, read from past sessions. Loop PRs auto-merge on green required CI and are undone if the correction returns. This replaced coding evals as the judge later on 2026-12-15. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is separate from the AI Engineer strategy review.
 12. Gate A1 approved on 2026-12-15. O1, O2, O4, O5 and O7 as recommended. O6: venture isolation comes from a knowledge base in each venture's own repository, so GitHub repository access is the boundary.
 13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
 14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). Work inside a venture repository is done by that venture's own subagent, not by this refactor. All ventures use one [knowledge base template](venture-kb.md).
@@ -325,13 +325,13 @@ The detailed design is [self-improvement.md](self-improvement.md). The founder a
 
 | Part | Scope | When |
 | --- | --- | --- |
-| 8a | An eval runner, a seed corpus from merged venture PRs, a baseline and a threshold. It needs neither Hermes nor the slice | Now, in parallel with M1 and M2, on its own branch `refactor/phase-8a-evals`. Its effort is not in the total |
-| 8b | The loop itself: hypothesis issues, `improve-execute`, auto-merge with the eval check, auto-revert, and the `improve-internal`, `improve-scout` and `improve-strategy` workflows | After M1. Lesson promotion follows the Hindsight setup in M1 |
+| 8a | A weekly count of the founder's corrections across all agents, and the first fix. It needs neither Hermes nor the slice | Now, in parallel with M1 and M2. Its effort is not in the total |
+| 8b | The loop itself: fix the correction that repeats most, auto-merge, and undo the fix if the correction returns, through the `improve-internal`, `improve-scout`, `improve-strategy` and `improve-execute` workflows | After M1 |
 
-- **Seed corpus:** venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so each eval task is written from the PR itself.
-- **Merge rule (A13, founder decision of 2026-12-14):** loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval, because every change is revertible. A loop PR that CI tiers high still waits for the founder environment approval, because that job is part of the required CI.
-- **Signal sources:** the skill scout is the tactical source (weekly `improve-scout`). The AI Engineer MCP is the strategic source (`improve-strategy`). They are separate tasks. Both read untrusted public text, so they run read-only and may only open issues. A separate worker builds each PR.
-- **External effects:** outbound messages, spend and other irreversible effects stay under [Governance](#governance). The spec's open decision on them is settled before 8b.1 closes.
+- **Coding evals are parked.** The runner and a private task set exist, but no container, baseline or threshold is built.
+- **Merge rule (A13, founder decision of 2026-12-14, changed on 2026-12-15):** loop PRs auto-merge on green required CI, with no founder approval, because every change is revertible. A loop PR that CI tiers high still waits for the founder environment approval, because that job is part of the required CI.
+- **Signal sources:** the skill scout is the tactical source (weekly `improve-scout`). The AI Engineer MCP is the strategic source (`improve-strategy`). They are separate workflows. Both read untrusted public text, so they run read-only and may only open issues. A separate worker builds each PR.
+- **External effects:** outbound messages, spend and other irreversible effects stay under [Governance](#governance). The [open decision](self-improvement.md#open-decision-actions-outside-the-system) on them is settled before 8b.1 closes.
 
 ### Private ventures (M4)
 
@@ -356,7 +356,7 @@ Four gates. Each gate is one decision over a checklist. Each item names its roll
 | **A3** | After 7 clean days of the slice and a passing export count check | E4 export into the repos. Stopping and deleting Hermes and Twenty. Stopping the Mac gateway. Revoking every Hermes-held credential, from the inventory in the private register. Switching recovery to the rebased image. Deleting Hermes state after a verified restore of its final backup | Start the containers again from the final backup image. Re-issue credentials |
 | **A4** | Before the first venture goes private | The plan upgrade and the replacement for the environment approval from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
 
-At runtime, consequential actions are not plan gates. They follow [Governance](#governance). Any change to approval rules or eval thresholds is raised on its own when it comes up.
+At runtime, consequential actions are not plan gates. They follow [Governance](#governance). Any change to approval rules is raised on its own when it comes up.
 
 ## Test before relying on it
 
@@ -389,7 +389,7 @@ Security findings are in the private register named at the top. Operational risk
 | A high-risk PR in this repo is reviewed and asked about again when `main` moves | CI ties the review line to the exact head, and a branch update makes a new head. Accepted for now: it costs one review and one more question. Changing that check needs its own founder decision |
 | The Hetzner cutover overlaps the removal | Decision O4 |
 | A venture goes private and loses its ruleset without anyone noticing | Visibility changes only at A4, after O8 and a read-back of the ruleset |
-| Too many skills dilute behaviour | Each new skill gets a with-and-without eval in the self-improvement increment |
+| Too many skills dilute behaviour | A skill added by the loop targets one repeated correction, and is removed if that correction does not drop |
 
 ## Open decisions
 
