@@ -31,7 +31,7 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 1. M4 step 1, any time: cut CI minutes in MeaBeclick and Algua. One PR per repository.
 2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T21, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
 3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, the verify rule, and `kb/` from the [template](venture-kb.md).
-4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
+4. Phase 8a in parallel, run by a companion thread: the weekly correction count in private state on the founder's Mac. Judge the first fix, the plain-writing rule, from 2026-12-30. The coding evals are parked. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
 6. M4 steps 2 and 3 after the Hetzner host exists and O8 is decided: gate A4.
 
@@ -52,7 +52,8 @@ Engineering calls made without escalation.
 | 2026-12-14 | **Founder (A13):** evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval | Every loop change is revertible. Recorded in [self-improvement.md](self-improvement.md) |
 | 2026-12-15 | **Founder:** split Phase 8 into 8a (eval runner, seed corpus from merged venture PRs, baseline and threshold), which runs now in parallel, and 8b (the loop), which waits for the slice | Measuring needs neither Hermes nor the slice. Venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so eval tasks are written from the PRs |
 | 2026-12-15 | **Founder:** H28 drops the Hermes scout code, but scouting stays as its own weekly T3 scheduled task, separate from the AI Engineer strategy review | Scout = tactical, AI Engineer MCP = strategic. The founder first set this split on 2026-12-14, in the thread "Explore Repository Contents" |
-| 2026-12-15 | **Founder:** approved the self-improvement design without a separate registry of guards | On 2026-12-14 the founder called the proposed "shim registry" bloat. Guard removals are hypotheses judged by evals instead. See [self-improvement.md](self-improvement.md) |
+| 2026-12-15 | **Founder:** the self-improvement metric is how often the founder corrects agents, read from past sessions, and whether it falls over time. Loop PRs merge on green required CI alone and are undone if the correction returns | Coding evals cannot see what the founder corrects. This replaces the eval condition in A13 and parks the eval container and baseline. See [self-improvement.md](self-improvement.md) |
+| 2026-12-15 | **Founder:** approved the self-improvement design without a separate registry of guards | On 2026-12-14 the founder called the proposed "shim registry" bloat |
 | 2026-12-14 | Phase work branches from `origin/main`, not local `main` | Local `main` was behind the deployed revision |
 | 2026-12-14 | Claude Code gets per-skill symlinks under `.claude/skills/`, not a whole-directory link | Only per-skill links are documented (HD3, HD3a). A link points to the one canonical copy, so nothing is duplicated |
 | 2026-12-14 | Keep the host Todoist worker as the only Todoist writer | It already dedupes and keeps the token away from agents (TD7) |

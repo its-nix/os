@@ -1,6 +1,6 @@
 # Agent evals
 
-A fixed set of tasks that measures whether a change to the agent setup (a skill, a prompt, a harness or model version, a removed guard) makes agents better or worse at real work. It is part 8a of the [self-improvement design](../docs/refactor/self-improvement.md).
+A fixed set of tasks that measures whether a change to the agent setup (a skill, a prompt, a harness or model version, a removed guard) makes agents better or worse at coding. **Parked since 2026-12-15:** the [self-improvement loop](../docs/refactor/self-improvement.md) is judged by how often the founder corrects agents, not by these tasks.
 
 - **In Git:** the runner, the task format and the synthetic smoke tasks in `smoke/`.
 - **Never in Git:** the real-work corpus harvested from venture PRs (step 8a.2). It lives in host private state.
