@@ -174,7 +174,7 @@ workflow → question in the T3 app → founder answer → workflow continues.
 | --- | --- | --- |
 | Trigger | native | `webhook("github")`. T3 drops a repeated `X-GitHub-Delivery` (T20) |
 | `check` | code | Verifies the GitHub HMAC signature (W1). Accepts only `issues` events (`opened`, or `labeled` with `agent`) in listed repos from insiders. Checks the repository against the allowlist and that the issue number is an integer before it builds the brief. Skips everything else |
-| `claim` | code | Adds `status:in-progress`, and comments with the run ID. A second run for the same issue waits for the first, then ends if the issue is closed or no longer labelled `agent`, or if a paused run already has it. The org Project adds labelled issues with its built-in auto-add workflow, set up at A2 |
+| `claim` | code | Adds `status:in-progress`, and comments with the run ID. A second run for the same issue waits for the first, then ends if the issue is closed or no longer labelled `agent`, or if another unfinished run already owns it. The org Project adds labelled issues with its built-in auto-add workflow, set up at A2 |
 | `work` | agent (`agent.try`) | The master agent in Auto mode (O2) in a worktree. It reads `AGENTS.md` and its skills, recalls Hindsight and may delegate workers. It opens a PR that closes the issue and returns the PR and any human question. `agent.try` returns a failure as data instead of pausing the run |
 | `human` | native `ask` | Only when needed: one question with a push notification, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
 | `validate` | native wait | Waits for the PR's checks (T19). On failure an `agent.try` fix step runs, at most twice |

@@ -49,12 +49,12 @@ Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are t
 | 3 | Passed for the question, and for one worker-valid founder task whose "done" status (simulated) resumed the run to a merged PR. The push needs T3 Connect |
 | 4 | Passed: the PR was held, auto-merge waited, the agent token got 403 on an approval, and the PR merged within a minute of the founder's approval. The founder approved in chat, and the thread submitted it on GitHub. A rejection on GitHub is not tested yet: PR #21 in the test repository is held for it |
 | 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
-| 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second label on a running issue waits for the first run |
+| 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second run for an issue does no work: it waits for the first, or ends at once when the first is paused |
 | 7 | Passed: an outsider's issue got `triage` and never ran. The outsider was simulated in the payload |
 | 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR and "retry" delivered a new one |
 | 9 | Passed: T3 restarted during two agent steps, and no step ran twice. Later the host went down for about 5 hours with three runs waiting, and all three continued |
 
-Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked.
+Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked. GPT-6.3 Astra reviewed the change in two rounds plus a check of the last fixes. All high findings are fixed.
 
 ## Decisions
 
