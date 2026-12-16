@@ -1,127 +1,76 @@
 # Self-improvement loop
 
-How Nix OS gets better at real work without the founder in the loop. This is the detailed design for Phase 8 of the [refactor plan](plan.md#self-improvement-8a-now-8b-after-the-slice). IDs such as `T18` refer to the [capabilities register](capabilities.md).
+How Nix OS gets better at real work, with less and less correction from the founder. This is the design for Phase 8 of the [refactor plan](plan.md#self-improvement-8a-now-8b-after-the-slice). IDs such as `T18` refer to the [capabilities register](capabilities.md).
 
-- **8a, now:** measure. An eval runner, real tasks, a baseline.
-- **8b, after M1:** the loop. Propose a change, test it, merge it, keep it or revert it.
+- **8a, now:** count how often the founder corrects an agent, every week.
+- **8b, after M1:** the loop. Fix the correction that repeats most, then check whether it comes back.
 
-The founder's decisions are listed [below](#founder-decisions). Every other number on this page is a starting default, not a founder decision.
+Numbers on this page that are not under [Founder decisions](#founder-decisions) are starting defaults.
 
-## Goal and metric
+## The metric
 
-The goal is that the system completes real venture work with no founder in the loop, and visibly gets better at it.
+**Correction rate:** founder corrections per 100 founder messages, per week, across every agent in T3.
 
-**Autonomous completion rate (ACR)** is the share of agent issues that close as completed with zero founder touches, per venture and per ISO week.
+A correction is a message that says or clearly implies an agent did, proposed, claimed or assumed something wrong. Each one gets one type: unclear, incorrect, overbuilt, wrong approach, poor quality, asked when it should act, stalled, ignored an instruction, or wrong scope.
 
-- **A founder touch** is an answered question, a Todoist task, an environment approval, or a founder fix on the same scope within 7 days. Agents use the founder's GitHub account, so a comment or commit by that account does not count on its own. The T3 workflow run records who answered a question (T21).
-- **Completed** means the evidence is in a source system, such as a merged PR with green required checks. An agent's own claim never counts.
-
-| Metric | Role |
+| Also counted | Why |
 | --- | --- |
-| ACR | The number to raise |
-| Eval pass rate on held-out tasks | Gate: a change must not lower it |
-| Cost per completed issue | Guardrail: may not rise more than 20% without an ACR gain |
+| Whether one type of correction comes back after a fix | Judges a single fix. Weekly totals are too noisy for that |
+| Chases, such as "status?" | The founder should not have to ask |
+| Abandoned or reworked tasks (not measured yet) | Silence can look like success |
 
-## Founder decisions
+**How it is counted.** A weekly job reads T3's message database, read-only. An agent labels each new founder message with a written guide. In the first run a second labeller repeated a random sample of 120 messages, and the two agreed on 99% of them about what is a correction. Repeat that check whenever the guide or the labelling model changes.
 
-Given by the founder in the T3 thread "Explore Repository Contents", and in the [progress log](PROGRESS.md#decisions) where it has a matching row.
+**Privacy.** Messages, labels, scripts and reports stay in private state on the founder's Mac. This repository is public, so it holds only the method.
 
-| Date | Decision |
-| --- | --- |
-| 2026-12-14 | Evals are seeded from real Algua and MeaBeclick work |
-| 2026-12-14 | Loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval, because every change is revertible |
-| 2026-12-14 | Two signal sources, run separately: the AI Engineer MCP is strategic, the skill scout is tactical |
-| 2026-12-15 | No separate registry of guards. The founder called the idea bloat on 2026-12-14, then approved the design without it. Removing a guard is one kind of hypothesis, judged by evals |
-| 2026-12-15 | 8a runs now, in parallel with M1 and M2. 8b starts after M1 |
+## The loop
 
-## Evals (8a)
+1. **Count.** The weekly job labels the new messages and reports the rate, the types and the fixes being judged.
+2. **Pick.** Take the type that repeats most and that an agent could have avoided.
+3. **Fix the cause.** One PR changes one thing: an instruction, a skill, a tool or a check. Removing something is a fix too, and is the first thing to try for "overbuilt".
+4. **Merge.** The PR merges by itself when required CI is green.
+5. **Judge.** After two weeks, compare that type's rate before and after. If it did not drop, undo or rewrite the fix. If there are too few messages to tell, wait two more weeks.
 
-The runner, the task format and two synthetic smoke tasks are in [`evals/`](../../evals/README.md). The real tasks are private and never in this repository.
+One fix per correction type at a time, or the result cannot be read.
 
-**Where a task comes from.** Venture PRs rarely link an issue, so each task is built from a merged PR that changed both code and tests:
+**Ideas for fixes** come from two more sources, which run separately. The skill scout is tactical: it looks for a skill that solves a repeated correction. The AI Engineer MCP is strategic: it is searched for talks about the same problem. Both read untrusted public text, so they treat it as data, run read-only and may only open issues.
 
-| Part | Source |
-| --- | --- |
-| Starting tree | The commit just before the PR merged |
-| Brief | Rewritten from the PR: the problem, the expected behaviour, and any name the hidden tests rely on. Never how the PR solved it |
-| Hidden tests | The PR's own test files, added only after the agent has finished |
-| Known solution | The rest of the PR, used only to prove the task |
-
-**A task is used only if it is proven:** its checks fail on the untouched tree and pass with the known solution. A brief is also read once by a different model, which answers one question: could a capable engineer pass the hidden tests from this brief alone?
-
-**Splits.** At least 20 tasks per venture. A quarter are held out: the loop never sees them, and they decide keep or revert.
-
-**Baseline.** Two runs of the current setup give the pass rate and how much it varies. The threshold is set once from those runs and is never lowered to make a change pass.
-
-**Where evals run.** In a container that does not mount the task corpus and holds no production credential. The venture repositories are public, so network access is limited to the model provider and the package registries. Otherwise an agent could read the merged fix on GitHub.
-
-## The loop (8b)
-
-```mermaid
-flowchart LR
-  I[Own failures, weekly] --> Q
-  S[Skill scout, weekly] --> Q
-  A[AI Engineer talks, monthly] --> Q
-  Q[(Hypothesis issues)] --> P[Worker PR]
-  P --> E[Evals, before and after]
-  E -->|not worse, CI green| M[Auto-merge]
-  M --> W[7 days of real work]
-  W -->|worse| R[Revert PR]
-  W -->|kept| L[Lesson recorded]
-```
-
-Text version:
-
-1. Three sources open hypothesis issues.
-2. A worker builds one as a PR. Evals run before and after.
-3. The PR merges by itself when CI is green and held-out evals are not worse.
-4. After 7 days of real work, the change is kept, or reverted by a PR that also merges by itself.
-5. The outcome is written on the issue, and the lesson is retained in Hindsight.
-
-### Workflows
-
-Each is a T3 workflow file in Git, like the plan's other workflows (T17, T18). Each starts on a daily trigger. A first code step checks whether the week or month is due and whether there is anything to do, so an idle run costs no agent turn.
-
-| Workflow | Runs | Reads | Produces |
-| --- | --- | --- | --- |
-| `improve-internal` | Weekly | Blocked, reopened, reverted or founder-touched issues, and red CI | Up to 3 hypothesis issues |
-| `improve-scout` | Weekly | Public skill registries, and the skills already in use | Up to 3 hypothesis issues |
-| `improve-strategy` | Monthly, only when the talk archive has changed | The AI Engineer MCP, searched for this month's top failure causes | Up to 3 hypothesis issues, each citing a talk and timestamp |
-| `improve-execute` | Daily | Open hypothesis issues | At most 2 PRs in flight, the 7-day checks, and reverts |
-
-The scout and strategy agents read untrusted public text. They treat it as data, run read-only and may only open issues. A separate worker builds the PR.
-
-### Hypothesis issues
-
-One issue per hypothesis in `its-nix/os`, labelled `hypothesis`. The repository is public, so the text is sanitized and venture detail stays in the private knowledgebase. Each issue states:
-
-- **Source**, with a citation: issue numbers, a skill at a pinned revision, or a talk and timestamp.
-- **Change:** add, change or remove.
-- **Claim:** one sentence that can be proved wrong.
-- **Metric and expected change,** fixed before any work starts.
-- **Outcome:** kept, reverted or inconclusive.
-
-**Removing things counts as improvement.** When a new model or harness version is pinned, `improve-internal` proposes removing one guard, prompt rule or skill at a time. The removal stays if held-out evals still pass without it. Guards that protect CI, risk rules or irreversible actions are out of scope, because coding evals cannot show that removing them is safe.
+In 8b, steps 2 to 5 become T3 workflows in Git (T17, T18): `improve-internal` for the count and the pick, `improve-scout`, `improve-strategy` and `improve-execute`. Each starts with a code step that stops when there is nothing to do.
 
 ## Rules that do not bend
 
-1. **A PR never edits what judges it.** Changes to evals, thresholds, CI or risk rules go in their own PR, and are never made by the loop.
-2. **Only revertible changes merge by themselves.** Repository changes are revertible. Emails, posts, payments and DNS are not.
+1. **A fix never edits what judges it.** The labelling guide, the count, CI and the risk rules change only in their own PR or on the founder's word, never as part of a fix.
+2. **Only revertible changes merge by themselves.** Emails, posts, payments and DNS are not revertible.
 3. **High-tier PRs still wait** for the founder's environment approval, because that job is part of required CI.
 4. **A skill from outside** enters only at a pinned, licensed revision, through a PR.
-5. **Off switch:** disabling the four `improve-*` workflows stops the loop.
+5. **Off switch:** pausing the weekly job and the `improve-*` workflows stops the loop.
+
+## Founder decisions
+
+Given in the T3 thread "Explore Repository Contents", and in the [progress log](PROGRESS.md#decisions) where it has a matching row.
+
+| Date | Decision |
+| --- | --- |
+| 2026-12-14 | Two signal sources, run separately: the AI Engineer MCP is strategic, the skill scout is tactical |
+| 2026-12-15 | No separate registry of guards |
+| 2026-12-15 | 8b starts after M1 |
+| 2026-12-15 | The metric is how often the founder corrects agents, read from past sessions, and whether it falls over time. It replaces the coding evals as the judge |
+| 2026-12-15 | Loop PRs merge on green required CI alone, and are undone if the correction returns. This replaces the eval condition of 2026-12-14 |
 
 ## Steps
 
 | Step | When | Scope | Done when |
 | --- | --- | --- | --- |
-| 8a.1 | Done (#195) | Runner, task format, smoke tasks | Two runs give identical results |
-| 8a.2 | Now | Hidden tests and proving (#201), then the real tasks | At least 20 proven tasks per venture, a quarter held out |
-| 8a.3 | After 8a.2 | The eval container and the baseline | The pass rate, its variation and the threshold are recorded |
-| 8b.1 | After M1 | `improve-execute`, the eval check on PRs, the 7-day check, auto-revert | A drill: one deliberately bad change is reverted with no founder action |
-| 8b.2 | After 8b.1 | `improve-internal`, `improve-scout`, `improve-strategy` | One hypothesis from each source has closed |
+| 8a.1 | Done | Label past sessions and get the first rate | The rate and types are known, and the labels were checked twice |
+| 8a.2 | Now | The weekly count, and the first fix: a plain-writing rule for every agent | The fix is judged from 2026-12-30 |
+| 8b.1 | After M1 | The loop as T3 workflows | One fix goes from pick to keep or undo with no founder action |
+| 8b.2 | After 8b.1 | `improve-scout` and `improve-strategy` | One idea from each source was tried |
 
-**The loop works when,** across four weeks in a row, ACR is above the baseline, at least three self-proposed changes were kept, and no loop PR needed the founder.
+**The loop works when** the correction rate falls over eight weeks while the work done does not.
+
+## Coding evals: parked
+
+The runner in [`evals/`](../../evals/README.md) and a private set of tasks from merged venture PRs exist and work. They show whether an agent can write code that passes tests, not what the founder corrects. No container, baseline or threshold will be built unless a question comes up that only they can answer.
 
 ## Open decision: actions outside the system
 
@@ -129,4 +78,4 @@ Outbound email, public posts and spend stay with the founder today ([Governance]
 
 **Proposal:** autonomy is earned one type of action at a time. After the founder approves 20 previews of one type in a row without edits, the system may ask once to make that type automatic, within a budget per venture.
 
-This must be decided before 8b.1 closes. Nothing in 8a depends on it.
+This must be decided before 8b.1 closes.
