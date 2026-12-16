@@ -46,8 +46,9 @@ const attempt = <A>(body: () => Promise<A>) =>
   Effect.tryPromise({ try: body, catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))) });
 
 // Every code step below is safe to repeat, so a GitHub hiccup is retried before it pauses the run.
+const RETRY = { times: 3, schedule: Schedule.exponential("2 seconds") };
 const code = <A>(name: string, returns: Schema.Schema<A>, body: () => Promise<A>) =>
-  step(name, { returns, retry: { times: 3, schedule: Schedule.exponential("2 seconds") } }, attempt(body));
+  step(name, { returns, retry: RETRY }, attempt(body));
 
 // A step can run twice after a crash, so a comment carries a marker and is posted once.
 const comment = async (repo: string, number: number, key: string, body: string) => {
@@ -143,16 +144,16 @@ const standing = async (url: string) => {
 const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
   const { repo, number, project, venture, model } = job;
   const issue = `https://github.com/${repo}/issues/${number}`;
-  // The lock alone is not enough: a paused run gives its place back, and still owns the issue.
-  const owned = yield* step("owner", { returns: Schema.Boolean }, runs({ workflow: "issue-to-outcome", subject: issue, tag: "owner" }).pipe(
-    Effect.map((all) => all.some((other) => other.id !== runId && ["running", "waiting", "paused"].includes(other.status))),
-  ));
-  if (owned) return yield* skip("another run already has this issue");
-  const released = yield* code("released", Schema.Boolean, async () => {
-    const now = JSON.parse(await run(["issue", "view", String(number), "-R", repo, "--json", "state,labels"]));
-    return now.state === "OPEN" && now.labels.some((l: { name: string }) => l.name === "agent");
-  });
-  if (!released) return yield* skip("the issue is closed or no longer released");
+  // The lock alone is not enough: a paused run gives its place back, and still owns the issue. Both
+  // checks are one step, so a run that pauses here decides again from the start when it resumes.
+  const refusal = yield* step("may-start", { returns: Schema.String, retry: RETRY }, Effect.gen(function* () {
+    const owners = yield* runs({ workflow: "issue-to-outcome", subject: issue, tag: "owner" });
+    if (owners.some((other) => other.id !== runId && ["running", "waiting", "paused"].includes(other.status))) return "another run already has this issue";
+    const now = JSON.parse(yield* attempt(() => run(["issue", "view", String(number), "-R", repo, "--json", "state,labels"])));
+    const released = now.state === "OPEN" && now.labels.some((l: { name: string }) => l.name === "agent");
+    return released ? "" : "the issue is closed or no longer released";
+  }));
+  if (refusal) return yield* skip(refusal);
   yield* tags(["owner"]);
 
   const short = runId.slice(0, 12);
