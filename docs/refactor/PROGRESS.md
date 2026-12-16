@@ -30,9 +30,8 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 on `refactor/m1-slice` (PR #197). Both workflows, `nix-master` and the root `AGENTS.md` are written, and they run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch`. Results: [M1 slice results](#m1-slice-results). Left to do:
-   - The founder approves the held high-risk PR in the test repository (criterion 4).
-   - The founder signs in to T3 Connect, for T2d, the push half of T21 and a real GitHub webhook.
-   - Final review by a different model, then gate A2. The compose changes for A2 (mounts for the workflows, hook key, spool and health file, and a network path from T3 to Hindsight) are not written yet.
+   - The founder rejects PR #21 in the test repository on GitHub, and signs in to T3 Connect for T2d, the push half of T21 and a real GitHub webhook. These results go into the A2 PR.
+   - The A2 PR: mounts for the workflows, hook key, spool and health file, a network path from T3 to Hindsight, and the `founder-approval` environment on `high-stakes`. Then gate A2.
    - Cleanup: delete the test repository, the scratch container with its volumes and image, and sign out of Connect. The founder revokes the test token.
 3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, built by a companion thread on branch `refactor/phase-8a-evals` from `origin/main`. It owns `evals/`, `tests/test_evals.py` and one CI step. This branch and M1/M2 work must not touch those paths. Phase 8b starts after M1.
@@ -47,13 +46,13 @@ Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are t
 | --- | --- |
 | 1 | Passed: issue to merged PR in about 2 minutes with no founder action |
 | 2 | Passed for labels, comments and the closed issue. The org Project is configured at A2 |
-| 3 | Passed for the question and for one worker-valid founder task. The push needs T3 Connect |
-| 4 | The PR is held, auto-merge waits, and the agent token gets 403 on an approval. The founder's approval is pending |
+| 3 | Passed for the question, and for one worker-valid founder task whose "done" status (simulated) resumed the run to a merged PR. The push needs T3 Connect |
+| 4 | Passed: the PR was held, auto-merge waited, the agent token got 403 on an approval, and the PR merged within a minute of the founder's approval. The founder approved in chat, and the thread submitted it on GitHub. A rejection on GitHub is not tested yet: PR #21 in the test repository is held for it |
 | 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
 | 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second label on a running issue waits for the first run |
 | 7 | Passed: an outsider's issue got `triage` and never ran. The outsider was simulated in the payload |
-| 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR |
-| 9 | Passed: T3 restarted during two agent steps. Both finished and no step ran twice |
+| 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR and "retry" delivered a new one |
+| 9 | Passed: T3 restarted during two agent steps, and no step ran twice. Later the host went down for about 5 hours with three runs waiting, and all three continued |
 
 Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked.
 
