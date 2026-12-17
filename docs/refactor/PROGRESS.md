@@ -6,10 +6,10 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 - **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. O3 was approved later that day, with the `kb/` template and the decision to stay on GitHub. **Open:** O8, on what guards merges in a private venture. It blocks only M4 step 3.
 - **Tracking issue:** [its-nix/os#191](https://github.com/its-nix/os/issues/191).
-- **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is in progress.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`, 2026-12-17). The go-live PR is on branch `refactor/a2-go-live`, in the worktree `os-wt-a2`.
+- **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Nothing live was changed by this plan yet.** Merging #197 redeployed production but switched nothing on. No service, credential, Todoist project, Drive file or permission was touched. All live reads were read-only.
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on, one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
 
 ## Done
 
@@ -29,10 +29,12 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 ## Next steps
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
-2. M1: the workflows run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch` ([results](#m1-slice-results)), and the go-live setup passed a [trial](#go-live-trial). Left to do:
-   - Gate A2 on the go-live PR, in the order of [Go-live steps](#go-live-steps). The founder signs in to T3 Connect on production, so it is not needed on the scratch T3.
+2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
+   - Finish line 1 with #206 and PR #207, then run lines 2 to 9 on real issues.
+   - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
+   - The follow-ups listed under Go-live results.
 3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, run by a companion thread: the weekly correction count in private state on the founder's Mac. Judge the first fix, the plain-writing rule, from 2026-12-30. The coding evals are parked. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
@@ -77,12 +79,36 @@ Only after the founder approves gate A2. Stop at the first failure and use the r
 6. The founder signs in to T3 Connect. Add the webhook on `its-nix/os` with the key from the host. Create the labels and the org Project with auto-add.
 7. Run the acceptance list in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) on real issues, with a push notification among them.
 
+## Go-live results
+
+Production, 2026-12-17. The numbers are the [acceptance](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) lines.
+
+| Step | Result |
+| --- | --- |
+| Before merging | The agent token's rejection of the waiting `high-stakes` job got 403, and no approval record was made. The founder then approved it on GitHub |
+| Backup first | The day's automatic backup had failed: first on time, then on the 85% disk limit. With the founder's approval the unused Paperclip image (17 GB) was removed, which took disk use from 83% to 66%. A backup started by hand was published at 19:36 UTC |
+| Deploy | T3 v0.1.16 and Hindsight healthy, Hermes reaches T3 with 67 tools. The `deploy` job hit its 15-minute limit while `compose up` ran, so GitHub shows it cancelled. The host finished on its own and recorded the new revision as healthy |
+| Memory (line 5, in part) | A Claude thread retained a note, and a Codex thread recalled it. Hindsight's real extraction ran. The `${VAR}` header works for Codex too |
+| T3 Connect | Signed in from the device link. In a container the service setup step fails by design. A T3 restart then provisioned the link and the tunnel. Push notifications are on |
+| Webhook | GitHub's ping reached the workflow through the relay and was skipped as "not an issue event" |
+| Line 1 | #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. The retry question waits for the founder |
+
+Follow-ups:
+
+- An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill.
+- The `deploy` job's 15-minute limit is too short on this host when the T3 image is rebuilt. Changing it is a CI change.
+- The cutover runbook predates T3 Connect and the webhook. Add a step for each: sign in again on the new host, then check the hook address.
+- The host's CPU steal reached 70% today while another workload ran. That slows every agent check.
+
 ## Decisions
 
 Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-17 | **Founder:** remove the unused Paperclip image from the host | It blocked the backup on the disk limit. The backup opens it only when the archived Paperclip state changes, and then pulls the pinned digest |
+| 2026-12-17 | **Founder:** leave the Algua job alone and hold go-live until the host is free | Venture work belongs to the venture. A backup ran as soon as the job had ended |
+| 2026-12-17 | **Founder:** add Issues write to the production `gh` token | The workflow comments on issues and sets their labels. Nothing else changed |
 | 2026-12-17 | **Founder:** T3 agents get Hindsight at go-live, although its one key opens every bank | Hermes agents already have that access. T3's settings point agents only at the new `company` bank, so no policy change on the existing banks is needed yet |
 | 2026-12-17 | Keep the `gh` token that production T3 has | It is already fine-grained, and read-only calls showed no access to secrets, webhooks or administration. One credential less to create |
 | 2026-12-15 | **Founder:** gate A1 approved. O1 T3 Connect, O2 Auto mode, O4 remove Hermes before the Hetzner cutover, O5 change the NixKit gate, O7 leave venture product runtimes | "Agree with everything else" on the tracking thread |

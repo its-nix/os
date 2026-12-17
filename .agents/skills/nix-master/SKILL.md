@@ -38,4 +38,6 @@ You own one issue from start to verified outcome. A workflow claims the issue be
 | `founder_task` | Only a person can do the next step | `question` (the exact task), `summary` |
 | `blocked` | You cannot continue, and none of the above fits | `summary` with what you tried |
 
+Before you return, wait for every check, review and command you started. The workflow acts on what you return, and work still running then is lost to it.
+
 Report what happened. A failed or skipped check is a result, so name it.
