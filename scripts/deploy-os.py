@@ -994,7 +994,7 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
         try:
             if (state / 'health').is_dir():
                 _root_write(state / 'health', 'health.json', text, 0o644)  # read by the T3 health workflow
-        except OSError:
+        except (OSError, ValueError):
             print('Health publication for T3 failed.', file=sys.stderr)
         _write_in_hermes(state / 'hermes', ['nix'], 'health.json', text, 0o644)
     except (OSError, ValueError):
@@ -1146,7 +1146,6 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
             'T3_BUILD_TAG': t3_build_tag(source),
         }.items()))
         ensure_t3_state(state)
-        ensure_t3_workflow_inputs(source, state)
         ensure_approval_state(state)
         ensure_hindsight_state(state)
         candidate.chmod(0o600)
@@ -1167,6 +1166,7 @@ def apply(revision, source, state, current, run=run, t3_credential=renew_t3_cred
         run(compose + ['pull', '--ignore-buildable'])
         memory_preflight(source, state, hermes_image, run)
         redaction(source, hermes_image, run)  # before up: a failure changes nothing running
+        ensure_t3_workflow_inputs(source, state)  # a running T3 reloads these at once, so after every check
         run(compose + ['up', '--detach', '--wait', '--wait-timeout', '300'])
         # Paperclip is retired (no work since 2026-11-23): stop, never remove; its state stays under
         # NIX_CLEAN_ROOT/paperclip and in every recovery image for rollback.
