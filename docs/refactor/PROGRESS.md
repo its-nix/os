@@ -24,13 +24,13 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 ## Open questions
 
-Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the recommendation, its reason and its consequence.
+Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions). O1–O8 each record the recommendation, its reason and its consequence.
 
 ## Next steps
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
-   - Finish line 1 with #206 and PR #207, then run lines 2 to 9 on real issues.
+   - Line 1: answer the retry question on #206 with "retry". The new attempt finds open PR #207, returns it, and the workflow merges it on green CI. Then run lines 2 to 9 on real issues.
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
@@ -69,7 +69,7 @@ On 2026-12-17, with the production image, the real `compose.yaml` and the deploy
 
 ## Go-live steps
 
-Only after the founder approves gate A2. Stop at the first failure and use the rollback in [plan.md](plan.md). Never remove the reviewer while the CI file still names the environment.
+Done on 2026-12-17, except the org Project in step 6 and the acceptance list in step 7. Kept as the procedure for a rebuild. Stop at the first failure and use the rollback in [plan.md](plan.md). Never remove the reviewer while the CI file still names the environment.
 
 1. Create the `founder-approval` environment in `its-nix/os` with the founder as required reviewer, and read it back. **Do this before the go-live PR gets its `Independent-review` line.** Until then its `risk` job fails and `high-stakes` does not run. If the job ran first, GitHub would create the environment without a reviewer and the job would pass.
 2. Add the review line. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
@@ -85,20 +85,20 @@ Production, 2026-12-17. The numbers are the [acceptance](plan.md#acceptance-the-
 
 | Step | Result |
 | --- | --- |
-| Before merging | The agent token's rejection of the waiting `high-stakes` job got 403, and no approval record was made. The founder then approved it on GitHub |
-| Backup first | The day's automatic backup had failed: first on time, then on the 85% disk limit. With the founder's approval the unused Paperclip image (17 GB) was removed, which took disk use from 83% to 66%. A backup started by hand was published at 19:36 UTC |
+| Before merging | The agent token cannot decide the waiting `high-stakes` job. The founder then approved it on GitHub |
+| Backup first | The day's automatic backup had failed: first on its time limit, then on its disk limit. With the founder's approval the unused Paperclip image was removed, which freed enough space. A backup started by hand was published at 19:36 UTC |
 | Deploy | T3 v0.1.16 and Hindsight healthy, Hermes reaches T3 with 67 tools. The `deploy` job hit its 15-minute limit while `compose up` ran, so GitHub shows it cancelled. The host finished on its own and recorded the new revision as healthy |
 | Memory (line 5, in part) | A Claude thread retained a note, and a Codex thread recalled it. Hindsight's real extraction ran. The `${VAR}` header works for Codex too |
 | T3 Connect | Signed in from the device link. In a container the service setup step fails by design. A T3 restart then provisioned the link and the tunnel. Push notifications are on |
 | Webhook | GitHub's ping reached the workflow through the relay and was skipped as "not an issue event" |
-| Line 1 | #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. The retry question waits for the founder |
+| Line 1 | #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. The workflow's retry-or-drop question on #206 is still open |
 
 Follow-ups:
 
-- An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill.
+- An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill by the PR that adds this section.
 - The `deploy` job's 15-minute limit is too short on this host when the T3 image is rebuilt. Changing it is a CI change.
 - The cutover runbook predates T3 Connect and the webhook. Add a step for each: sign in again on the new host, then check the hook address.
-- The host's CPU steal reached 70% today while another workload ran. That slows every agent check.
+- The host was short of CPU for much of the day, because the provider limited it while other work ran. That slows every agent check and the deploy.
 
 ## Decisions
 
@@ -142,7 +142,7 @@ Engineering calls made without escalation.
 
 | Item | Where |
 | --- | --- |
-| Deployed revision `52c8f11`, healthy 2026-12-13 19:59 UTC | Read-only deploy `status`, 2026-12-14 |
+| Deployed revision `b69a9f7`, healthy 2026-12-17 20:00 UTC | The host's health record, read back after the deploy |
 | Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](evidence/harness-discovery.md) |
 | The deployed T3 is stock upstream | `deploy/t3/Dockerfile` downloads the release tarball at the pinned `T3_VERSION`; no fork or patch |
 | T3 webhooks and Workflows at v0.1.16 | Upstream files cited in capabilities T2c, T2d, T17–T20, read with `gh api repos/pingdotgg/t3code/contents/<path>?ref=v0.1.16` on 2026-12-15 |
