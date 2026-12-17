@@ -1,6 +1,6 @@
 {
   "its-nix/os": {
-    "project": "/work/os",
+    "project": "/work/its-nix-os",
     "venture": "nix-os",
     "model": { "instanceId": "claudeAgent", "model": "claude-opus-5-5" }
   }

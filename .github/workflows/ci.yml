@@ -185,6 +185,7 @@ jobs:
     needs: risk
     if: needs.risk.outputs.tier == 'high'
     runs-on: ubuntu-latest
+    environment: founder-approval  # the founder is its required reviewer, so a high-tier PR waits here
     permissions: {}
     steps:
       - name: Mark for post-merge sampling

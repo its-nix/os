@@ -231,6 +231,48 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'T3 state path'):
                 apply('a' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
 
+    def test_workflow_inputs_are_synced_in_place_and_keep_one_key(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(deployment.os, 'chown'):
+            state, source = Path(td) / 'state', Path(td) / 'source'
+            state.mkdir()
+            reviewed = source / 'deploy/t3/workflows'
+            (reviewed / 'lib').mkdir(parents=True)
+            (reviewed / 'a.ts').write_text('one')
+            (reviewed / 'lib/helper.ts').write_text('help')
+            deployment.ensure_t3_workflow_inputs(source, state)
+            target, key = state / 't3-workflows', state / 't3-hook/github-key'
+            inode, first = target.stat().st_ino, key.read_text()
+            self.assertRegex(first, r'^[0-9a-f]{64}\n$')
+            self.assertEqual(0o400, key.stat().st_mode & 0o777)
+            (reviewed / 'a.ts').write_text('two')
+            (reviewed / 'lib/helper.ts').unlink()
+            deployment.ensure_t3_workflow_inputs(source, state)
+            self.assertEqual('two', (target / 'a.ts').read_text())
+            self.assertFalse((target / 'lib/helper.ts').exists())
+            self.assertEqual(inode, target.stat().st_ino)  # a replaced directory would leave T3 on the old mount
+            self.assertEqual(first, key.read_text())
+            # Wrong modes and links left by hand are repaired; a link in the reviewed source is refused.
+            (target / 'a.ts').chmod(0o600)
+            (target / 'stray.ts').symlink_to(key)
+            deployment.os.chown.reset_mock()
+            deployment.ensure_t3_workflow_inputs(source, state)
+            self.assertEqual(0o644, (target / 'a.ts').stat().st_mode & 0o777)
+            self.assertFalse((target / 'stray.ts').is_symlink())
+            deployment.os.chown.assert_called_once_with(key, deployment.T3_UID, deployment.T3_GID)
+            (reviewed / 'link.ts').symlink_to(key)
+            with self.assertRaisesRegex(ValueError, 'must not contain links'):
+                deployment.ensure_t3_workflow_inputs(source, state)
+            (reviewed / 'link.ts').unlink()
+            key.chmod(0o600)
+            key.write_text('short')
+            with self.assertRaisesRegex(ValueError, 'webhook key'):
+                deployment.ensure_t3_workflow_inputs(source, state)
+            key.unlink()
+            (state / 't3-hook').rmdir()
+            (state / 't3-hook').symlink_to(td)
+            with self.assertRaises(ValueError):
+                deployment.ensure_t3_workflow_inputs(source, state)
+
     def test_versions_manifest_matches_t3_dockerfile_pins(self):
         versions = json.loads((ROOT / 'deploy/versions.json').read_text())['t3']
         dockerfile = (ROOT / 'deploy/t3/Dockerfile').read_text()
@@ -1069,6 +1111,17 @@ class DeploymentTests(unittest.TestCase):
             with patch.object(deployment, 'container_health', return_value={}):
                 deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})  # no exception
             self.assertEqual([], list(outside.iterdir()))
+
+    def test_hermes_health_survives_a_failed_t3_publication(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            (state / 'health').mkdir()
+            with patch.object(deployment, 'container_health', return_value={}), \
+                    patch.object(deployment, '_root_write', side_effect=OSError('read-only')):
+                deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})
+            self.assertTrue((state / 'hermes/nix/health.json').is_file())
+            unit = (ROOT / 'scripts/approval/nixos-approval.service').read_text()
+            self.assertIn(' -/srv/nix-clean/health\n', unit)  # the timer refreshes this copy too
 
     def test_health_refresh_publishes_only_operational_metadata(self):
         with tempfile.TemporaryDirectory() as td:

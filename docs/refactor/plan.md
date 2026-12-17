@@ -204,7 +204,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 | --- | --- |
 | E1 | Upgrade production T3 from v0.1.11 to v0.1.16. Workflows need v0.1.12 or later (T17). Re-check the T rows the slice uses |
 | E2 | A root `AGENTS.md` in this repo and in each venture repo. Delete the six `CLAUDE.md` files. Move repo skills to `.agents/skills/`. Claude Code does not read `.agents/` (HD2), so each repo skill gets one symlink under `.claude/skills/` (HD3). A symlink holds no content of its own |
-| E3 | Replace the T3 `gh` login with the scoped fine-grained token |
+| E3 | Keep the fine-grained token that production T3 already uses. On 2026-12-17 read-only calls showed that it has no access to secrets, webhooks or administration. At go-live, check that it cannot approve the founder environment |
 | E4 | Export open Hermes Kanban cards to issues, and the venture registry to venture repos or the knowledgebase. One supervised agent run with a count check. No exporter code is kept |
 | E5 | Remove Hermes: the Compose service, `deploy/hermes/`, token minting, the Hermes paths in the deploy applier and their tests, the Mac gateway, and Hermes docs. Revoke Hermes-held credentials |
 
@@ -214,11 +214,11 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 | --- | --- | --- |
 | C1 | Turn on Workflows; point the workflows folder at the Git copy | T17, W2 |
 | C2 | T3 Connect with device approval and offline webhook holding. This also gives push notifications | T2d, T11, T13 |
-| C3 | One GitHub webhook per org with a secret, sending issue events to the workflow hook URL | G6, G8 |
+| C3 | One GitHub webhook with a secret on each listed repository, sending issue events to the workflow hook URL. Only `its-nix/os` is listed at go-live | G6, G8 |
 | C4 | Labels `agent`, `status:in-progress`, `status:blocked`, `needs:human` and `triage` in each repo | G1 |
 | C5 | One org Project as the operations view | G11 |
 | C6 | Environment `founder-approval` with the founder as required reviewer, attached to the `high-stakes` job (a one-line CI change) | G13, R6 |
-| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on every new bank by `HINDSIGHT_API_DEFAULT_BANK_TEMPLATE` | M1, M7, M10 |
+| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on every new bank by `HINDSIGHT_API_DEFAULT_BANK_TEMPLATE`. T3's own MCP setting points every agent at the new bank `company`, and later each venture project at its venture bank. An existing bank gets the policy before T3 is pointed at it | M1, M7, M10, T21a |
 | C8 | Mount the approval spool into T3, as Hermes has it, for founder tasks only | R5 |
 | C9 | Auto runtime mode for workflow agent steps | T10, T15 |
 | C10 | Squash auto-merge on green CI for low and medium tier | – |
@@ -352,7 +352,7 @@ Four gates. Each gate is one decision over a checklist. Each item names its roll
 | Gate | When | What it authorizes | Rollback |
 | --- | --- | --- | --- |
 | **A1** | Now | This plan. M1 build work on a scratch T3 on the Mac: its own volume, new login sessions of your own accounts, never a production credential or mount. For the M1 tests only: one new public, empty scratch repo (on the Free plan, environment reviewers work only in public repos, G13), a fine-grained token limited to it that expires within 7 days, one webhook with a test secret on it, and a T3 Connect sign-in for the scratch T3. All are revoked or removed when M1 ends. M2 PRs in every repo. Routine PRs merging on green CI under the normal risk tiers. Writing sanitized content to public repos, and sensitive content to the knowledgebase | Stop; close the PRs; revoke the test token, delete the test webhook, sign the scratch T3 out of Connect, delete the scratch container |
-| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token, checked with read-only calls that it cannot reach a repository outside its list. C6 the founder environment. C7 Hindsight MCP with the Memory Defense template, and one policy update on each existing bank. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
+| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 one check that the current token cannot approve the founder environment. C5 the org Project. C6 the founder environment. C7 Hindsight MCP with the Memory Defense template, and the `company` bank for T3 agents. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Remove the environment from the CI file, then its reviewer. Turn Hindsight MCP off. Unmount the spool |
 | **A3** | After 7 clean days of the slice and a passing export count check | E4 export into the repos. Stopping and deleting Hermes and Twenty. Stopping the Mac gateway. Revoking every Hermes-held credential, from the inventory in the private register. Switching recovery to the rebased image. Deleting Hermes state after a verified restore of its final backup | Start the containers again from the final backup image. Re-issue credentials |
 | **A4** | Before the first venture goes private | The plan upgrade and the replacement for the environment approval from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
 

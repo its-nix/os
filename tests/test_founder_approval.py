@@ -345,7 +345,9 @@ class FounderApprovalTests(unittest.TestCase):
                     self.assertFalse((self.root / private).is_relative_to(source))
                 if source.parent == self.spool:
                     spool_mounts.append((name, source.name, mount.get('read_only', False)))
-        self.assertCountEqual([('hermes', 'outbox', False), ('hermes', 'status', True)], spool_mounts)
+        # The two services whose agents may ask for founder tasks. Both write requests and only read answers.
+        self.assertCountEqual([(name, *mount) for name in ('hermes', 't3')
+                               for mount in (('outbox', False), ('status', True))], spool_mounts)
 
 
 if __name__ == '__main__':

@@ -6,10 +6,10 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 - **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. O3 was approved later that day, with the `kb/` template and the decision to stay on GitHub. **Open:** O8, on what guards merges in a private venture. It blocks only M4 step 3.
 - **Tracking issue:** [its-nix/os#191](https://github.com/its-nix/os/issues/191).
-- **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is in progress** on branch `refactor/m1-slice`, in the worktree `os-wt-refactor`. Its draft PR is #197.
+- **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is in progress.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`, 2026-12-17). The go-live PR is on branch `refactor/a2-go-live`, in the worktree `os-wt-a2`.
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Nothing live was changed.** No service, credential, Todoist project, Drive file or permission was touched. All live reads were read-only.
+- **Nothing live was changed by this plan yet.** Merging #197 redeployed production but switched nothing on. No service, credential, Todoist project, Drive file or permission was touched. All live reads were read-only.
 
 ## Done
 
@@ -29,10 +29,10 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 ## Next steps
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
-2. M1 on `refactor/m1-slice` (PR #197). Both workflows, `nix-master` and the root `AGENTS.md` are written, and they run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch`. Results: [M1 slice results](#m1-slice-results). Left to do:
-   - The founder rejects PR #21 in the test repository on GitHub, and signs in to T3 Connect for T2d, the push half of T21 and a real GitHub webhook. These results go into the A2 PR.
-   - The A2 PR: mounts for the workflows, hook key, spool and health file, a network path from T3 to Hindsight, and the `founder-approval` environment on `high-stakes`. Then gate A2.
-   - Cleanup: delete the test repository, the scratch container with its volumes and image, and sign out of Connect. The founder revokes the test token.
+2. M1: the workflows run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch` ([results](#m1-slice-results)), and the go-live setup passed a [trial](#go-live-trial). Left to do:
+   - Gate A2 on the go-live PR, in the order of [Go-live steps](#go-live-steps). The founder signs in to T3 Connect on production, so it is not needed on the scratch T3.
+   - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
+   - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
 3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, run by a companion thread: the weekly correction count in private state on the founder's Mac. Judge the first fix, the plain-writing rule, from 2026-12-30. The coding evals are parked. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
@@ -56,12 +56,35 @@ Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are t
 
 Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked. GPT-6.3 Astra reviewed the change in two rounds plus a check of the last fixes. All high findings are fixed.
 
+## Go-live trial
+
+On 2026-12-17, with the production image, the real `compose.yaml` and the deploy script's own setup functions, on the founder's Mac:
+
+- T3 went from v0.1.11 to v0.1.16 and back on the same data. The project and the Hermes credential worked each time.
+- The one-time command in [deploy/t3/README.md](../../deploy/t3/README.md) turned workflows on and off without a restart. A second `compose up` did not recreate T3.
+- T3 could read the webhook key, write to the founder-task outbox without listing it, and reach Hindsight only with the key. A delivery with a bad signature and one from an unlisted repository were skipped.
+- A read-only look at production found the repository at `/work/its-nix-os`, not `/work/os` as configured. Fixed. Claude, Codex and `gh` are signed in there.
+
+## Go-live steps
+
+Only after the founder approves gate A2. Stop at the first failure and use the rollback in [plan.md](plan.md). Never remove the reviewer while the CI file still names the environment.
+
+1. Create the `founder-approval` environment in `its-nix/os` with the founder as required reviewer, and read it back. **Do this before the go-live PR gets its `Independent-review` line.** Until then its `risk` job fails and `high-stakes` does not run. If the job ran first, GitHub would create the environment without a reviewer and the job would pass.
+2. Add the review line. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
+3. The founder approves the waiting job on GitHub. Merge. The deployment restarts T3 and Hindsight.
+4. Read back: both containers healthy, and Hermes still reaches T3 (`hermes mcp test t3`).
+5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows and `company-memory`. Check recall and retain from one Claude and one Codex thread.
+6. The founder signs in to T3 Connect. Add the webhook on `its-nix/os` with the key from the host. Create the labels and the org Project with auto-add.
+7. Run the acceptance list in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) on real issues, with a push notification among them.
+
 ## Decisions
 
 Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-17 | **Founder:** T3 agents get Hindsight at go-live, although its one key opens every bank | Hermes agents already have that access. T3's settings point agents only at the new `company` bank, so no policy change on the existing banks is needed yet |
+| 2026-12-17 | Keep the `gh` token that production T3 has | It is already fine-grained, and read-only calls showed no access to secrets, webhooks or administration. One credential less to create |
 | 2026-12-15 | **Founder:** gate A1 approved. O1 T3 Connect, O2 Auto mode, O4 remove Hermes before the Hetzner cutover, O5 change the NixKit gate, O7 leave venture product runtimes | "Agree with everything else" on the tracking thread |
 | 2026-12-15 | **Founder (O6):** venture isolation through a knowledge base in each venture's own repository | GitHub repository access is the boundary. Agent threads stay shared until each venture gets its own T3 environment |
 | 2026-12-15 | **Founder (O3):** answer decisions in the T3 app, approve high-risk merges on GitHub, keep Todoist for founder-only tasks | Native `ask` replaces the request file and polling loop for decisions |

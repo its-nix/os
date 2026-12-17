@@ -1,6 +1,6 @@
 # Hindsight memory
 
-Long-term memory for Hermes (PRD §7.4). Hermes keeps its built-in `MEMORY.md`/`USER.md`; Hindsight adds recall and retention per profile. It does not hold current state: CRM, GitHub and task boards are still the source of truth for that.
+Long-term memory for Hermes (PRD §7.4) and, over MCP, for T3 agents. Hermes keeps its built-in `MEMORY.md`/`USER.md`; Hindsight adds recall and retention per profile. It does not hold current state: CRM, GitHub and task boards are still the source of truth for that.
 
 ## What runs
 
@@ -16,7 +16,8 @@ Models and providers (set in `deploy/compose.yaml`):
 - **Extraction LLM:** `openai-codex` with `gpt-6-luna`, through the founder's ChatGPT subscription. It uses a separate device login made for Hindsight, never a copy of Hermes's or T3's.
 - **Embeddings:** local `BAAI/bge-small-en-v1.5`, baked into the pinned image. The server runs with `HF_HUB_OFFLINE=1`, so nothing is downloaded at runtime.
 - **Reranker:** `rrf` (rank fusion), so no reranker model is loaded. The image's default reranker (`hs-rerank-1`) was killed for running out of memory at a 1.5 GB limit while it loaded.
-- **Off:** decision model, MCP endpoint and the bank-config write API. The file parser is `markitdown` (local).
+- **MCP:** on for T3, at `/mcp/<bank>/`, with the tools `recall` and `retain` only.
+- **Off:** decision model and the bank-config write API. The file parser is `markitdown` (local).
 - **Retention:** observations are on. The extraction mode is `concise`, with a reviewed retain mission: keep decisions, preferences, commitments, lessons and stable facts; skip small talk and status other systems already hold; never keep secrets. The mission is a second layer only; see [Secrets](#secrets).
 - **API key:** the server runs Hindsight's built-in `ApiKeyTenantExtension`. Every bank call needs the key; `/health` does not. The bank LLM check is on, so the founder sign-in can test the model, and it sits behind the key.
 
@@ -31,6 +32,7 @@ The deploy (`configure_memory` in `scripts/deploy-os.py`) gives each profile its
 | `reviewer` | `reviewer` |
 | venture lead `<name>` (registry marker) | `venture-<name>` |
 | `personal` (when it exists) | `personal` |
+| T3 agents (no Hermes profile) | `company` |
 
 Any other profile gets no memory provider. Each profile's `hindsight/config.json` is written once, with mode, URL and bank set explicitly. It is never rewritten. The deploy refuses and leaves the file alone in these cases:
 
@@ -52,11 +54,12 @@ Banks separate profiles **organizationally**, like Kanban boards. They are **not
 - So any Hermes process can address any bank, `personal` included, by calling the API directly. The deploy checks above stop a profile's *configuration* from naming another bank; they do not stop such a call at runtime.
 - Per-profile keys or server-side bank authorization would not change that, because every profile can read every key. Hard isolation needs a separate container and uid per profile (or per scope), which is out of scope (PRD: personal and company scopes are logically separated, with no confidentiality against other profiles in the same container).
 
+T3 agents are in the same position since they joined `nixos-memory`: T3's settings point them at `company`, and the key in their environment opens every bank.
+
 What the setup does keep out:
 
 | Who | How |
 | --- | --- |
-| T3 | T3 runs on `nixos-coding`. The memory server runs on `nixos-memory` and publishes only on host loopback. |
 | Other host processes and users | The API key. Hermes is the only container on the host network. Root and the `nixos` operator (Docker group) can read the key anyway. |
 | The internet | Published on `127.0.0.1` only; the deploy checks the listener. |
 
@@ -65,6 +68,8 @@ What the setup does keep out:
 Hermes itself scrubs secrets before the plugin sees any text. In the pinned Hermes (0.23.0) the memory manager passes every provider hand-off through `_redact_for_provider`: turn sync, recall queries, tool arguments (`retain`/`recall`), built-in memory mirrors, session-end and pre-compress transcripts, and delegation results. That function uses Hermes's egress scrub (`redact_for_egress`), which is forced on regardless of `security.redact_secrets` and fails closed. A value it masks anywhere in a hand-off is then masked everywhere in that hand-off. The plugin has no other input. Its automatic capture (`sync_turn`) takes only the user and assistant text of a turn, already scrubbed, and it reads no transcripts or files of its own.
 
 The deploy proves this on every rollout. Before `compose up`, it runs [`redaction_probe.py`](redaction_probe.py) inside the Hermes image it is about to start, in a throwaway container with no network. The probe feeds synthetic credentials through the scrub: OpenAI-style, GitHub and AWS keys, a `Bearer` header, a JWT, a PEM private key, and `PASSWORD=` / `API_KEY=` lines in `.env` form. It registers a recording provider, exercises each hand-off, drains queued work, and checks every recorded payload for the sample secrets. Missing callbacks fail the probe. Unless it prints `redaction-probe: ok`, the deploy refuses and nothing running changes.
+
+T3 agents do not pass through that scrub. Their protection is Memory Defense, which the server applies before it stores anything. `HINDSIGHT_API_DEFAULT_BANK_TEMPLATE` turns it on for every **new** bank, and agents cannot turn it off because the bank-config API is off. Banks made before 2026-12 do not have it: give a bank the policy before pointing T3 at it.
 
 Residual risk:
 
