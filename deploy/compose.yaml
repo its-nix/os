@@ -60,7 +60,7 @@ services:
       T3CODE_WORKFLOWS: /workflows
     env_file:
       - path: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/hindsight.env
-        required: true  # the Hindsight key, for the harnesses' MCP configuration
+        required: true  # the Hindsight key; T3's MCP settings name the variable, never the value
     restart: unless-stopped
     stop_grace_period: 60s
     mem_limit: 2g
@@ -111,7 +111,8 @@ services:
     # run in nixos-hermes as one uid and can read each other's bank names and this server's API key,
     # so any Hermes profile can address any bank, personal included; hard isolation needs a separate
     # container and uid (out of scope). The API key keeps non-Hermes host processes out.
-    # T3 reaches the server over the memory network with the same key, so T3 agents can address any bank too.
+    # T3 reaches the server over the memory network with the same key. Its settings point agents at the
+    # `company` bank only, which is organizational too: the key itself opens every bank.
     # Secrets: the pinned Hermes scrubs every memory hand-off before the plugin sees it (the deploy
     # proves it with deploy/hindsight/redaction_probe.py); the retain mission below is a second layer.
     container_name: nixos-hindsight

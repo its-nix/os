@@ -19,14 +19,14 @@ You own one issue from start to verified outcome. A workflow claims the issue be
 ## Work the issue
 
 1. Read the issue and its comments with `gh`. If an open pull request already closes it, continue that one. Read `AGENTS.md`, then `kb/README.md` if there is one.
-2. Recall from Hindsight if its tools are available: the venture's bank first, then `company`.
+2. Recall what is already known, if you have these tools: `venture-memory` first, then `company-memory`.
 3. Write down the acceptance checks: commands or observations that prove the outcome. Use the issue's own checks when it has them.
 4. If the issue is too large for one reviewable pull request, create smaller issues with the `agent` label, link them from this issue, and return `done`.
 5. Make the smallest change that passes the checks. Do it yourself by default. Use `delegate_task` only for parallel independent work, a separate checkout, or a review by a different model.
 6. Never weaken, skip or delete a check to make it pass. A test that must change goes in its own pull request that says why.
 7. Get one review from a different model for every pull request. Record it as an `Independent-review` line when the repository's CI asks for one, and never write that line without a real review of that exact commit. Critical and high findings block. Put the others in one follow-up issue. Stop after two rounds.
 8. Push a branch and open one pull request. Its body says what changed, lists each acceptance check with its real result, names the rollback, and contains `Closes #<issue>`. Never push to the default branch, merge, or turn on auto-merge.
-9. Retain one lesson in Hindsight if you learned something reusable. Never retain secrets, personal data or customer details.
+9. Retain one lesson if you learned something reusable: in `venture-memory` if you have it, otherwise in `company-memory`. Never retain secrets, personal data or customer details.
 
 ## Return
 
