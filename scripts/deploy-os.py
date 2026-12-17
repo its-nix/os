@@ -100,31 +100,40 @@ def ensure_t3_state(state):
             os.chown(path, T3_UID, T3_GID)
 
 
+def _readable_directory(path):
+    path.mkdir(exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError('T3 workflow input path is not a plain directory')
+    path.chmod(0o755)
+
+
 def ensure_t3_workflow_inputs(source, state):
     """What T3 workflows read: their reviewed code, the webhook key and the health snapshot directory.
     Files are replaced one by one inside a fixed directory: T3 reloads them, and the mounts stay valid."""
-    for name in ('t3-workflows', 't3-hook', 'health'):
-        path = state / name
-        path.mkdir(mode=0o755, exist_ok=True)
-        if path.is_symlink() or not path.is_dir():
-            raise ValueError('T3 workflow input path is not a plain directory')
-        path.chmod(0o755)
+    reviewed, target = source / 'deploy/t3/workflows', state / 't3-workflows'
+    if any(path.is_symlink() for path in (reviewed, *reviewed.rglob('*'))):
+        raise ValueError('Reviewed T3 workflows must not contain links')
+    for path in (target, state / 't3-hook', state / 'health'):
+        _readable_directory(path)
     key = state / 't3-hook/github-key'
     if not key.exists() and not key.is_symlink():
         _root_write(key.parent, key.name, secrets.token_hex(32) + '\n', 0o400)
-        os.chown(key, T3_UID, T3_GID)
-    reviewed, target = source / 'deploy/t3/workflows', state / 't3-workflows'
+    if key.is_symlink() or not key.is_file() or not re.fullmatch(r'[0-9a-f]{64}\n', key.read_text()):
+        raise ValueError('The webhook key is not a plain key file; restore or remove it')
+    os.chown(key, T3_UID, T3_GID)  # every run: an interrupted first run leaves it to root
+    key.chmod(0o400)
     wanted = {path.relative_to(reviewed) for path in reviewed.rglob('*') if path.is_file()}
+    for path in sorted(target.rglob('*')):
+        if path.is_symlink() or (path.is_file() and path.relative_to(target) not in wanted):
+            path.unlink()
+    for path in sorted(path for path in reviewed.rglob('*') if path.is_dir()):
+        _readable_directory(target / path.relative_to(reviewed))
     # Helpers and configuration first, so a reloaded workflow never sees an older one.
     for path in sorted(wanted, key=lambda item: (-len(item.parts), item)):
-        directory = target / path.parent
-        directory.mkdir(mode=0o755, exist_ok=True)
-        text = (reviewed / path).read_text()
-        if not (target / path).is_file() or (target / path).read_text() != text:
-            _root_write(directory, path.name, text, 0o644)
-    for path in target.rglob('*'):
-        if not path.is_dir() and path.relative_to(target) not in wanted:
-            path.unlink()
+        text, copy = (reviewed / path).read_text(), target / path
+        if not copy.is_file() or copy.read_text() != text:
+            _root_write(copy.parent, copy.name, text, 0o644)
+        copy.chmod(0o644)
 
 
 ROOT_UID = ROOT_GID = 0
@@ -982,8 +991,11 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
             except ValueError:
                 pass
         text = json.dumps(status, indent=2) + '\n'
-        if (state / 'health').is_dir():
-            _root_write(state / 'health', 'health.json', text, 0o644)  # read by the T3 health workflow
+        try:
+            if (state / 'health').is_dir():
+                _root_write(state / 'health', 'health.json', text, 0o644)  # read by the T3 health workflow
+        except OSError:
+            print('Health publication for T3 failed.', file=sys.stderr)
         _write_in_hermes(state / 'hermes', ['nix'], 'health.json', text, 0o644)
     except (OSError, ValueError):
         print('Health status publication failed; deployment outcome unchanged.', file=sys.stderr)

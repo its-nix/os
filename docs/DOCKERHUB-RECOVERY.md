@@ -192,6 +192,10 @@ if [[ $hermes == nixos-hermes:* ]]; then
   test "$hermes" = "nixos-hermes:$(sha256sum /tmp/nix-os/deploy/hermes/Dockerfile | cut -c1-16)" || exit 1
   docker build -t "$hermes" /tmp/nix-os/deploy/hermes || exit 1
 fi
+# t3/work is not in the capture. Workflows need the listed checkouts before T3 starts (deploy/t3/workflows/config/repos.json).
+if [ -d /srv/nixos-restored/state/t3-workflows ]; then
+  docker run --rm -v /srv/nixos-restored/state/t3/work:/work "$tag" git clone https://github.com/its-nix/os.git /work/its-nix-os || exit 1
+fi
 docker compose -f /srv/nixos-restored/compose.json pull --ignore-buildable
 docker compose -f /srv/nixos-restored/compose.json up -d --wait
 # Only if the source host ran the CRM (state/twenty/ENABLED exists):

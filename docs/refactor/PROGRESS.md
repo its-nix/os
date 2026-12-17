@@ -67,11 +67,11 @@ On 2026-12-17, with the production image, the real `compose.yaml` and the deploy
 
 ## Go-live steps
 
-Only after the founder approves gate A2. Stop at the first failure and use the rollback in [plan.md](plan.md).
+Only after the founder approves gate A2. Stop at the first failure and use the rollback in [plan.md](plan.md). Never remove the reviewer while the CI file still names the environment.
 
-1. Add the founder as required reviewer of the `founder-approval` environment in `its-nix/os`.
-2. From production T3, try to approve the waiting `high-stakes` job of the go-live PR with the agent token. It must get 403.
-3. The founder approves that job on GitHub. Merge. The deployment restarts T3 and Hindsight.
+1. Create the `founder-approval` environment in `its-nix/os` with the founder as required reviewer, and read it back. **Do this before the go-live PR gets its `Independent-review` line.** Until then its `risk` job fails and `high-stakes` does not run. If the job ran first, GitHub would create the environment without a reviewer and the job would pass.
+2. Add the review line. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
+3. The founder approves the waiting job on GitHub. Merge. The deployment restarts T3 and Hindsight.
 4. Read back: both containers healthy, and Hermes still reaches T3 (`hermes mcp test t3`).
 5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows and `company-memory`. Check recall and retain from one Claude and one Codex thread.
 6. The founder signs in to T3 Connect. Add the webhook on `its-nix/os` with the key from the host. Create the labels and the org Project with auto-add.
