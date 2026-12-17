@@ -149,6 +149,34 @@ cat /var/lib/nixos-recovery/last-attempt.json
 
 A failed attempt leaves the previous success receipt intact. Check completion time and manifest digest, not just timer activation. A manual local-only canary is available with `full_create.py --apply`. For a canary including publication and digest readback, use the systemd service. [Canary procedure](runbooks/EMERGENCY-DISABLE.md#6-stop-containers)
 
+## When a backup fails
+
+A failed run keeps the previous `last-success.json`, so older backups stay usable. Two causes are common: not enough disk headroom, and the one-hour run limit. Find out which one it was before you do anything.
+
+**1. Read the state.** On the host:
+
+```bash
+systemctl show nixos-recovery.service -p ActiveState -p SubState -p Result
+sudo cat /var/lib/nixos-recovery/last-attempt.json
+sudo journalctl -u nixos-recovery.service --since yesterday
+```
+
+`last-attempt.json` is the receipt for the last attempt. When the capture refuses, it has `"status": "failed"` and a `reason`, a fixed message with no private data. Other errors are recorded as `failed` without a reason, because their output may hold private data. The journal then shows when each attempt ran and how it ended. `Result` describes only the latest start: `timeout` when systemd stopped the run at its time limit, `start-limit-hit` when the retries ran out (step 4). A new retry resets it, so read the journal for the original cause.
+
+**2. Disk limit.** The reason reads `Hot capture needs disk use below 85% including backup scratch space`. Before each large step, `full_create.py` adds the space that step will write (the PostgreSQL copies, the archive and the restored test copy) to the space already used. It refuses when the root filesystem is at 85% or more, or when the filesystem of `/var/lib/nixos-recovery` would reach 85% once that scratch space is added. On a single-disk host they are the same filesystem, so a host at 75% can still be refused. The limit sits below the host's 90% auto-prune threshold, so production keeps room to write. If other jobs are filling the disk, wait for them to finish. If the disk stays too full, ask the owner of the host what may be removed. Then start a run by hand (step 4).
+
+**3. One-hour limit.** The unit sets `TimeoutStartSec=1h`. A slow host, a slow disk or a slow upload to Docker Hub can reach it when the state grows. systemd then stops the run. (Each Docker command inside the run also has its own 30-minute limit. Hitting one of those is recorded as `failed` without a reason.) The process gets no chance to update its receipt, so `last-attempt.json` still says `"status": "running"` while the unit is no longer active, and `Result` is `timeout`. The run's own cleanup does not happen either. A `nixos-recovery-*` work folder under `/var/lib/nixos-recovery`, a `nixos-recovery-holder-*` container and the run's local image tag may remain. The folder holds private data, and it counts towards the disk limit, so the next run can fail the disk check. Do not remove these by hand from this runbook. Report them to the owner of the host and the capture code, who decides what is cleared. If runs keep reaching the hour, raise it with the same owner. Do not change the limit on the host.
+
+**4. Retries and a run by hand.** After a failure, systemd retries every 15 minutes (`RestartSec=15min`). It allows 3 starts in 2 hours (`StartLimitBurst=3`, `StartLimitIntervalSec=2h`): the first run and two retries. After that the unit stays failed until the next daily run at 03:17 UTC. The limit only stops quick failures. A run that times out takes an hour plus the 15-minute wait, so at most two starts fall in any 2 hours, and retries can go on all day, each loading the host for an hour. To stop them, run `sudo systemctl stop nixos-recovery.service` (see [stop containers](runbooks/EMERGENCY-DISABLE.md#6-stop-containers)). Once you have fixed the cause, start a run by hand:
+
+```bash
+sudo systemctl reset-failed nixos-recovery.service   # clears the start limit
+sudo systemctl start nixos-recovery.service          # waits until the run ends, up to an hour
+sudo cat /var/lib/nixos-recovery/last-success.json   # completion time and manifest digest must be new
+```
+
+Do not delete images, volumes, containers or backup tags to make room, and do not run a prune command. The [hard rules](runbooks/EMERGENCY-DISABLE.md#hard-rules) forbid `docker system prune` and every image or volume prune.
+
 ## Restore on a replacement VPS
 
 Install Docker/Compose and sign in to the private repository. Select a successful **manifest digest** from the receipt. Use a new empty host destination and keep any old working system intact. These commands extract only; they do not start bots:
