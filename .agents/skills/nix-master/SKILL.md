@@ -38,4 +38,6 @@ You own one issue from start to verified outcome. A workflow claims the issue be
 | `founder_task` | Only a person can do the next step | `question` (the exact task), `summary` |
 | `blocked` | You cannot continue, and none of the above fits | `summary` with what you tried |
 
+Before you return, wait for every local check, review and command you started. The workflow acts only on what you return and cannot see work that is still running. Never return `blocked` because something is still running. CI on the pull request is the workflow's job.
+
 Report what happened. A failed or skipped check is a result, so name it.
