@@ -46,7 +46,7 @@ Recorded 2026-12-15 on the tracking issue thread:
 11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): the metric is how often the founder corrects agents, read from past sessions. Loop PRs auto-merge on green required CI and are undone if the correction returns. This replaced coding evals as the judge later on 2026-12-15. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is separate from the AI Engineer strategy review.
 12. Gate A1 approved on 2026-12-15. O1, O2, O4, O5 and O7 as recommended. O6: venture isolation comes from a knowledge base in each venture's own repository, so GitHub repository access is the boundary.
 13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
-14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Cut CI minutes first, then add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). All ventures use one [knowledge base template](venture-kb.md).
+14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). Work inside a venture repository is done by that venture's own subagent, not by this refactor. All ventures use one [knowledge base template](venture-kb.md).
 
 ### Outside evidence
 
@@ -174,11 +174,11 @@ workflow → question in the T3 app → founder answer → workflow continues.
 | --- | --- | --- |
 | Trigger | native | `webhook("github")`. T3 drops a repeated `X-GitHub-Delivery` (T20) |
 | `check` | code | Verifies the GitHub HMAC signature (W1). Accepts only `issues` events (`opened`, or `labeled` with `agent`) in listed repos from insiders. Checks the repository against the allowlist and that the issue number is an integer before it builds the brief. Skips everything else |
-| `claim` | code | Adds `status:in-progress`, adds the issue to the org Project and comments with the run link. Keyed on the run ID |
+| `claim` | code | Adds `status:in-progress`, and comments with the run ID. A second run for the same issue waits for the first, then ends if the issue is closed or no longer labelled `agent`, or if another unfinished run already owns it. The org Project adds labelled issues with its built-in auto-add workflow, set up at A2 |
 | `work` | agent (`agent.try`) | The master agent in Auto mode (O2) in a worktree. It reads `AGENTS.md` and its skills, recalls Hindsight and may delegate workers. It opens a PR that closes the issue and returns the PR and any human question. `agent.try` returns a failure as data instead of pausing the run |
 | `human` | native `ask` | Only when needed: one question with a push notification, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
 | `validate` | native wait | Waits for the PR's checks (T19). On failure an `agent.try` fix step runs, at most twice |
-| `deliver` | code, native wait | Turns on squash auto-merge for low and medium tier. For high tier, asks with a link to the environment approval, then waits for the merge (T19) |
+| `deliver` | code, native wait | Checks the PR on GitHub, turns on squash auto-merge and waits for the merge (T19). Updates the branch when it is behind. When a job waits for `founder-approval`, it asks one question with a link to the PR. Approving on GitHub closes the question, rejecting blocks the issue, and "drop" closes the PR |
 | `report` | code | Final comment with the outcome and evidence links. The agent retains one lesson in Hindsight |
 | `blocked` | code | Runs when an `agent.try` step fails or the fix attempts run out. It labels the issue `status:blocked`, comments with the reason and the run link, and asks one question: retry or drop. A step that still pauses the run shows under "Needs you" in T3 and sends a mobile push (T11). `onEnd` is not used for this, because it does not run when a run pauses |
 
@@ -191,7 +191,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 3. A run that needs a decision asks one question with a push notification, and the answer resumes it. A run that needs the founder to do something creates exactly one Todoist task.
 4. A high-tier PR cannot merge until the founder approves the environment.
 5. Hindsight shows a recalled and a retained memory from the run.
-6. The same delivery sent twice starts one run. A delivery with a bad signature starts none.
+6. The same delivery sent twice starts one run. A delivery with a bad signature starts no agent and changes nothing.
 7. An outsider's issue is labelled `triage` and never executed.
 8. A failed step is visible on the issue, in T3 and in a push notification, and it resumes cleanly after the fix.
 9. A T3 restart in the middle of a run continues the run without repeating side effects.
@@ -218,7 +218,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 | C4 | Labels `agent`, `status:in-progress`, `status:blocked`, `needs:human` and `triage` in each repo | G1 |
 | C5 | One org Project as the operations view | G11 |
 | C6 | Environment `founder-approval` with the founder as required reviewer, attached to the `high-stakes` job (a one-line CI change) | G13, R6 |
-| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on each bank before its first retain | M1, M7, M10 |
+| C7 | Hindsight MCP on, tool allowlist, Memory Defense set on every new bank by `HINDSIGHT_API_DEFAULT_BANK_TEMPLATE` | M1, M7, M10 |
 | C8 | Mount the approval spool into T3, as Hermes has it, for founder tasks only | R5 |
 | C9 | Auto runtime mode for workflow agent steps | T10, T15 |
 | C10 | Squash auto-merge on green CI for low and medium tier | – |
@@ -227,7 +227,7 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 
 | ID | Code | Why no native piece fits |
 | --- | --- | --- |
-| N1 | Workflow definitions `issue-to-outcome` (about 150 lines) and `health` (about 40 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
+| N1 | Workflow definitions `issue-to-outcome` (about 330 lines), `health` (about 50 lines) and one shared helper (about 35 lines) | A workflow is how T3 is programmed. These are definitions, not a service |
 | N2 | The `nix-master` skill (instructions, not code) | No master agent definition exists outside Hermes |
 | N3 | Rebase the nightly recovery capture off the Hermes image and verify one restore | The capture is built on the Hermes image and refuses to run without it (R4) |
 | N4 | One rule in the existing `scripts/verify.py` that fails on any committed `CLAUDE*.md` | A stray file silently disables `AGENTS.md` for Claude Code (HD1a) |
@@ -304,10 +304,10 @@ Effort is in focused agent working days, excluding the founder's approval time. 
 | --- | --- | --- |
 | M0 | Audit and plan (this document) | done |
 | M1 | **Vertical slice.** Run the capability tests on a scratch T3 v0.1.16 on the Mac (1). Write `nix-master` and this repo's `AGENTS.md` (0.5). Write both workflows (1.5). Configure Hindsight MCP (0.5). Go live through gate A2 (0.5). Record the acceptance runs on production (1) | 5 |
-| M2 | **Context.** `AGENTS.md` in each venture repo, `CLAUDE.md` removed, skills moved, the verify rule (E2, N4), and `kb/` from the [template](venture-kb.md) | 1.5 |
+| M2 | **Context.** In this repo: `AGENTS.md`, skills moved, the verify rule (E2, N4). In each venture: a handoff, one subagent and one PR per venture repository, for `AGENTS.md`, no `CLAUDE.md`, and `kb/` from the [template](venture-kb.md). Algua and MeaBeclick first. Pulse, dsio and gaitid when each is next active | 1.5 |
 | M3 | **Hermes removal.** Export (0.5). Recovery rebase and one restore (1). Delete Hermes from Compose, the applier, tests and docs (2). Revoke credentials and verify (0.5) | 4 |
-| M4 | **Private ventures.** Cut CI minutes in MeaBeclick and Algua (1, can start now). A self-hosted runner on Hetzner (1). The first venture goes private (0.5). See [below](#private-ventures-m4) | 2.5 |
-| | **Total** | **13** |
+| M4 | **Private ventures.** A self-hosted runner on Hetzner (1). The first venture goes private (0.5). CI changes inside a venture repo belong to that venture. See [below](#private-ventures-m4) | 1.5 |
+| | **Total** | **12** |
 
 The old plan's 25.5 days dropped to 10 on 2026-12-15, before the knowledge base template and M4 were added, for these reasons:
 
@@ -335,9 +335,9 @@ The detailed design is [self-improvement.md](self-improvement.md). The founder a
 
 ### Private ventures (M4)
 
-The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. At that rate, private repositories on the Free plan would cost about $130 a month beyond the 2,000 included minutes. That assumes the second half of the month matches the first, and it is before the cuts in step 1.
+The constraint is cost. In the first half of December 2026 the organization used about 11,800 Linux minutes, free because the repositories are public. Since then Algua's CI fell from about 24 minutes a run to about 1, because its stock platform was removed. MeaBeclick is now almost all of the use, at about 3,550 minutes a week. As a private repository on the Free plan it would cost about $80 a month beyond the 2,000 included minutes.
 
-1. **Cut minutes now.** Cancel superseded runs, skip jobs whose files did not change, and cache dependencies in MeaBeclick and Algua. This needs no purchase and no approval.
+1. **Cutting minutes is each venture's own decision.** MeaBeclick can save about 590 minutes a week by not repeating on `main` the tests that its pull request run passed on the same files. The branch `ci/skip-duplicate-main-tests` in that repository holds the change. Its PR #321 was closed unmerged.
 2. **Add a self-hosted runner** once the Hetzner host exists. Self-hosted minutes are free (G17). It serves private repositories only, because a public repository would let a fork's pull request run code on the host. Each job runs in its own throwaway container or VM, with no access to T3's volumes or credentials.
 3. **Make one venture private at a time.** Each change of visibility is asked separately (A4).
 
@@ -352,7 +352,7 @@ Four gates. Each gate is one decision over a checklist. Each item names its roll
 | Gate | When | What it authorizes | Rollback |
 | --- | --- | --- | --- |
 | **A1** | Now | This plan. M1 build work on a scratch T3 on the Mac: its own volume, new login sessions of your own accounts, never a production credential or mount. For the M1 tests only: one new public, empty scratch repo (on the Free plan, environment reviewers work only in public repos, G13), a fine-grained token limited to it that expires within 7 days, one webhook with a test secret on it, and a T3 Connect sign-in for the scratch T3. All are revoked or removed when M1 ends. M2 PRs in every repo. Routine PRs merging on green CI under the normal risk tiers. Writing sanitized content to public repos, and sensitive content to the knowledgebase | Stop; close the PRs; revoke the test token, delete the test webhook, sign the scratch T3 out of Connect, delete the scratch container |
-| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token. C6 the founder environment. C7 Hindsight MCP and its bank-config API for Memory Defense. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
+| **A2** | End of the M1 tests, before go-live | E1 upgrade with a restart of production T3. C1 Workflows. C2 T3 Connect. C3 the webhook and its secret. E3 the scoped token, checked with read-only calls that it cannot reach a repository outside its list. C6 the founder environment. C7 Hindsight MCP with the Memory Defense template, and one policy update on each existing bank. C8 the spool mount. C9 Auto mode. Hermes keeps running in parallel | Re-pin v0.1.11. Turn Connect and Workflows off. Delete the webhook. Restore the previous `gh` login. Detach the environment. Turn Hindsight MCP off. Unmount the spool |
 | **A3** | After 7 clean days of the slice and a passing export count check | E4 export into the repos. Stopping and deleting Hermes and Twenty. Stopping the Mac gateway. Revoking every Hermes-held credential, from the inventory in the private register. Switching recovery to the rebased image. Deleting Hermes state after a verified restore of its final backup | Start the containers again from the final backup image. Re-issue credentials |
 | **A4** | Before the first venture goes private | The plan upgrade and the replacement for the environment approval from O8, the runner on the Hetzner host, and the change of visibility. Each later venture is asked on its own | Make the repository public again. Remove the runner. Downgrade the plan |
 
@@ -371,7 +371,7 @@ These run on the scratch T3 at the start of M1. The slice uses nothing below unt
 | T2d | `t3 up --connect` on the headless host, with offline holding | Tailscale Funnel limited to the hooks path (X3) |
 | R3 | The repo `AGENTS.md` reaches a workflow agent step | `nix-master` carries the rules (R1) |
 | HD1c | `~/.claude/CLAUDE.md` in the T3 home leaves the repo `AGENTS.md` active | Change the kit's link before any `CLAUDE.md` is removed |
-| M10a | Setting Memory Defense needs the bank-config API | Enable it at A2 |
+| M10a (passed) | Memory Defense is set without the agent-editable bank-config API | Not needed: the default bank template sets it on new banks |
 | R5 | The T3 user can write a spool request | Founder tasks stay manual until it passes |
 | T21 | `ask` sends a push, and its answer resumes the run after a server restart | The spool request with a status loop (TD7, TD9) |
 
@@ -385,7 +385,8 @@ Security findings are in the private register named at the top. Operational risk
 | A merge to `main` deploys at once | Risk tiers. High-tier changes wait for your environment approval (C6) |
 | The T3 upgrade breaks the live Hermes-to-T3 path before removal | A2 includes a read-back of Hermes's T3 connection. Roll back the pin on failure |
 | Restart recovery repeats a side effect | Workflow steps are journaled (T17). Every external write is keyed on the run ID |
-| An autonomous loop creates work without bound | A workflow concurrency cap. Disabling the workflow file stops all runs |
+| An autonomous loop creates work without bound | At most two agent steps run at once, over all runs. A run that waits for a person holds no place. Turning Workflows off in the T3 settings pauses every run, and `t3 workflow cancel` ends one |
+| A high-risk PR in this repo is reviewed and asked about again when `main` moves | CI ties the review line to the exact head, and a branch update makes a new head. Accepted for now: it costs one review and one more question. Changing that check needs its own founder decision |
 | The Hetzner cutover overlaps the removal | Decision O4 |
 | A venture goes private and loses its ruleset without anyone noticing | Visibility changes only at A4, after O8 and a read-back of the ruleset |
 | Too many skills dilute behaviour | A skill added by the loop targets one repeated correction, and is removed if that correction does not drop |
@@ -397,7 +398,7 @@ Decided on 2026-12-15: O1 to O5 and O7 as recommended, and O6 as changed by the 
 | ID | Decision | Recommendation | Why | Consequence |
 | --- | --- | --- | --- | --- |
 | O1 | Webhook ingress | T3 Connect | Native, one command. It adds offline holding of deliveries and push notifications for failures | T3 becomes reachable through the T3 project's managed tunnel, behind T3's own sign-in. The alternative, Tailscale Funnel limited to the hooks path, exposes less but has no offline holding or push |
-| O2 | Runtime mode for unattended agent steps | Auto, after the T15 test | Supervised would stall unattended runs. Full access removes the provider's own command review | Some risky commands are refused and the run asks you in the T3 app |
+| O2 | Runtime mode for unattended agent steps | Auto, after the T15 test | Supervised would stall unattended runs. Full access removes the provider's own command review The T15 test ran unattended without a refusal, so Auto is a convenience and not a boundary. The token, the ruleset and the environment are the boundary |
 | O3 (decided) | Where you answer workflow decisions, and where you approve a high-risk merge | Answer decisions in the T3 app: a native workflow question with a push notification. Keep Todoist for tasks you must do yourself. A high-risk merge is approved on GitHub, through the link in the T3 question | Native `ask` needs no request file or polling loop. An answer inside T3 steers the run but enforces nothing. GitHub's environment approval does | A high-risk merge takes one extra tap, from the T3 question to GitHub. Todoist holds only real human tasks |
 | O4 | Hermes removal before or after the Hetzner cutover | Before | The new host never runs Hermes, so there is less to migrate | The slice must be live soon enough to leave 7 clean days before the cutover. If it is not, migrate Hermes as it is and remove it afterwards |
 | O5 | The local NixKit pre-push gate passes only a review with zero findings | Change the gate to the severity rule in Governance | The rule you set should hold for every push | A change in the kit repo. Until then, pushes use a bounded independent review and say so in the PR |

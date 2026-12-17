@@ -12,7 +12,7 @@ The template is [`templates/venture-kb/`](../../templates/venture-kb/README.md).
 
 ## Ventures that already have one
 
-Algua (`algua-kb/`), MeaBeclick (`mea-beclick-kb/`) and Pulse (`pulse-kb/`) already have a knowledge base. Their milestone M2 PR moves it to `kb/` with `git mv`, updates references, and adds the missing README, charter and front matter. No venture ends up with two. Pulse has more than 40 notes with their own schema, so it moves when the venture is next active.
+Algua (`algua-kb/`), MeaBeclick (`mea-beclick-kb/`) and Pulse (`pulse-kb/`) already have a knowledge base. Their milestone M2 PR, made by the venture's own subagent, moves it to `kb/` with `git mv`, updates references, and adds the missing README, charter and front matter. No venture ends up with two knowledge bases, but a file that running code reads by its old path stays there until that code changes. Pulse has more than 40 notes with their own schema, so it moves when the venture is next active.
 
 ## Check it
 

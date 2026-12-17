@@ -6,8 +6,8 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 - **Phase 0 revised on 2026-12-15** for the founder's decisions (listed at the top of [plan.md](plan.md#founder-decisions-this-plan-follows)). **Gate A1 approved on 2026-12-15.** O1, O2, O4, O5 and O7 were accepted as recommended. O6 was changed: venture knowledge bases. O3 was approved later that day, with the `kb/` template and the decision to stay on GitHub. **Open:** O8, on what guards merges in a private venture. It blocks only M4 step 3.
 - **Tracking issue:** [its-nix/os#191](https://github.com/its-nix/os/issues/191).
-- **Branch:** `refactor/phase-0-audit` in its own worktree (`os-wt-refactor`): one commit on `origin/main` `e1d9d87` (which includes the 8a.1 eval runner, #195). The draft PR is found with `gh pr list --repo its-nix/os --head refactor/phase-0-audit`.
-- **Self-improvement design:** [self-improvement.md](self-improvement.md), updated for this plan. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
+- **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is in progress** on branch `refactor/m1-slice`, in the worktree `os-wt-refactor`. Its draft PR is #197.
+- **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
 - **Nothing live was changed.** No service, credential, Todoist project, Drive file or permission was touched. All live reads were read-only.
 
@@ -28,12 +28,33 @@ Only O8 is open: see [plan.md](plan.md#open-decisions). O1–O8 each record the 
 
 ## Next steps
 
-1. M4 step 1, any time: cut CI minutes in MeaBeclick and Algua. One PR per repository.
-2. M1 on a new branch `refactor/m1-slice`. Build a scratch T3 v0.1.16 on the Mac with its own volume and no production credential. Run tests W1–W3, T15, T21, T2d, R3, HD1c, M10a and R5, and record the results here. Then write `nix-master`, this repo's `AGENTS.md` and both workflows, and ask for gate A2.
-3. M2 alongside M1: `AGENTS.md` in each venture repo, `CLAUDE.md` removed after the HD1c test passes, skills moved, the verify rule, and `kb/` from the [template](venture-kb.md).
+1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
+2. M1 on `refactor/m1-slice` (PR #197). Both workflows, `nix-master` and the root `AGENTS.md` are written, and they run on a scratch T3 v0.1.16 against the test repository `its-nix/t3-slice-scratch`. Results: [M1 slice results](#m1-slice-results). Left to do:
+   - The founder rejects PR #21 in the test repository on GitHub, and signs in to T3 Connect for T2d, the push half of T21 and a real GitHub webhook. These results go into the A2 PR.
+   - The A2 PR: mounts for the workflows, hook key, spool and health file, a network path from T3 to Hindsight, and the `founder-approval` environment on `high-stakes`. Then gate A2.
+   - Cleanup: delete the test repository, the scratch container with its volumes and image, and sign out of Connect. The founder revokes the test token.
+3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, run by a companion thread: the weekly correction count in private state on the founder's Mac. Judge the first fix, the plain-writing rule, from 2026-12-30. The coding evals are parked. Phase 8b starts after M1.
 5. M3 after 7 clean days of the slice: gate A3.
 6. M4 steps 2 and 3 after the Hetzner host exists and O8 is decided: gate A4.
+
+## M1 slice results
+
+Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are the acceptance criteria in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run).
+
+| # | Result |
+| --- | --- |
+| 1 | Passed: issue to merged PR in about 2 minutes with no founder action |
+| 2 | Passed for labels, comments and the closed issue. The org Project is configured at A2 |
+| 3 | Passed for the question, and for one worker-valid founder task whose "done" status (simulated) resumed the run to a merged PR. The push needs T3 Connect |
+| 4 | Passed: the PR was held, auto-merge waited, the agent token got 403 on an approval, and the PR merged within a minute of the founder's approval. The founder approved in chat, and the thread submitted it on GitHub. A rejection on GitHub is not tested yet: PR #21 in the test repository is held for it |
+| 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
+| 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second run for an issue does no work: it waits for the first, or ends at once when the first is paused |
+| 7 | Passed: an outsider's issue got `triage` and never ran. The outsider was simulated in the payload |
+| 8 | Passed: after two failed fixes the issue was blocked with its reason and one retry-or-drop question. "Drop" closed the PR and "retry" delivered a new one |
+| 9 | Passed: T3 restarted during two agent steps, and no step ran twice. Later the host went down for about 5 hours with three runs waiting, and all three continued |
+
+Found and fixed on the way: a run that waits for a person must not hold one of the two agent places, and an approval counts for one CI run, so the branch is updated before and while the founder is asked. GPT-6.3 Astra reviewed the change in two rounds plus a check of the last fixes. All high findings are fixed.
 
 ## Decisions
 
@@ -44,10 +65,11 @@ Engineering calls made without escalation.
 | 2026-12-15 | **Founder:** gate A1 approved. O1 T3 Connect, O2 Auto mode, O4 remove Hermes before the Hetzner cutover, O5 change the NixKit gate, O7 leave venture product runtimes | "Agree with everything else" on the tracking thread |
 | 2026-12-15 | **Founder (O6):** venture isolation through a knowledge base in each venture's own repository | GitHub repository access is the boundary. Agent threads stay shared until each venture gets its own T3 environment |
 | 2026-12-15 | **Founder (O3):** answer decisions in the T3 app, approve high-risk merges on GitHub, keep Todoist for founder-only tasks | Native `ask` replaces the request file and polling loop for decisions |
-| 2026-12-15 | **Founder:** stay on GitHub. Cut CI minutes, then a self-hosted runner on Hetzner, then private ventures one at a time (M4) | Another forge loses T3 auto-merge and adds a production service. Going private at today's CI use would cost about $130 a month |
+| 2026-12-15 | **Founder:** stay on GitHub. A self-hosted runner on Hetzner, then private ventures one at a time (M4) | Another forge loses T3 auto-merge and adds a production service. Going private would cost about $130 a month at the use measured then, and about $80 after Algua's CI shrank |
 | 2026-12-15 | **Founder:** one `kb/` template for all ventures. While a venture is public, its sensitive notes go in the private knowledgebase under `ventures/<name>/` | This replaces the private companion repository proposed under O6. See [venture-kb.md](venture-kb.md) |
 | 2026-12-15 | The template uses the knowledgebase's real front matter (`type`, `validity`, `owner`, `created`, `updated`, `sources`) | The proposal named other fields by mistake. With the real ones, the existing validator passes the template unchanged |
 | 2026-12-15 | No venture goes private before O8 | On the Free plan private repositories lose the ruleset, auto-merge and environment reviewers (G13, G18). This was found after the founder approved the order |
+| 2026-12-15 | **Founder:** work inside a venture repository goes to that venture's own subagent. This thread works on this repo and the knowledgebase only | The refactor thread had opened CI PRs in Algua (#902) and MeaBeclick (#321). Both were closed unmerged |
 | 2026-12-15 | The fixture builder moved from a `.sh` file into the evidence page | It is a local test helper, not runtime code. As a `.sh` file it made this docs-only PR medium-risk, which needs an attestation the NixKit gate could not produce |
 | 2026-12-14 | **Founder (A13):** evals are seeded from real Algua and MeaBeclick work. Loop PRs auto-merge on green required CI plus a non-regressing eval, with no founder approval | Every loop change is revertible. Recorded in [self-improvement.md](self-improvement.md) |
 | 2026-12-15 | **Founder:** split Phase 8 into 8a (eval runner, seed corpus from merged venture PRs, baseline and threshold), which runs now in parallel, and 8b (the loop), which waits for the slice | Measuring needs neither Hermes nor the slice. Venture PRs rarely link issues (algua 5 of 200, meabeclick 0), so eval tasks are written from the PRs |
