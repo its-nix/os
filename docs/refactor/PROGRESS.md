@@ -9,7 +9,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 - **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on, one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (the first production push did not arrive), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
 
 ## Done
 
@@ -30,7 +30,7 @@ Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
-   - Line 1: answer the retry question on #206 with "retry". The new attempt finds open PR #207, returns it, and the workflow merges it on green CI. Then run lines 2 to 9 on real issues.
+   - Lines 1, 3 and 4 have production runs, with two failures to fix: the push notification and the stale check (see the follow-ups). Run lines 2 and 5 to 9 on real issues next.
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
@@ -91,12 +91,20 @@ Production, 2026-12-17. The numbers are the [acceptance](plan.md#acceptance-the-
 | Memory (line 5, in part) | A Claude thread retained a note, and a Codex thread recalled it. Hindsight's real extraction ran. The `${VAR}` header works for Codex too |
 | T3 Connect | Signed in from the device link. In a container the service setup step fails by design. A T3 restart then provisioned the link and the tunnel. Push notifications are on |
 | Webhook | GitHub's ping reached the workflow through the relay and was skipped as "not an issue event" |
-| Line 1 | #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. The workflow's retry-or-drop question on #206 is still open |
+| Line 1 | **Passed on 2026-12-18.** #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. After "retry" the new attempt continued #207, and the workflow merged it on green CI (`638a81c`, 11:55 UTC). #206 closed |
+| Founder's app | The app did not show the server's workflows, because it was connected only to the founder's Mac. The founder linked the server on 2026-12-18 with approval-required access. The Workflows menu entry still did not appear, but a link to `/workflows?env=<id>&run=<id>` opened the run |
+| Line 2, in part | Labels and comments worked on #206 and #209: `status:in-progress`, `needs:human` and one comment per step. The org Project is still to do |
+| Line 3 | **Question passed:** on #209 the agent asked which deploy time limit to use, and the founder answered "30 minutes" in the app through T3 Connect. **Founder task passed, for real:** GitHub refused the agent's push, because the token cannot change files under `.github/workflows/`. The agent filed a Todoist task instead of working around it, and the run resumed when the founder ticked it done. **Push notification failed:** nothing reached the founder's phone, and the server logged no send |
+| Line 4, in part | **Passed for the gate:** PR #210 changes a CI file, so `high-stakes` waited for the founder, who approved it on GitHub. The workflow merged it (`bc414b9`, 23:07 UTC) and #209 closed. **Failed for the question:** the workflow's approval question never appeared. GitHub still listed the failed `verify` from a run that a later run had replaced, so the workflow read the PR as failing and sent the agent again. The agent then filed a second Todoist task asking for the approval. That task was ticked done after the merge, and the run completed |
+| Fix path | The first description of PR #210 lacked two required sections, so `risk` failed. The workflow sent the agent back, and the agent fixed the description without a new commit |
 
 Follow-ups:
 
-- An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill by the PR that adds this section.
-- The `deploy` job's 15-minute limit is too short on this host when the T3 image is rebuilt. Changing it is a CI change.
+- An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill (#208).
+- The `deploy` job's 15-minute limit was too short on this host when the T3 image is rebuilt. Raised to 30 minutes, the founder's choice (#210).
+- The workflow must read only the newest run of each check, so that a replaced failure does not count. This changes `deploy/t3/workflows/`, which is high risk.
+- Find out why no push notification reached the founder's phone. Check first whether a workflow question sends a push at v0.1.16, and whether the phone app shows workflows.
+- Write down how to see the server's workflows in the app: link the server, then open `/workflows` with its environment id.
 - The cutover runbook predates T3 Connect and the webhook. Add a step for each: sign in again on the new host, then check the hook address.
 - The host was short of CPU for much of the day, because the provider limited it while other work ran. That slows every agent check and the deploy.
 
@@ -106,6 +114,8 @@ Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-18 | **Founder:** the production `gh` token keeps no Workflows permission. A change under `.github/workflows/` is pushed from the founder's machine, as the agent's exact commit, and still needs the founder's approval on GitHub | Agents cannot change CI on their own. Such changes are rare, and each one reaches the founder anyway. The pushed PR still needs every required section and its `Independent-review` line |
+| 2026-12-18 | **Founder:** link the production T3 to the founder's app with approval-required access | The founder answers workflow questions in the app (O3). The app shows only machines it is linked to |
 | 2026-12-17 | **Founder:** remove the unused Paperclip image from the host | It blocked the backup on the disk limit. The backup opens it only when the archived Paperclip state changes, and then pulls the pinned digest |
 | 2026-12-17 | **Founder:** leave the Algua job alone and hold go-live until the host is free | Venture work belongs to the venture. A backup ran as soon as the job had ended |
 | 2026-12-17 | **Founder:** add Issues write to the production `gh` token | The workflow comments on issues and sets their labels. Nothing else changed |
