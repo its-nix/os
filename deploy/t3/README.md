@@ -22,6 +22,7 @@ Mounted by the deployment, all read-only except the outbox:
 | --- | --- |
 | `/workflows` | The reviewed workflows from [`workflows/`](workflows/). T3 reloads a changed file without a restart; a change under `lib/` needs one |
 | `/run/nix-hook/github-key` | The webhook key, generated once by the deployment and readable by T3 only |
+| `/run/nix-hook/discord-webhook` | Optional. The address of the founder's Discord channel webhook, placed by hand on the host as `t3-hook/discord-webhook`, owned by the T3 user, mode 0400. The deployment leaves it alone. Only the form `https://discord.com/api/webhooks/<id>/<token>` is used; any other text is skipped. A failed post is not retried, and the step result records it. Without the file, workflow questions still appear in the app, with no phone notice. The `health` workflow does not use it. Copy it when moving hosts |
 | `/run/nix-health/health.json` | The health snapshot the `health` workflow reads |
 | `/run/nix-approvals-outbox` | Write-only requests for founder tasks. The host worker checks them and creates the Todoist task |
 | `/run/nix-approvals-status` | The worker's answers |

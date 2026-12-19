@@ -10,6 +10,7 @@ const { pullRequests, WebhookRequest } = T3;
 const env = (name: string, fallback: string) => process.env[name] ?? fallback;
 const CONFIG = env("NIX_WORKFLOW_REPOS", "/workflows/config/repos.json");
 const HOOK_KEY = env("NIX_GITHUB_HOOK_KEY_FILE", "/run/nix-hook/github-key");
+const DISCORD = env("NIX_DISCORD_WEBHOOK_FILE", "/run/nix-hook/discord-webhook");
 const INSIDERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 const TURNS = 6; // agent turns for one attempt: questions, founder tasks and fixes together
 const FIXES = 2; // of those, turns spent on failing checks
@@ -49,6 +50,29 @@ const attempt = <A>(body: () => Promise<A>) =>
 const RETRY = { times: 3, schedule: Schedule.exponential("2 seconds") };
 const code = <A>(name: string, returns: Schema.Schema<A>, body: () => Promise<A>) =>
   step(name, { returns, retry: RETRY }, attempt(body));
+
+// T3 sends no push for a workflow question (capabilities T21b), so a Discord webhook tells the
+// founder. The text is fixed: nothing an agent writes reaches Discord, and nobody is mentioned.
+// A missing or failing webhook never holds up the question. The step records what happened.
+const notify = async (text: string): Promise<string> => {
+  const { readFile } = await import("node:fs/promises");
+  let url: string;
+  try {
+    url = (await readFile(DISCORD, "utf8")).trim();
+  } catch {
+    return "skipped: no webhook file";
+  }
+  if (!/^https:\/\/discord\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url)) return "skipped: not a Discord webhook address";
+  try {
+    const res = await fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }),
+    });
+    return res.ok ? "sent" : `failed: HTTP ${res.status}`;
+  } catch (error) {
+    return `failed: ${String(error).slice(0, 100)}`;
+  }
+};
 
 // A step can run twice after a crash, so a comment carries a marker and is posted once.
 const comment = async (repo: string, number: number, key: string, body: string) => {
@@ -175,6 +199,9 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
       await label(repo, number, add, remove);
     });
 
+  const ping = (name: string, what: string) =>
+    step(name, { returns: Schema.String }, attempt(() => notify(`${repo}#${number} needs you: ${what} Answer in the T3 app, under Workflows, Needs you. ${issue}`)));
+
   const delivered = Effect.fn(function* (url: string, summary: string) {
     yield* say("merged", `Merged: ${url}\n\n${summary}`, [], ["status:in-progress", "status:blocked", "needs:human"]);
     return { outcome: "merged", url };
@@ -205,6 +232,7 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
 
       if (work.outcome === "question") {
         const choices = [...new Set((work.choices ?? []).map((c) => c.trim()).filter(Boolean))].slice(0, 4);
+        yield* ping(`ping-decide-${at}`, "the agent has a question.");
         const answer = yield* ask(`decide-${at}`, {
           title: (work.question ?? work.summary).slice(0, 300), kind: "decision",
           choices: choices.length > 1 ? choices : ["yes", "no"], data: { summary: work.summary },
@@ -259,6 +287,7 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
 
         // One question, however often the branch is updated while it waits. Only GitHub's answer merges.
         const name = `approve-${at}-${look}`;
+        yield* ping(`ping-${name}`, `a high-risk change to approve on GitHub, ${url}.`);
         const [answered, seen] = yield* Effect.all([
           Effect.gen(function* () {
             const said = yield* ask(name, {
@@ -303,6 +332,7 @@ const deliver = Effect.fn(function* (job: typeof Checked.Type, runId: string) {
     if (open && (yield* code(`disarm-${round}`, Schema.Boolean, () => disarm(open)))) return yield* delivered(open, why);
     yield* say(`blocked-${round}`, `Blocked: ${why}`, ["status:blocked"], ["status:in-progress"]);
     if (!dropped) {
+      yield* ping(`ping-retry-${round}`, "the work is blocked. Retry or drop?");
       const next = yield* ask(`retry-${round}`, {
         title: `${repo}#${number} is blocked. Retry?`, kind: "blocked", choices: ["retry", "drop"],
         data: { why }, links: [{ label: `${repo}#${number}`, url: issue }],

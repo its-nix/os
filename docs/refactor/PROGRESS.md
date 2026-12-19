@@ -9,7 +9,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 - **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (the first production push did not arrive), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
 
 ## Done
 
@@ -30,7 +30,7 @@ Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
-   - Lines 1, 3 and 4 have production runs. The stale check is fixed. The push notification still fails (see the follow-ups). Run lines 2 and 5 to 9 on real issues next.
+   - Lines 1, 3 and 4 have production runs. The stale check is fixed, and questions now send a Discord message. Check that message on the next real question. Run lines 2 and 5 to 9 on real issues next.
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
@@ -48,7 +48,7 @@ Scratch T3 v0.1.16 with locally signed deliveries, 2026-12-15. The numbers are t
 | --- | --- |
 | 1 | Passed: issue to merged PR in about 2 minutes with no founder action |
 | 2 | Passed for labels, comments and the closed issue. The org Project is configured at A2 |
-| 3 | Passed for the question, and for one worker-valid founder task whose "done" status (simulated) resumed the run to a merged PR. The push needs T3 Connect |
+| 3 | Passed for the question, and for one worker-valid founder task whose "done" status (simulated) resumed the run to a merged PR. A question sends no push (T21b); a Discord message does that since 2026-12-19 |
 | 4 | Passed: the PR was held, auto-merge waited, the agent token got 403 on an approval, and the PR merged within a minute of the founder's approval. The founder approved in chat, and the thread submitted it on GitHub. A rejection on GitHub is not tested yet: PR #21 in the test repository is held for it |
 | 5 | Hindsight redaction and key check passed on their own (M10a). Recall and retain from a run are checked at A2 |
 | 6 | Passed: a duplicate delivery started one run. A bad signature gives a skipped run that starts no agent and changes nothing on GitHub. A second run for an issue does no work: it waits for the first, or ends at once when the first is paused |
@@ -77,7 +77,7 @@ Done on 2026-12-17, except the org Project in step 6 and the acceptance list in 
 4. Read back: both containers healthy, and Hermes still reaches T3 (`hermes mcp test t3`).
 5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows and `company-memory`. Check recall and retain from one Claude and one Codex thread.
 6. The founder signs in to T3 Connect. Add the webhook on `its-nix/os` with the key from the host. Create the labels and the org Project with auto-add.
-7. Run the acceptance list in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) on real issues, with a push notification among them.
+7. Run the acceptance list in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) on real issues, with a Discord notice among them.
 
 ## Go-live results
 
@@ -103,7 +103,7 @@ Follow-ups:
 - An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill (#208).
 - The `deploy` job's 15-minute limit was too short on this host when the T3 image is rebuilt. Raised to 30 minutes, the founder's choice (#210).
 - The workflow must read only the newest run of each check, so that a replaced failure does not count. Fixed by the PR that changes this line: for each CI workflow it keeps only the checks of the newest run.
-- Find out why no push notification reached the founder's phone. Check first whether a workflow question sends a push at v0.1.16, and whether the phone app shows workflows.
+- No push notification reached the founder's phone, because T3 v0.1.16 sends none for a workflow question (capabilities T21b). A GitHub mention would not notify either, since the server posts as the founder's own account. Todoist reminders need a paid plan. Fixed by the PR that changes this line: a fixed Discord message before each question, the founder's choice.
 - Write down how to see the server's workflows in the app: link the server, then open `/workflows` with its environment id.
 - The cutover runbook predates T3 Connect and the webhook. Add a step for each: sign in again on the new host, then check the hook address.
 - The host was short of CPU for much of the day, because the provider limited it while other work ran. That slows every agent check and the deploy.
@@ -114,6 +114,7 @@ Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-19 | **Founder:** workflow questions reach the phone through a Discord webhook in the company channel | T3 sends no push for a workflow question, a mention from the founder's own account notifies nobody, and Todoist reminders need a paid plan. A webhook is one secret address and no bot. The message text is fixed, so no agent text reaches Discord |
 | 2026-12-18 | **Founder:** the production `gh` token keeps no Workflows permission. A change under `.github/workflows/` is pushed from the founder's machine, as the agent's exact commit, and still needs the founder's approval on GitHub | Agents cannot change CI on their own. Such changes are rare, and each one reaches the founder anyway. The pushed PR still needs every required section and its `Independent-review` line |
 | 2026-12-18 | **Founder:** link the production T3 to the founder's app with approval-required access | The founder answers workflow questions in the app (O3). The app shows only machines it is linked to |
 | 2026-12-17 | **Founder:** remove the unused Paperclip image from the host | It blocked the backup on the disk limit. The backup opens it only when the archived Paperclip state changes, and then pulls the pinned digest |
