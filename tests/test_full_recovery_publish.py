@@ -4,8 +4,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
-import os
 import re
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -128,18 +128,28 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertNotIn('secret-output', str(caught.exception))
 
 
-class CrmRecoveryTests(unittest.TestCase):
-    def test_crm_containers_join_capture_only_when_enabled(self):
+class RetiredRuntimeTests(unittest.TestCase):
+    def test_capture_needs_only_t3_and_hindsight_and_refuses_while_twenty_runs(self):
         spec = importlib.util.spec_from_file_location('full_create', ROOT / 'automation/recovery/full_create.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        self.assertEqual(['nixos-t3', 'nixos-hindsight'], module.CONTAINERS)  # Hermes and Twenty are retired
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            self.assertEqual(module.CONTAINERS, module.containers(root))
-            (root / 'twenty').mkdir()
+            (root / 'twenty/ENABLED').parent.mkdir()
             (root / 'twenty/ENABLED').write_text('')
-            names = module.containers(root)
-            self.assertEqual(module.CONTAINERS + module.CRM_CONTAINERS, names)
+            inspected = []
+            with patch.object(module, 'running', return_value=False), \
+                    patch.object(module, 'disk_used_percent', return_value=20), \
+                    patch.object(module, 'run', side_effect=lambda argv, **_: inspected.append(argv[-1]) or 'running'):
+                with module.capture_lock(root, root, root / 'lock'):
+                    pass  # a stopped Twenty with its enable flag still on disk is captured as files
+                self.assertEqual(module.CONTAINERS, inspected)
+                (root / 'twenty/db').mkdir()
+                (root / 'twenty/db/postmaster.pid').write_text('1')  # a database started by hand
+                with self.assertRaisesRegex(module.Refusal, 'Twenty CRM must be stopped'):
+                    with module.capture_lock(root, root, root / 'lock'):
+                        self.fail('capture should be refused')
 
 
 class CaptureTests(unittest.TestCase):
@@ -179,13 +189,13 @@ class CaptureTests(unittest.TestCase):
                     module.unpack_pg_backup(tar, root / 'new', root.stat())
                 self.assertEqual([], list(root.iterdir()))
 
-    def test_capture_refuses_disabled_crm_active_paperclip_and_low_disk(self):
+    def test_capture_refuses_running_twenty_active_paperclip_and_low_disk(self):
         module = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for active, used, reason in [
                 ('nixos-paperclip', 20, 'Paperclip'),
-                ('nixos-twenty-db', 20, 'CRM.*disabled'),
+                ('nixos-twenty-db', 20, 'Twenty CRM must be stopped'),
                 (None, 90, 'disk'),
             ]:
                 with self.subTest(reason=reason), patch.object(module, 'running', side_effect=lambda name: name == active), \
@@ -227,61 +237,16 @@ class CaptureTests(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         module.fcntl.flock(worker, module.fcntl.LOCK_EX | module.fcntl.LOCK_NB)
 
-    def test_capture_refuses_without_a_fresh_redis_dump_file(self):
-        module = self.module()
-        for age in (None, 2 * module.state.MAX_REDIS_DUMP_AGE):
-            with self.subTest(age=age), tempfile.TemporaryDirectory() as td:
-                root = Path(td)
-                (root / 'twenty/redis').mkdir(parents=True)
-                (root / 'twenty/ENABLED').write_text('')
-                if age:  # a recent LASTSAVE (e.g. after a restart) must not vouch for an old file
-                    dump = root / 'twenty/redis/dump.rdb'
-                    dump.write_text('old')
-                    os.utime(dump, (module.time.time() - age,) * 2)
-                with patch.object(module, 'running', return_value=False), \
-                        patch.object(module, 'disk_used_percent', return_value=20), \
-                        patch.object(module, 'run', return_value='running'), \
-                        patch.object(module, 'refresh_redis_dump', return_value=int(module.time.time())):
-                    with self.assertRaisesRegex(module.Refusal, 'fresh RDB'):
-                        with module.capture_lock(root, root, root / 'lock'):
-                            self.fail('capture should be refused')
-
-    def test_dump_can_age_out_after_passing_preflight(self):
-        module = self.module()
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / 'live'
-            dump = root / module.state.REDIS_DUMP
-            dump.parent.mkdir(parents=True)
-            dump.write_bytes(b'dump')
-            (root / 'twenty/ENABLED').touch()
-            with patch.object(module, 'running', return_value=False), \
-                    patch.object(module, 'disk_used_percent', return_value=20), \
-                    patch.object(module, 'run', return_value='running'), \
-                    patch.object(module, 'refresh_redis_dump'):
-                with module.capture_lock(root, root, Path(td) / 'lock'):
-                    later = dump.stat().st_mtime + module.state.MAX_REDIS_DUMP_AGE + 1
-                    with patch.object(module.state.time, 'time', return_value=later), \
-                            self.assertRaisesRegex(module.Refusal, 'fresh RDB save at capture'):
-                        module.state.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
-
-    def test_failed_bgsave_reports_the_old_save_time(self):
-        module = self.module()
-        def redis(argv, **kwargs):
-            if argv[-1] == 'BGSAVE':
-                raise module.Refusal('bgsave failed')
-            return '100'
-        with patch.object(module, 'run', side_effect=redis):
-            self.assertEqual(100, module.refresh_redis_dump())
-
     def test_hindsight_helper_puts_bundled_pg0_libraries_on_the_loader_path(self):
         module = self.module()
         self.assertIn("os.environ['LD_LIBRARY_PATH']", module.HINDSIGHT_PG)
         self.assertIn("install / 'lib'", module.HINDSIGHT_PG)
         self.assertLess(module.HINDSIGHT_PG.index('LD_LIBRARY_PATH'), module.HINDSIGHT_PG.index('os.execv'))
 
-    def test_twenty_probe_image_is_the_deployed_database_image(self):
+    def test_twenty_probe_images_are_digest_pinned(self):
         module = self.module()
-        self.assertIn(module.TWENTY_DB_IMAGE, (ROOT / 'deploy/compose.yaml').read_text())
+        self.assertRegex(module.TWENTY_DB_IMAGE, r'^postgres@sha256:[0-9a-f]{64}$')
+        self.assertRegex(module.TWENTY_REDIS_IMAGE, r'^redis@sha256:[0-9a-f]{64}$')
 
     def test_base_backup_uses_a_fast_checkpoint(self):
         self.assertIn("'--checkpoint=fast'", (ROOT / 'automation/recovery/full_create.py').read_text())
@@ -293,7 +258,7 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(90, module.disk_used_percent())
             self.assertEqual(95, module.disk_used_percent(extra=50 * 4096))
 
-    def test_hot_build_restores_basebackups_and_redis_without_lifecycle_commands(self):
+    def test_hot_build_restores_hindsight_basebackup_and_archived_twenty_files_without_lifecycle_commands(self):
         module = self.module()
         calls = []
 
@@ -303,8 +268,6 @@ class CaptureTests(unittest.TestCase):
                 return 'test-revision'
             if argv[:2] == ['docker', 'inspect']:
                 return 'running'
-            if argv[3:] == ['redis-cli', 'LASTSAVE']:
-                return str(int(module.time.time()) + len(calls))  # advances after BGSAVE
             return ''
 
         def subprocess_run(argv, **kwargs):
@@ -322,9 +285,9 @@ class CaptureTests(unittest.TestCase):
                 'hermes/config.yaml': 'synthetic',
                 'versions.json': '{}', 'source-revision': 'test-revision',
                 'twenty/ENABLED': '', 'twenty/db.env': 'synthetic', 'twenty/server.env': 'synthetic',
-                'twenty/db/PG_VERSION': 'live', 'twenty/db/live-only': 'must not be captured',
+                'twenty/db/PG_VERSION': 'archived', 'twenty/db/base/1': 'archived page',
                 module.state.HINDSIGHT_DATA + '/PG_VERSION': 'live',
-                'twenty/redis/appendonlydir/live.aof': 'must not be captured',
+                'twenty/redis/appendonlydir/appendonly.aof.1.base.rdb': 'archived AOF',
                 'twenty/redis/dump.rdb': 'synthetic RDB', 'twenty/storage/attachment': 'file',
             }.items():
                 path = root / name
@@ -339,8 +302,7 @@ class CaptureTests(unittest.TestCase):
             writer.commit()
             self.assertGreater((root / 'hermes/state.db-wal').stat().st_size, 0)
             (root / 'twenty/db').chmod(0o700)
-            model = {'services': {'hindsight': {'image': 'example-image'},
-                                  'twenty-redis': {'image': 'example-redis'}}}
+            model = {'services': {'hindsight': {'image': 'example-image'}}}
             args = SimpleNamespace(root=root, status=status, publish=False)
             with patch.object(module, 'DEPLOY_LOCK', Path(td) / 'lock'), \
                     patch.object(module, 'run', side_effect=command), \
@@ -350,7 +312,7 @@ class CaptureTests(unittest.TestCase):
                     patch.object(module, 'twenty_db_check') as twenty, \
                     patch.object(module, 'hindsight_db_check') as hindsight, \
                     patch.object(module, 'make_image') as image:
-                def check_payload(tag, payload, versions):
+                def check_payload(tag, payload):
                     manifest = json.loads((payload / 'manifest.json').read_text())
                     restored = Path(td) / 'restored'
                     module.state.restore_bundle(payload, restored)
@@ -361,40 +323,34 @@ class CaptureTests(unittest.TestCase):
                     self.assertNotIn('hermes/state.db-shm', rows)
                     with closing(sqlite3.connect(restored / 'state/hermes/state.db')) as db:
                         self.assertEqual([(42,)], db.execute('SELECT id FROM events').fetchall())
-                    self.assertEqual('pg-basebackup', rows['twenty/db/PG_VERSION']['capture_method'])
                     self.assertEqual('pg-basebackup', rows[module.state.HINDSIGHT_DATA]['capture_method'])
-                    self.assertEqual('file', rows['twenty/storage/attachment']['capture_method'])
-                    self.assertNotIn('twenty/db/live-only', rows)
-                    self.assertNotIn('twenty/redis/appendonlydir/live.aof', rows)
+                    hindsight_db = restored / 'state' / module.state.HINDSIGHT_DATA
+                    self.assertEqual(b'wal', (hindsight_db / 'pg_wal' / ('0' * 24)).read_bytes())
+                    # The stopped Twenty is archived as it lies on disk: database files and Redis's AOF.
+                    for name in ('twenty/db/PG_VERSION', 'twenty/db/base/1', 'twenty/storage/attachment',
+                                 'twenty/redis/appendonlydir/appendonly.aof.1.base.rdb'):
+                        self.assertEqual('file', rows[name]['capture_method'], name)
                     db = restored / 'state/twenty/db'
-                    self.assertEqual('16\n', (db / 'PG_VERSION').read_text())
-                    self.assertEqual(b'wal', (db / 'pg_wal' / ('0' * 24)).read_bytes())
+                    self.assertEqual('archived', (db / 'PG_VERSION').read_text())
                     self.assertEqual(0o700, db.stat().st_mode & 0o777)
-                    self.assertEqual(0o600, (db / 'PG_VERSION').stat().st_mode & 0o777)
-                    self.assertEqual((root / 'twenty/db').stat().st_uid, (db / 'PG_VERSION').stat().st_uid)
                     aof = restored / 'state/twenty/redis/appendonlydir'
-                    self.assertEqual('synthetic RDB', (aof / 'appendonly.aof.1.base.rdb').read_text())
+                    self.assertEqual('archived AOF', (aof / 'appendonly.aof.1.base.rdb').read_text())
+                    self.assertFalse((aof / 'appendonly.aof.manifest').exists())  # nothing seeded over it
                 image.side_effect = check_payload
                 module.build(args)
             twenty.assert_called_once()
             hindsight.assert_called_once()
             self.assertEqual('verified_local', json.loads((status / 'last-attempt.json').read_text())['status'])
-        execs = [argv for argv in calls if argv[:2] == ['docker', 'exec']]
-        redis = [argv for argv in execs if argv[2] == 'nixos-twenty-redis']
-        self.assertTrue(all(argv[3:] in (['redis-cli', 'LASTSAVE'], ['redis-cli', 'BGSAVE']) for argv in redis))
-        backups = [argv for argv in execs if argv not in redis]
-        self.assertEqual({'nixos-hindsight', 'nixos-twenty-db'}, {argv[4] for argv in backups})
+        # The stopped Hermes is neither inspected nor needed: its state above was captured as plain files.
+        self.assertFalse(any('nixos-hermes' in argv for argv in calls))
+        backups = [argv for argv in calls if argv[:2] == ['docker', 'exec']]
+        self.assertEqual({'nixos-hindsight'}, {argv[4] for argv in backups})
+        self.assertFalse(any('nixos-twenty' in ' '.join(argv) for argv in calls if argv[:2] != ['docker', 'ps']))
         for argv in backups:
             self.assertIn('--wal-method=fetch', argv)
             self.assertIn('--no-password', argv)
         self.assertFalse(any(argv[0] == 'docker' and (argv[1] in ('stop', 'restart', 'start')
                              or (argv[1] == 'compose' and 'up' in argv)) for argv in calls))
-
-    def test_twenty_worker_launches_node_directly_under_docker_init(self):
-        compose = (ROOT / 'deploy/compose.yaml').read_text()
-        worker = compose.split('\n  twenty-worker:', 1)[1].split('\nnetworks:', 1)[0]
-        self.assertIn('\n    init: true\n', worker)
-        self.assertIn('\n    command: [node, dist/queue-worker/queue-worker]\n', worker)
 
 class NixKitOverrideTests(unittest.TestCase):
     def module(self):
@@ -430,26 +386,51 @@ class NixKitOverrideTests(unittest.TestCase):
                 calls.append(argv)
                 if argv[:3] == ['docker', 'compose', '-f'] and 'config' in argv:
                     services = {}
-                    for name in ['hermes', 't3', 'hindsight']:
-                        extra = [{'type': 'bind', 'source': str(root / 'pack-releases/k/skill'), 'target': '/skills/skill', 'read_only': True}] if name == 'hermes' else []
+                    for name in ['t3', 'hindsight']:
+                        extra = [{'type': 'bind', 'source': str(root / 'pack-releases/k/skill'), 'target': '/skills/skill', 'read_only': True}] if name == 't3' else []
                         services[name] = {'container_name': 'nixos-' + name, 'image': 'img',
                                           'volumes': [{'type': 'bind', 'source': str(root / name), 'target': '/data'}] + extra}
                     return json.dumps({'services': services})
                 name = argv[2].removeprefix('nixos-')
                 mounts = [{'Type': 'bind', 'Source': str(root / name), 'Destination': '/data', 'RW': True}]
-                if name == 'hermes':
+                if name == 't3':
                     mounts.append({'Type': 'bind', 'Source': str(root / 'pack-releases/k/skill'), 'Destination': '/skills/skill', 'RW': False})
                 return json.dumps([{'Config': {'Image': 'img', 'Env': []}, 'Mounts': mounts}])
-            with patch.object(module, 'run', side_effect=command), patch.object(module, 'crm_enabled', return_value=False):
-                module.deployment_model(root, {'hermes': {'image': 'img'}}, source)
+            with patch.object(module, 'run', side_effect=command):
+                module.deployment_model(root, {}, source)
             compose = next(c for c in calls if c[:2] == ['docker', 'compose'])
             self.assertIn(str(root / 'packs.compose.json'), compose)
             calls.clear()
             (root / 'packs.compose.json').unlink()
             with patch.object(module, 'run', side_effect=command):
                 with self.assertRaisesRegex(module.Refusal, 'override'):
-                    module.deployment_model(root, {'hermes': {'image': 'img'}}, source)
+                    module.deployment_model(root, {}, source)
             self.assertFalse([c for c in calls if c[:2] == ['docker', 'compose']])
+
+class HolderImageTests(unittest.TestCase):
+    def test_holder_is_a_digest_pinned_official_python_image_not_a_runtime(self):
+        spec = importlib.util.spec_from_file_location('full_create', ROOT / 'automation/recovery/full_create.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertRegex(module.HOLDER_IMAGE, r'^python@sha256:[0-9a-f]{64}$')
+        calls = []
+        with tempfile.TemporaryDirectory() as td, patch.object(module, 'run', side_effect=calls.append), \
+                patch.object(module, 'require_disk_headroom'):
+            (Path(td) / 'manifest.json').write_text('{}')
+            module.make_image('local:tag', Path(td))
+        create = next(c for c in calls if c[:2] == ['docker', 'create'])
+        self.assertEqual(module.HOLDER_IMAGE, create[-1])
+        self.assertEqual('none', create[create.index('--network') + 1])
+        commit = next(c for c in calls if c[:2] == ['docker', 'commit'])
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/python3","-I","/opt/nix-recovery/full_restore.py"]', commit)
+        self.assertFalse(any('hermes' in ' '.join(c) for c in calls))
+        self.assertEqual(['docker', 'rm', '-v'], calls[-1][:3])
+        # The holder runs only these two files, so the standard library must be enough.
+        for name in ('full_restore.py', 'recovery.py'):
+            imported = re.findall(r'^(?:from (\S+) import|import (\S+))', (ROOT / 'automation/recovery' / name).read_text(), re.M)
+            roots = {(a or b).split('.')[0] for a, b in imported}
+            self.assertLessEqual(roots, set(sys.stdlib_module_names), name)
+
 
 class RecoveryUnitTests(unittest.TestCase):
     def test_failed_backups_have_bounded_retries(self):
@@ -489,13 +470,6 @@ class CrmCoverageTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def test_twenty_worker_has_enough_memory_to_stay_running(self):
-        # A worker restarting every ~30s (Node heap OOM at 768m) makes "all services running" a coin
-        # flip, so the nightly capture would refuse at random.
-        compose = (ROOT / 'deploy/compose.yaml').read_text()
-        limit = lambda name: int(re.search(r'mem_limit: (\d+)m', compose.split(f'  {name}:', 1)[1]).group(1))
-        self.assertGreaterEqual(limit('twenty-worker'), 1024)
-
     def test_twenty_probe_requires_the_migrated_core_schema(self):
         module = self.module()
         with patch.object(module, 'run', return_value='1: case = "NIXOS_TWENTY_DB_EMPTY"') as run:
@@ -506,44 +480,46 @@ class CrmCoverageTests(unittest.TestCase):
         with patch.object(module, 'run', return_value='1: case = "NIXOS_TWENTY_DB_OK"'):
             module.twenty_db_check('img@sha256:a', Path('/scratch/state'))
 
-    def test_deployment_model_cross_checks_crm_images_and_mounts_when_enabled(self):
+    def test_deployment_model_cross_checks_images_and_mounts_of_t3_and_hindsight_only(self):
         module = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'root'
             (root / 'twenty').mkdir(parents=True)
-            (root / 'twenty/ENABLED').write_text('')
+            (root / 'twenty/ENABLED').write_text('')  # an archived CRM flag does not bring Twenty back
             (root / 'packs.compose.json').write_text('{}')
             services = {}
-            for name in ['hermes', 't3', 'hindsight'] + module.CRM_SERVICES:
+            for name in ['t3', 'hindsight']:
                 services[name] = {'container_name': 'nixos-' + name, 'image': f'img-{name}',
                                   'volumes': [{'type': 'bind', 'source': str(root / name), 'target': '/data'}]}
-            inspected = []
+            inspected, composed = [], []
             def command(argv, **kwargs):
                 if argv[:2] == ['docker', 'compose']:
+                    composed.append(argv)
                     return json.dumps({'services': services})
                 name = argv[2].removeprefix('nixos-')
                 inspected.append(name)
                 return json.dumps([{'Config': {'Image': f'img-{name}', 'Env': ['A=1']},
                                     'Mounts': [{'Type': 'bind', 'Source': str(root / name), 'Destination': '/data', 'RW': True}]}])
-            versions = {'hermes': {'image': 'img-hermes'}}
+            versions = {'t3': {'version': '0.1.16'}}  # a local build: the model names its image
             (Path(td) / 'src/deploy/t3').mkdir(parents=True)
             (Path(td) / 'src/deploy/t3/Dockerfile').write_text('FROM x\n')
             with patch.object(module, 'run', side_effect=command):
                 model = module.deployment_model(root, versions, Path(td) / 'src')
-            self.assertEqual(['hermes', 't3', 'hindsight'] + module.CRM_SERVICES, inspected)
-            self.assertEqual({'A': '1'}, model['services']['twenty-db']['environment'])
-            # a CRM container running another image, or with an unexpected mount, is refused
+            self.assertEqual(['t3', 'hindsight'], inspected)
+            self.assertNotIn('--profile', composed[0])
+            self.assertEqual({'A': '1'}, model['services']['hindsight']['environment'])
+            # a container running another image, or with an unexpected mount, is refused
             def wrong_image(argv, **kwargs):
                 out = command(argv, **kwargs)
-                if argv[:3] == ['docker', 'inspect', 'nixos-twenty-db']:
-                    return out.replace('img-twenty-db', 'img-other')
+                if argv[:3] == ['docker', 'inspect', 'nixos-hindsight']:
+                    return out.replace('img-hindsight', 'img-other')
                 return out
             with patch.object(module, 'run', side_effect=wrong_image):
                 with self.assertRaisesRegex(module.Refusal, 'image pins'):
                     module.deployment_model(root, versions, Path(td) / 'src')
             def extra_mount(argv, **kwargs):
                 out = command(argv, **kwargs)
-                if argv[:3] == ['docker', 'inspect', 'nixos-twenty-server']:
+                if argv[:3] == ['docker', 'inspect', 'nixos-t3']:
                     row = json.loads(out)
                     row[0]['Mounts'].append({'Type': 'volume', 'Name': 'anon', 'Source': '/var/lib/docker/v', 'Destination': '/x', 'RW': True})
                     return json.dumps(row)
@@ -551,9 +527,3 @@ class CrmCoverageTests(unittest.TestCase):
             with patch.object(module, 'run', side_effect=extra_mount):
                 with self.assertRaisesRegex(module.Refusal, 'mounts differ'):
                     module.deployment_model(root, versions, Path(td) / 'src')
-            # CRM disabled: only the core services are inspected
-            (root / 'twenty/ENABLED').unlink()
-            inspected.clear()
-            with patch.object(module, 'run', side_effect=command):
-                module.deployment_model(root, versions, Path(td) / 'src')
-            self.assertEqual(['hermes', 't3', 'hindsight'], inspected)

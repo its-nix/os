@@ -9,7 +9,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 - **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. Hermes still runs unchanged.
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. On 2026-12-19 the founder stopped Hermes and the Twenty CRM by hand, with their restart policy set to `no`. T3 and Hindsight keep running. See [M3 progress](#m3-progress).
 
 ## Done
 
@@ -26,19 +26,39 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions). O1–O8 each record the recommendation, its reason and its consequence.
 
+- **CRM (founder, open since 2026-12-19):** if and where a CRM belongs in the new Nix OS. Until then Twenty stays stopped, its state stays under `twenty/` on the host and in every backup, and nothing starts it.
+
 ## Next steps
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
-   - Lines 1, 3 and 4 have production runs. The stale check is fixed, and questions now send a Discord message. Check that message on the next real question. Run lines 2 and 5 to 9 on real issues next.
+   - Lines 1, 3, 4, 6, 8 and 9 have production runs, and the Discord notice reached the founder's phone. Line 7 is skipped by the founder's choice: it passed on the scratch T3, and a real outsider needs a second GitHub account. Left: line 2 (the org Project) and line 5 inside a run (memory was checked from two threads at go-live).
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
    - The follow-ups listed under Go-live results.
 3. M2 in this repo, alongside M1: `AGENTS.md`, skills moved and the verify rule.
 4. Phase 8a in parallel, run by a companion thread: the weekly correction count in private state on the founder's Mac. Judge the first fix, the plain-writing rule, from 2026-12-30. The coding evals are parked. Phase 8b starts after M1.
-5. M3 after 7 clean days of the slice: gate A3.
+5. M3, started early by the founder on 2026-12-19: see [M3 progress](#m3-progress) for what remains.
 6. M4 steps 2 and 3 after the Hetzner host exists and O8 is decided: gate A4.
+
+## M3 progress
+
+The founder stopped Hermes on 2026-12-19, ahead of the 7 clean days in gate A3, and stopped Twenty the same day.
+
+Done in the branch `refactor/m3-remove-hermes-deploy` (not merged yet):
+
+- The deploy no longer starts, configures, checks or writes to Hermes or Twenty. Their Compose services, the Hermes-to-T3 token (`deploy/t3/hermes_token.py`), the Hermes Hindsight plugin setup, the redaction probe, the personal profile, the skill and gate copies and the KB test in Hermes are gone, with their tests. It still stops a running Twenty or Paperclip container, never removes one, and leaves `hermes/` and `twenty/` on disk untouched.
+- The nightly backup needs only T3 and Hindsight. Its holder image is the official Python image, pinned by digest. Hermes and Twenty state is captured as plain files, and every capture still requires the Hermes state until A3.
+
+Left in M3:
+
+- **After merge:** the first deploy and the next nightly backup succeed, and one restore of the rebased image is verified (plan N3). Until the merge, the backup refuses, because it expects Hermes and Twenty to run.
+- **E4 export:** open Hermes Kanban cards to issues, and the venture registry, with a count check. It reads the stopped Hermes state directly or from a restore.
+- **Credentials:** revoke every Hermes-held credential, from the inventory in the private register, including the T3 bearers the deploy minted for Hermes. They expire 30 days after each was minted.
+- **Mac gateway (H36):** stop the idle Hermes gateway on the founder's Mac.
+- **Delete Hermes state** after a verified restore of its final backup (A3). In the same change, remove the Hermes check in `require_state` (`automation/recovery/full_restore.py`), the Hermes pin in `deploy/versions.json`, `deploy/hermes/` and the Hermes-only docs, runbooks and skills. `scripts/prepare-clean-os.py` still prepares Hermes; it is a hashed native input, so changing it needs a host input refresh.
+- **Twenty:** waits for the founder's CRM decision (see [Open questions](#open-questions)).
 
 ## M1 slice results
 
@@ -96,6 +116,9 @@ Production, 2026-12-17. The numbers are the [acceptance](plan.md#acceptance-the-
 | Line 2, in part | Labels and comments worked on #206 and #209: `status:in-progress`, `needs:human` and one comment per step. The org Project is still to do |
 | Line 3 | **Question passed:** on #209 the agent asked which deploy time limit to use, and the founder answered "30 minutes" in the app through T3 Connect. **Founder task passed, for real:** GitHub refused the agent's push, because the token cannot change files under `.github/workflows/`. The agent filed a Todoist task instead of working around it, and the run resumed when the founder ticked it done. **Push notification failed:** nothing reached the founder's phone, and the server logged no send |
 | Line 4, in part | **Passed for the gate:** PR #210 changes a CI file, so `high-stakes` waited for the founder, who approved it on GitHub. The workflow merged it (`bc414b9`, 23:07 UTC) and #209 closed. **Failed for the question:** the workflow's approval question never appeared. GitHub still listed the failed `verify` from a run that a later run had replaced, so the workflow read the PR as failing and sent the agent again. The agent then filed a second Todoist task asking for the approval. That task was ticked done after the merge, and the run completed |
+| Line 6 | **Passed on 2026-12-19, on #214.** GitHub redelivered the `agent` label event: T3 keys runs by the delivery ID, so no second run started. A delivery with a bad signature became a skipped run, "bad signature", that started nothing |
+| Line 8 | **Passed on 2026-12-19, on #214**, a deliberate test issue. The agent returned `blocked`, the issue got `status:blocked` and a comment, the founder got a Discord notice on the phone and one retry-or-drop question. "Retry" started attempt 2, which blocked again, and "drop" stopped the run without a pull request. The block came from the agent, not from two failed fixes, which passed on the scratch T3 |
+| Line 9 | **Passed on 2026-12-19, on #214.** T3 was restarted once while the run waited at its question and once 1.5 minutes into an agent step. The run continued both times, and no step ran twice |
 | Fix path | The first description of PR #210 lacked two required sections, so `risk` failed. The workflow sent the agent back, and the agent fixed the description without a new commit |
 
 Follow-ups:
@@ -114,6 +137,10 @@ Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-19 | **Founder:** stop Hermes now, ahead of the 7 clean days in A3 | The founder chose to remove Hermes now. The container was stopped by hand with restart policy `no`. Its state stays on disk and in backups until a verified restore of its final backup (A3) |
+| 2026-12-19 | **Founder:** stop Twenty too, and the deploy no longer starts it. Its state stays on disk | Whether and where a CRM belongs in the new Nix OS is decided later. Keeping the files keeps that choice open |
+| 2026-12-19 | Hermes and Twenty state is captured as plain files, without their containers | Both are stopped, so a file copy is consistent. The final Hermes state stays in every backup until A3, and the capture refuses while Twenty runs |
+| 2026-12-19 | The recovery holder is the official Python image pinned by digest | The restore code needs only the Python standard library. Images made before keep their Hermes base and still restore |
 | 2026-12-19 | **Founder:** workflow questions reach the phone through a Discord webhook in the company channel | T3 sends no push for a workflow question, a mention from the founder's own account notifies nobody, and Todoist reminders need a paid plan. A webhook is one secret address and no bot. The message text is fixed, so no agent text reaches Discord |
 | 2026-12-18 | **Founder:** the production `gh` token keeps no Workflows permission. A change under `.github/workflows/` is pushed from the founder's machine, as the agent's exact commit, and still needs the founder's approval on GitHub | Agents cannot change CI on their own. Such changes are rare, and each one reaches the founder anyway. The pushed PR still needs every required section and its `Independent-review` line |
 | 2026-12-18 | **Founder:** link the production T3 to the founder's app with approval-required access | The founder answers workflow questions in the app (O3). The app shows only machines it is linked to |

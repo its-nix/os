@@ -76,7 +76,8 @@ class PostgresCommandTests(unittest.TestCase):
                     self.assertEqual(self.rows(name, live), {'core.workspace': 5, 'core.empty': 0})
                     source, copy = self.root / data, self.work / name
                     container = readback.POSTGRES[name][0]
-                    self.assertEqual(self.calls[0][0], ['pg_backup', container, source, copy] if live
+                    # The archived Twenty is stopped, so even a live count copies its files as they are.
+                    self.assertEqual(self.calls[0][0], ['pg_backup', container, source, copy] if live and name == 'hindsight'
                                      else ['cp', '-a', str(source), str(copy)])
                     argv, kwargs = self.calls[-1]
                     joined = ' '.join(argv)
@@ -108,6 +109,7 @@ class ReadbackTests(unittest.TestCase):
         self.root = self.tmp / 'live'
         for name, text in {'hermes/config.yaml': 'x', 'twenty/ENABLED': '', 'twenty/db.env': 'x', 'twenty/server.env': 'x',
                            'twenty/db/PG_VERSION': '16', 'twenty/redis/dump.rdb': 'REDIS',
+                           'twenty/redis/appendonlydir/appendonly.aof.1.base.rdb': 'REDIS',
                            'hindsight/.pg0/instances/hindsight/data/PG_VERSION': '18',
                            'todoist/token': 'secret', 't3/work/repo/file': 'x'}.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -132,16 +134,16 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(report['files']['hermes'], 2)  # config.yaml and the database, no -wal or -shm
         self.assertNotIn('todoist', report['files'])
         self.assertEqual(report['files']['t3'], 1)  # the work clone is rebuildable
-        self.assertEqual(report['files']['twenty'], 4)  # PostgreSQL's own files are counted as rows instead
+        self.assertEqual(report['files']['twenty'], 5)  # PostgreSQL's own files are counted as rows instead
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_a_real_capture_and_restore_round_trip_matches_exactly(self):
-        # The fixture's PostgreSQL directories stand in for base backups.
+        # The fixture's Hindsight directory stands in for its base backup. The archived Twenty is plain files.
         state = readback.state
         payload, restored = self.tmp / 'payload', self.tmp / 'restored/state'
         payload.mkdir()
         (self.root / 'approvals').mkdir()
-        copies = {name: self.root / name for name in (state.HINDSIGHT_DATA, state.TWENTY_DATA)}
+        copies = {state.HINDSIGHT_DATA: self.root / state.HINDSIGHT_DATA}
         inventory = state.snapshot(self.root, payload / 'snapshot.tar.gz', pg_copies=copies)
         (payload / 'deployment.json').write_text('{"services": {}}')
         (payload / 'manifest.json').write_text(json.dumps({
@@ -251,18 +253,22 @@ class ReadbackTests(unittest.TestCase):
                 self.fail('the lock was free during a live count')
             held.append((name, live))
             return fake_postgres(name)
-        (self.root / 'twenty/db/postmaster.pid').write_text('1')
+        (self.root / readback.state.HINDSIGHT_DATA / 'postmaster.pid').write_text('1')
         paths = readback.state.durable_paths
         vanishing = lambda *args, **kwargs: [*paths(*args, **kwargs), self.root / 'hermes/gone.tmp']
         with patch.object(readback.create, 'DEPLOY_LOCK', lock), patch.object(readback, 'postgres_rows', postgres), \
                 patch.object(readback.state, 'durable_paths', vanishing):
             report = self.count(live=True)
-            (self.root / 'twenty/db/postmaster.pid').unlink()
+            (self.root / readback.state.HINDSIGHT_DATA / 'postmaster.pid').unlink()
             with self.assertRaisesRegex(Refusal, 'gone.tmp .*disappeared'), patch.object(readback, 'postgres_rows', fake_postgres):
                 self.count()
         self.assertEqual(held, [('hindsight', True), ('twenty', True)])
         self.assertTrue(report['live'])
         self.assertEqual(report['files']['hermes'], 2)
+        (self.root / 'twenty/db/postmaster.pid').write_text('1')  # a Twenty started by hand
+        with patch.object(readback.create, 'DEPLOY_LOCK', lock), \
+                self.assertRaisesRegex(Refusal, 'Twenty CRM must be stopped'):
+            self.count(live=True)
 
     def test_an_old_sqlite_is_refused_instead_of_reporting_no_tables(self):
         with patch.object(readback.sqlite3, 'sqlite_version_info', (3, 36, 0)), self.assertRaisesRegex(Refusal, '3.37'):

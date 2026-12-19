@@ -192,24 +192,37 @@ class FullRecoveryTests(unittest.TestCase):
         # a live PostgreSQL pid file must never be revived on a restored host
         self.assertIn('postmaster.pid', recovery.INERT)
 
-    def test_only_redis_rdb_is_selected_alongside_database_storage_and_env(self):
+    def test_hot_capture_keeps_the_stopped_twenty_as_plain_files(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            for name in ('twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
-                         'twenty/db/base/1/1259', 'twenty/db/postmaster.pid', 'twenty/redis/appendonlydir/a.aof',
-                         'twenty/redis/dump.rdb', 'twenty/redis/temp.rdb',
-                         'twenty/storage/attachment/f.bin'):
+            root = Path(td) / 'live'
+            for name in ('hermes/config.yaml', 'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env',
+                         'twenty/db/PG_VERSION', 'twenty/db/base/1/1259', 'twenty/redis/appendonlydir/a.aof',
+                         'twenty/redis/temp.rdb', 'twenty/storage/attachment/f.bin'):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text('x')
-            rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=True)}
-            self.assertTrue({'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env', 'twenty/db/PG_VERSION',
-                             'twenty/db/base/1/1259', 'twenty/redis/dump.rdb',
-                             'twenty/storage/attachment/f.bin'} <= rels)
-            self.assertNotIn('twenty/redis/temp.rdb', rels)
-            self.assertNotIn('twenty/redis/appendonlydir/a.aof', rels)
-        # a live PostgreSQL pid file must never be revived on a restored host
-        self.assertIn('postmaster.pid', recovery.INERT)
+            # No staged base backup and no Redis dump: the archived CRM needs neither.
+            inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz', pg_copies={})
+            for name in ('twenty/db/PG_VERSION', 'twenty/db/base/1/1259', 'twenty/redis/appendonlydir/a.aof',
+                         'twenty/redis/temp.rdb', 'twenty/storage/attachment/f.bin'):
+                self.assertEqual('file', inventory[name]['capture_method'], name)
+            manifest = {'schema_version': 2, 'files': inventory,
+                        'archive_sha256': recovery.digest(Path(td) / 'snapshot.tar.gz')}
+            recovery.restore(Path(td) / 'snapshot.tar.gz', manifest, Path(td) / 'restored', preserve_owner=False)
+            self.assertEqual('x', (Path(td) / 'restored/twenty/redis/appendonlydir/a.aof').read_text())
+            # Older images held the database as a base backup; they still restore. Elsewhere it stays invalid.
+            older = dict(inventory, **{'twenty/db/PG_VERSION': dict(inventory['twenty/db/PG_VERSION'],
+                                                                     capture_method='pg-basebackup')})
+            recovery.restore(Path(td) / 'snapshot.tar.gz', dict(manifest, files=older), Path(td) / 'older',
+                             preserve_owner=False)
+            wrong = dict(inventory, **{'twenty/db.env': dict(inventory['twenty/db.env'], capture_method='pg-basebackup')})
+            with self.assertRaisesRegex(recovery.Refusal, 'capture method'):
+                recovery.restore(Path(td) / 'snapshot.tar.gz', dict(manifest, files=wrong), Path(td) / 'wrong')
+        # A CRM snapshot without Redis data in either form is refused.
+        with self.assertRaisesRegex(recovery.Refusal, 'Redis'):
+            recovery.require_redis_dump({'twenty/ENABLED': {'type': 'file'}})
+        recovery.require_redis_dump({'twenty/ENABLED': {'type': 'file'},
+                                     recovery.REDIS_DUMP: {'type': 'file', 'size': 9}})
 
     def test_snapshot_refuses_to_file_copy_live_postgres(self):
         recovery = self.module()

@@ -1,11 +1,8 @@
-import contextlib
 from datetime import datetime, timezone
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -16,30 +13,29 @@ spec = importlib.util.spec_from_file_location('deployment', ROOT / 'scripts/depl
 deployment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deployment)
 deployment.T3_UID, deployment.T3_GID = os.getuid(), os.getgid()
-deployment.ROOT_UID, deployment.ROOT_GID = os.getuid(), os.getgid()
-deployment.HERMES_UID, deployment.HERMES_GID = os.getuid(), os.getgid()  # Tests run unprivileged.
+deployment.ROOT_UID, deployment.ROOT_GID = os.getuid(), os.getgid()  # Tests run unprivileged.
 deployment.HINDSIGHT_UID, deployment.HINDSIGHT_GID = os.getuid(), os.getgid()
 
 
 _real_apply = deployment.apply
 
 
-def _real_venture_profiles(state):
-    return deployment._token_module().venture_profiles(state / 'hermes')
-
-
 def apply(*args, **kwargs):
-    kwargs.setdefault('t3_credential', lambda state: False)
-    kwargs.setdefault('t3_loaded', lambda state: None)
     kwargs.setdefault('units', lambda source, run: False)
-    kwargs.setdefault('memory', lambda state, run: state / '.hindsight-plugin-reload')  # see test_hindsight_memory
     kwargs.setdefault('retire_drive', lambda state, run: None)
     kwargs.setdefault('login', lambda source: None)
-    kwargs.setdefault('memory_preflight', lambda source, state, image, run: None)
-    kwargs.setdefault('redaction', lambda source, image, run: None)  # see test_hindsight_memory
-    kwargs.setdefault('personal', lambda source, state, run: 'present')
     with patch.object(deployment, 'container_health', return_value={}):
         return _real_apply(*args, **kwargs)
+
+
+def tree(path):
+    """Every entry below path with its bytes and metadata, to prove that nothing changed."""
+    rows = {}
+    for entry in sorted(path.rglob('*')):
+        info = entry.lstat()
+        rows[entry.relative_to(path).as_posix()] = (info.st_mode, info.st_mtime_ns, info.st_ino,
+                                                    entry.read_bytes() if entry.is_file() else None)
+    return rows
 
 
 class DeploymentTests(unittest.TestCase):
@@ -47,16 +43,14 @@ class DeploymentTests(unittest.TestCase):
         state = Path(td) / 'state'
         (state / 'hermes/nix').mkdir(parents=True)
         (state / 'hermes/profiles').mkdir()
-        (state / 'knowledge/company').mkdir(parents=True)
         (state / 'paperclip').mkdir()
         (state / 'hermes/memory.md').write_text('Learning must survive failed deployment')
         (state / 'hermes/nix/versions.json').write_text((ROOT / 'deploy/versions.json').read_text())
+        (state / 'versions.json').write_text((ROOT / 'deploy/versions.json').read_text())
         (state / 'installed-inputs.json').write_text(json.dumps(deployment.native_inputs(ROOT)))
         return state
 
     def healthy_runner(self, calls):
-        images = json.loads((ROOT / 'deploy/versions.json').read_text())
-
         def healthy(argv, input=None):
             calls.append(argv)
             if argv[:3] == ['docker', 'image', 'ls']:
@@ -67,14 +61,10 @@ class DeploymentTests(unittest.TestCase):
                     return 'nixos-t3:' + deployment.t3_build_tag(ROOT) + ' healthy'
                 if name == 'hindsight':
                     return deployment.HINDSIGHT_IMAGE + ' healthy'
-                return images[name]['image'] + ' healthy'
-            if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
-                return '{"url": "http://127.0.0.1:3773/mcp", "enabled": true}'
-            if argv[-4:] == ['config', 'get', '--json', 'skills.external_dirs']:
-                return json.dumps([deployment.LEAD_SKILLS])
+                raise AssertionError('unexpected readback of ' + name)
             if argv == ['ss', '-lntH']:
                 return '\n'.join('LISTEN 0 128 127.0.0.1:' + port + ' 0.0.0.0:*'
-                                 for port in ('18642', '19119', '13100', '3773', '18888'))
+                                 for port in ('18642', '13100', '3773', '18888'))
             return ''
         return healthy
 
@@ -106,65 +96,68 @@ class DeploymentTests(unittest.TestCase):
             receipt = json.loads((state / 'deployment.json').read_text())
             self.assertEqual('b' * 40, receipt['revision'])
             self.assertEqual('healthy', receipt['status'])
-            versions = json.loads((state / 'versions.json').read_text())
-            self.assertEqual(receipt['images']['hermes'], versions['hermes']['image'])
+            self.assertEqual({'t3': 'nixos-t3:' + deployment.t3_build_tag(ROOT)}, receipt['images'])
+            self.assertEqual(json.loads((ROOT / 'deploy/versions.json').read_text()),
+                             json.loads((state / 'versions.json').read_text()))
             self.assertEqual(ROOT, current.resolve())
-            self.assertEqual('Learning must survive failed deployment', (state / 'hermes/memory.md').read_text())
-            self.assertTrue(any('unittest' in call for call in calls))
-            self.assertFalse(any('down' in call or '--volumes' in call for call in calls))
+            self.assertFalse(any('down' in call or '--volumes' in call or '--remove-orphans' in call for call in calls))
+            self.assertNotIn('HERMES_IMAGE', (state / 'deployment.env').read_text())
 
-    def test_memory_redaction_probe_runs_on_the_new_hermes_image_before_anything_starts(self):
-        image = json.loads((ROOT / 'deploy/versions.json').read_text())['hermes']['image']
-        for verdict in ('redaction-probe: ok', 'redaction-probe: failed: leaks: jwt', ''):
-            with self.subTest(verdict=verdict), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                calls, healthy = [], self.healthy_runner([])
+    def test_retired_hermes_is_never_started_configured_checked_or_written(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            (state / 'hermes/state.db').write_bytes(b'final Hermes state')
+            before = tree(state / 'hermes')
+            calls = []
+            apply('b' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls))
+            self.assertEqual(before, tree(state / 'hermes'))  # nothing deleted, moved, added or rewritten
+            self.assertFalse([c for c in calls if any('hermes' in str(arg) for arg in c)])
+            self.assertEqual(['t3', 'hindsight'],
+                             [c[-1].removeprefix('nixos-') for c in calls if c[:2] == ['docker', 'inspect']])
+            (state / 'hermes').rename(Path(td) / 'elsewhere')  # the deploy no longer needs Hermes state at all
+            apply('c' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
+            self.assertFalse((state / 'hermes').exists())
+        compose = (ROOT / 'deploy/compose.yaml').read_text()
+        self.assertNotIn('hermes:', compose)
+        self.assertNotIn('HERMES_IMAGE', compose)
+        self.assertNotIn('}/hermes', compose)
+        self.assertFalse((ROOT / 'deploy/t3/hermes_token.py').exists())
 
-                def run(argv, input=None):
+    def test_retired_twenty_is_never_started_and_its_state_is_never_touched(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            (state / 'twenty/db').mkdir(parents=True)
+            (state / 'twenty/ENABLED').write_text('needed by a venture')  # an old flag no longer starts it
+            (state / 'twenty/db/PG_VERSION').write_text('16')
+            before = tree(state / 'twenty')
+            calls = []
+            apply('1' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls))
+            self.assertEqual(before, tree(state / 'twenty'))
+            self.assertFalse(any('--profile' in c for c in calls))
+            self.assertFalse([c for c in calls if c[:2] == ['docker', 'inspect'] and 'twenty' in c[-1]])
+        compose = (ROOT / 'deploy/compose.yaml').read_text()
+        self.assertNotIn('twenty', compose)
+        self.assertNotIn('crm', compose.split('networks:\n  coding:')[1])
+
+    def test_retired_containers_are_stopped_never_removed(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            (state / 'paperclip/archived.db').write_text('history')
+            calls = []
+            runner = self.healthy_runner(calls)
+            def with_leftovers(argv, input=None):
+                if argv[:2] == ['docker', 'ps']:
                     calls.append(argv)
-                    if argv[:2] == ['docker', 'run'] and '--network' in argv:
-                        return verdict
-                    return healthy(argv)
-                probe = lambda source, img, runner: deployment.probe_hermes_redaction(source, img, runner)
-                if verdict.endswith(': ok'):
-                    apply('b' * 40, ROOT, state, Path(td) / 'current', run=run, redaction=probe)
-                else:
-                    with self.assertRaisesRegex(ValueError, 'scrub secrets'):
-                        apply('b' * 40, ROOT, state, Path(td) / 'current', run=run, redaction=probe)
-                probes = [i for i, c in enumerate(calls) if c[:2] == ['docker', 'run'] and '--network' in c]
-                self.assertEqual(1, len(probes))
-                self.assertIn(image, calls[probes[0]])
-                self.assertEqual(['none'], [calls[probes[0]][calls[probes[0]].index('--network') + 1]])
-                ups = [i for i, c in enumerate(calls) if 'up' in c and c[:2] == ['docker', 'compose']]
-                if verdict.endswith(': ok'):
-                    self.assertLess(probes[0], ups[0])
-                else:
-                    self.assertEqual([], ups)  # nothing running was changed
-
-    def test_invalid_active_memory_refuses_before_compose_up(self):
-        for problem in ('wrong bank', 'missing plugin'):
-            with self.subTest(problem), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                deployment.ensure_hindsight_state(state)
-                config = state / 'hermes/hindsight/config.json'
-                config.parent.mkdir()
-                bank = 'personal' if problem == 'wrong bank' else 'lnx'
-                config.write_text(json.dumps(deployment.hindsight_profile_config(
-                    'default', bank, deployment.hindsight_api_key(state))))
-                calls = []
-                healthy = self.healthy_runner([])
-
-                def run(argv, input=None):
-                    calls.append(argv)
-                    if argv[:2] == ['docker', 'run'] and 'HERMES_HOME=/opt/data' in argv:
-                        self.assertIn('--network', argv)
-                        self.assertIn(f'type=bind,source={state}/hermes,target=/opt/data,readonly', argv)
-                        return '["hindsight", false]'
-                    return healthy(argv)
-                with self.assertRaisesRegex(ValueError, 'own local Hindsight bank|reviewed commit'):
-                    apply('b' * 40, ROOT, state, Path(td) / 'current', run=run,
-                          memory_preflight=deployment.preflight_memory)
-                self.assertFalse(any('up' in call or 'restart' in call for call in calls))
+                    self.assertEqual(['docker', 'ps', '--format', '{{.Names}}', '--filter', 'name=^nixos-'], argv)
+                    return 'nixos-t3\nnixos-twenty-db\nnixos-paperclip\nnixos-twenty-worker\nnixos-hermes'
+                return runner(argv)
+            apply('6' * 40, ROOT, state, Path(td) / 'current', run=with_leftovers)
+            stops = [c[-1] for c in calls if c[:2] == ['docker', 'stop']]
+            # Apps drain before their datastores stop. Hermes, stopped by hand, is not the deploy's to manage.
+            self.assertEqual(['nixos-twenty-worker', 'nixos-twenty-db', 'nixos-paperclip'], stops)
+            self.assertFalse(any(c[:2] == ['docker', 'rm'] or 'down' in c for c in calls))
+            self.assertEqual('history', (state / 'paperclip/archived.db').read_text())
+        self.assertNotIn('paperclip:', (ROOT / 'deploy/compose.yaml').read_text())
 
     def test_changed_native_inputs_refuse_before_running_commands(self):
         with tempfile.TemporaryDirectory() as td:
@@ -190,26 +183,35 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse(current.with_name('current.next').is_symlink())
             self.assertEqual('healthy', json.loads((state / 'deployment-attempt.json').read_text())['status'])
 
-    def test_t3_is_built_pinned_isolated_and_credential_renewal_restarts_hermes(self):
+    def test_t3_is_built_pinned_and_isolated(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
             calls = []
-            apply('f' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls),
-                  t3_credential=lambda s: True)
+            apply('f' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls))
             self.assertTrue((state / 't3/home').is_dir() and (state / 't3/work').is_dir())
             self.assertIn(['docker', 'image', 'ls', '--quiet', 'nixos-t3:' + deployment.t3_build_tag(ROOT)], calls)
             self.assertFalse(any('build' in c for c in calls))  # tag present: never rebuilt
-            self.assertIn(['docker', 'restart', '--timeout', '60', 'nixos-hermes'], calls)
-            env_written = [c for c in calls if 'config' in c]
-            self.assertTrue(env_written)
+            self.assertFalse(any(c[:2] == ['docker', 'restart'] for c in calls))
         compose = (ROOT / 'deploy/compose.yaml').read_text()
         t3 = compose.split('  t3:', 1)[1]
         self.assertIn('127.0.0.1:3773:3773', t3)
         self.assertIn('cap_drop: [ALL]', t3)
         self.assertNotIn('docker.sock', compose)
-        self.assertNotIn('network_mode: host', t3)
+        self.assertNotIn('network_mode: host', compose)
         self.assertNotIn('\n    build:', t3)  # a per-release build context would recreate T3 every deploy
         self.assertNotIn('/hermes', t3.split('networks:\n  coding')[0])
+
+    def test_pack_volumes_give_t3_its_missing_core_skills_and_the_release_read_only(self):
+        names = json.loads((ROOT / 'deploy/packs/packs.json').read_text())['packs']['core']
+        core = Path('/pack-releases/k')
+        volumes = deployment.pack_volumes(core, ['grilling'], names)
+        self.assertEqual(['t3'], list(volumes))
+        self.assertEqual(['/var/lib/t3/.agents/skills/grilling', '/opt/nixkit'],
+                         [v['target'] for v in volumes['t3']['volumes']])
+        self.assertTrue(all(v['read_only'] and v['type'] == 'bind' for v in volumes['t3']['volumes']))
+        for wrong in (['not-core'], 'grilling', [1]):
+            with self.assertRaises(ValueError):
+                deployment.pack_volumes(core, wrong, names)
 
     def test_missing_t3_image_is_built_from_the_release(self):
         calls = []
@@ -297,84 +299,6 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual([['systemctl', 'daemon-reload']], calls)
             self.assertFalse((units / 'nixos-recovery.timer').exists())
 
-    def test_t3_registration_retries_disabled_server_after_sharing_credential(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            profile = state / 'hermes/profiles/demo'
-            profile.mkdir(parents=True)
-            (profile / 'nix-venture.json').write_text('{"venture": "demo"}')
-            calls = []
-            healthy = self.healthy_runner(calls)
-
-            def run(argv, input=None):
-                if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
-                    self.assertIn(['credential shared'], calls)
-                    return json.dumps({'url': 'http://127.0.0.1:3773/mcp', 'enabled': False,
-                                       'headers': {'Authorization': 'masked'}})
-                if argv[-3:] == ['mcp', 'test', 't3']:
-                    return '✓ Tools discovered: 59'
-                if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3.enabled']:
-                    self.assertTrue(any(call[-5:] == ['config', 'set', '--force', 'mcp_servers.t3.enabled', 'true']
-                                        for call in calls))
-                    return 'true'
-                return healthy(argv)
-
-            def share(_):
-                calls.append(['credential shared'])
-                return False
-
-            apply('a' * 40, ROOT, state, Path(td) / 'current', run=run, t3_credential=share)
-            self.assertIn(['docker', 'restart', '--timeout', '60', 'nixos-hermes'], calls)
-
-    def test_t3_registration_preserves_custom_filters_and_retries_pending_reload(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            profile = state / 'hermes/profiles/demo'
-            profile.mkdir(parents=True)
-            (profile / 'nix-venture.json').write_text('{"venture": "demo"}')
-            pending = state / '.t3-registration-reload'
-            pending.touch()
-            calls = []
-            healthy = self.healthy_runner(calls)
-
-            def run(argv, input=None):
-                if argv[-4:] == ['config', 'get', '--json', 'mcp_servers.t3']:
-                    return json.dumps({'url': 'http://127.0.0.1:3773/mcp', 'enabled': False,
-                                       'headers': {'Authorization': 'masked'},
-                                       'tools': {'include': ['orchestrator_capabilities']}})
-                return healthy(argv)
-
-            apply('a' * 40, ROOT, state, Path(td) / 'current', run=run)
-            self.assertFalse(any('mcp' in call or 'set' in call for call in calls))
-            self.assertIn(['docker', 'restart', '--timeout', '60', 'nixos-hermes'], calls)
-            self.assertFalse(pending.exists())
-
-    def test_os_skills_sync_only_owned_category_for_lnx_and_venture_leads(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills/brainstorming').mkdir(parents=True)
-            (hermes / 'skills/brainstorming/SKILL.md').write_text('kit-owned')
-            (hermes / 'skills/nix-os/stale-skill').mkdir(parents=True)
-            for name, venture in (('acme', True), ('engineer', False)):
-                (hermes / 'profiles' / name / 'skills').mkdir(parents=True)
-                if venture:
-                    (hermes / 'profiles' / name / 'nix-venture.json').write_text('{"venture": "acme"}')
-            apply('e' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            for skills in (hermes / 'skills', hermes / 'profiles/acme/skills'):
-                self.assertEqual({'venture-factory', 'venture-lead', 't3-delegate', 'crm-lead-ops',
-                                  'company-ops', 'google-drive'}, {p.name for p in (skills / 'nix-os').iterdir()})
-                self.assertEqual((ROOT / 'skills/venture-lead/SKILL.md').read_text(),
-                                 (skills / 'nix-os/venture-lead/SKILL.md').read_text())
-                self.assertEqual((ROOT / 'skills/google-drive/SKILL.md').read_text(),
-                                 (skills / 'nix-os/google-drive/SKILL.md').read_text())
-                self.assertEqual([], [p.name for p in skills.iterdir() if p.name.startswith('.nix-os')])
-            self.assertFalse((hermes / 'profiles/engineer/skills/nix-os').exists())
-            for skill, name in (('company-ops', 'health.py'), ('company-ops', 'digest.py'), ('crm-lead-ops', 'crm.py')):
-                installed = hermes / 'scripts/nix-os' / name
-                self.assertEqual((ROOT / 'skills' / skill / 'scripts' / name).read_bytes(), installed.read_bytes())
-            self.assertEqual('kit-owned', (hermes / 'skills/brainstorming/SKILL.md').read_text())
-
     def test_deploy_retires_the_drive_bridge_and_removes_the_empty_vault_once(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
@@ -437,695 +361,29 @@ class DeploymentTests(unittest.TestCase):
             self.assertTrue((destination / 'Workspace').is_dir())
             self.assertEqual([], calls)
 
-    def fake_hermes(self, state, calls, drop=(), fail=None, on_call=None):
-        """Run a fake Hermes CLI against the disposable mount, with real shell redirection."""
-        store = {}
-
-        def run(argv, input=None):
-            calls.append(argv)
-            self.assertEqual(['docker', 'run'], argv[:2])
-            mount = argv[argv.index('--mount') + 1]
-            home = Path(mount.removeprefix('type=bind,source=').removesuffix(',target=/opt/data'))
-            self.assertTrue(home.is_relative_to(state / 'provisioning'))
-            profiles = home / 'profiles'
-            entry = argv.index('--entrypoint')
-            program, args = argv[entry + 1], argv[entry + 3:]
-            args = ['hermes' if program.endswith('/bin/hermes') else program, *args]
-
-            def local(path):
-                return home / path.removeprefix('/opt/data/')
-
-            if on_call:
-                on_call(args)
-            if fail and fail(args):
-                raise subprocess.CalledProcessError(1, argv)
-            if args[0] == 'sh':  # SOUL.md write as the Hermes user
-                _, _, script, _, text, path = args
-                subprocess.run(['sh', '-c', script, 'write-soul', text, str(local(path))],
-                               check=True, capture_output=True, text=True)
-                return ''
-            if args[0] == 'cat':
-                return local(args[1]).read_text().strip()
-            args = args[1:]  # past `hermes`
-            if args[:2] == ['profile', 'create']:
-                (profiles / args[2]).mkdir(parents=True)
-                (profiles / args[2] / 'SOUL.md').write_text('hermes default soul')
-            elif args[:2] == ['profile', 'rename']:
-                (profiles / args[2]).rename(profiles / args[3])
-                for key in [k for k in store if k[0] == args[2]]:
-                    store[(args[3], key[1])] = store.pop(key)
-            elif args[2:4] == ['config', 'set']:
-                store[(args[1], args[4])] = 'true' if args[4] in drop else args[5]  # a setting Hermes silently ignores
-            elif args[2:4] == ['config', 'get']:
-                if (args[1], args[5]) not in store:
-                    raise subprocess.CalledProcessError(1, argv)
-                value = store[(args[1], args[5])]
-                return json.dumps(False if value == 'false' else value)
-            return ''
-        return run
-
-    def profile_commands(self, calls):
-        return [c[c.index('--entrypoint') + 3:] for c in calls
-                if c[c.index('--entrypoint') + 1].endswith('/bin/hermes')]
-
-    def record(self, state):
-        return json.loads((state / 'provisioning/personal.json').read_text())
-
-    def test_personal_profile_is_built_under_a_staging_name_and_renamed_last(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            calls, early = [], []
-
-            def watch(args):
-                early.append((state / 'hermes/profiles/personal').exists())
-            self.assertEqual('created', deployment.ensure_personal_profile(
-                ROOT, state, self.fake_hermes(state, calls, on_call=watch)))
-            self.assertEqual([False] * len(early), early)
-            manifest = json.loads((ROOT / 'deploy/profiles/personal.json').read_text())
-            pilot = json.loads((ROOT / 'deploy/pilot.json').read_text())
-            profile = state / 'hermes/profiles/personal'
-            self.assertFalse((state / 'hermes/profiles/personalsetup').exists())
-            self.assertEqual((ROOT / manifest['role_file']).read_text(), (profile / 'SOUL.md').read_text())
-            self.assertTrue((state / 'hermes/workspaces/personal').is_dir())
-            commands = self.profile_commands(calls)
-            self.assertEqual(['profile', 'create', 'personalsetup', '--no-alias'], commands[0])  # no description: not routable
-            sets = [c for c in commands if c[2:4] == ['config', 'set']]
-            self.assertEqual({'personalsetup'}, {c[1] for c in sets})
-            self.assertEqual('platforms.discord.enabled', sets[0][4])  # restrictive keys first
-            self.assertEqual('false', sets[0][5])
-            by_key = {c[4]: c[5] for c in sets}
-            self.assertEqual(pilot['model']['provider'], by_key['model.provider'])
-            self.assertEqual(pilot['model']['default'], by_key['model.default'])
-            self.assertEqual('manual', by_key['approvals.mode'])
-            self.assertEqual('deny', by_key['approvals.cron_mode'])
-            self.assertEqual(['profile', 'rename', 'personalsetup', 'personal'], commands[-2])
-            self.assertEqual(['profile', 'describe', 'personal', '--text', manifest['description']], commands[-1])
-            # Shared login only: no clone (would copy .env/credentials), no venture marker, no secrets in the manifest.
-            for forbidden in ('--clone', '--api-key', 'auth.json'):
-                self.assertNotIn(forbidden, json.dumps(calls))
-            self.assertFalse((profile / 'nix-venture.json').exists())
-            self.assertEqual([], [p.name for p in profile.iterdir() if p.name.startswith('.nix') or p.name == 'nix-profile.json'])
-            text = (ROOT / 'deploy/profiles/personal.json').read_text().lower()
-            for word in ('token":', 'password', 'secret":', '@'):
-                self.assertNotIn(word, text)
-
-    def test_personal_ownership_record_is_root_private_and_outside_the_hermes_home(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            record = state / 'provisioning/personal.json'
-            self.assertEqual(0o600, record.stat().st_mode & 0o777)
-            self.assertEqual(0o700, record.parent.stat().st_mode & 0o777)
-            self.assertEqual('complete', self.record(state)['state'])
-            self.assertFalse(list((state / 'hermes').rglob('personal.json')))
-            calls = []  # complete: never touched again, even if the profile is later removed
-            (state / 'hermes/profiles/personal').rename(state / 'hermes/profiles/gone')
-            self.assertEqual('present', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls)))
-            self.assertEqual([], calls)
-
-    def test_incomplete_personal_profile_is_never_reachable_as_personal_and_resumes(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            calls = []
-            with self.assertRaises(ValueError):  # create ran, the Discord readback failed
-                deployment.ensure_personal_profile(
-                    ROOT, state, self.fake_hermes(state, calls, drop=('platforms.discord.enabled',)))
-            self.assertFalse((state / 'hermes/profiles/personal').exists())
-            self.assertFalse((state / 'hermes/workspaces/personal').exists())
-            self.assertFalse((state / 'hermes/profiles/personalsetup').exists())
-            self.assertFalse(list((state / 'provisioning').iterdir()))
-            calls.clear()
-            self.assertEqual('created', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls)))
-            profile = state / 'hermes/profiles/personal'
-            self.assertEqual((ROOT / 'deploy/roles/personal.md').read_text(), (profile / 'SOUL.md').read_text())
-            self.assertFalse((state / 'hermes/profiles/personalsetup').exists())
-            self.assertEqual('complete', self.record(state)['state'])
-
-    def test_personal_provisioning_failures_before_rename_leave_no_personal_profile(self):
-        for label, fail in (
-                ('role write', lambda a: a[0] == 'sh'),
-                ('role read back', lambda a: a[0] == 'cat'),
-                ('model setting', lambda a: a[1:3] == ['-p', 'personalsetup'] and a[-2:-1] == ['model.default'] and a[3:5] == ['config', 'set'])):
-            with self.subTest(label), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                with self.assertRaises(subprocess.CalledProcessError):
-                    deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, [], fail=fail))
-                self.assertFalse((state / 'hermes/profiles/personal').exists())
-                self.assertFalse(list((state / 'provisioning').iterdir()))
-
-    def test_personal_rename_and_describe_failures_leave_no_live_changes(self):
-        for step in ('rename', 'describe'):
-            with self.subTest(step), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                broken = lambda a: a[1:3] == ['profile', step]
-                with self.assertRaises(subprocess.CalledProcessError):
-                    deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, [], fail=broken))
-                self.assertFalse((state / 'hermes/profiles/personal').exists())
-                self.assertFalse((state / 'hermes/workspaces/personal').exists())
-                self.assertEqual('created', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, [])))
-                self.assertEqual('complete', self.record(state)['state'])
-
-    def test_interrupted_publication_reuses_only_the_recorded_workspace(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            rename = deployment._rename_directory_noreplace
-
-            def interrupt(src_fd, src, dst_fd, dst):
-                if src == 'personal':
-                    raise OSError('interrupted profile publication')
-                rename(src_fd, src, dst_fd, dst)
-            with patch.object(deployment, '_rename_directory_noreplace', side_effect=interrupt):
-                with self.assertRaises(OSError):
-                    deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            workspace = state / 'hermes/workspaces/personal'
-            self.assertEqual('prepared', self.record(state)['state'])
-            self.assertEqual(deployment._directory_identity(workspace), self.record(state)['workspace'])
-            workspace.chmod(0o750)
-            self.assertEqual('resumed', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, [])))
-            self.assertEqual(0o750, workspace.stat().st_mode & 0o777)
-            self.assertEqual('complete', self.record(state)['state'])
-
-    def test_interrupted_record_update_recovers_without_touching_the_live_profile(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            save = deployment._save_personal_record
-
-            def interrupt(state, name, phase, **fields):
-                if phase == 'complete':
-                    raise OSError('interrupted record update')
-                save(state, name, phase, **fields)
-            with patch.object(deployment, '_save_personal_record', side_effect=interrupt):
-                with self.assertRaises(OSError):
-                    deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            self.assertEqual('prepared', self.record(state)['state'])
-            calls = []
-            self.assertEqual('resumed', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls)))
-            self.assertEqual([], calls)
-            self.assertEqual('complete', self.record(state)['state'])
-
-    def test_existing_personal_profile_is_never_touched_or_adopted(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            profile = state / 'hermes/profiles/personal'
-            (profile / 'memories').mkdir(parents=True)
-            (profile / 'SOUL.md').write_text('operator edited')
-            (profile / 'memories/MEMORY.md').write_text('private')
-            # The Hermes user can write anything inside the profile, including the old in-profile proofs.
-            (profile / '.nix-profile-creating').write_text('forged\n')
-            (profile / 'nix-profile.json').write_text('{"profile": "personal"}')
-            calls = []
-            self.assertEqual('present', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls)))
-            self.assertEqual([], calls)
-            self.assertEqual('operator edited', (profile / 'SOUL.md').read_text())
-            self.assertFalse((state / 'provisioning').exists())
-        with tempfile.TemporaryDirectory() as td:  # a forged record cannot be bound to a profile it did not stage
-            state = self.prepare_state(td)
-            (state / 'hermes/profiles/personal').mkdir(parents=True)
-            (state / 'hermes/profiles/personalsetup').mkdir()
-            deployment._save_personal_record(state, 'personal', 'staged', identity=[1, 2])
-            calls = []
-            self.assertEqual('present', deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls)))
-            self.assertEqual([], calls)
-
-    def test_existing_live_staging_profile_is_not_adopted(self):
-        with tempfile.TemporaryDirectory() as td:  # staging name taken by something deployment never recorded
-            state = self.prepare_state(td)
-            (state / 'hermes/profiles/personalsetup').mkdir()
-            calls = []
-            with self.assertRaises(ValueError):
-                deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, calls))
-            self.assertEqual([], calls)
-            self.assertFalse((state / 'hermes/profiles/personal').exists())
-
-    def test_live_staging_replacement_is_never_configured_or_published(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            replacement = state / 'hermes/profiles/personalsetup'
-
-            def swap(args):
-                if args[-2:-1] == ['platforms.discord.enabled'] and args[3:5] == ['config', 'set']:
-                    replacement.mkdir()
-                    (replacement / 'SOUL.md').write_text('replacement')
-            self.assertEqual('created', deployment.ensure_personal_profile(
-                ROOT, state, self.fake_hermes(state, [], on_call=swap)))
-            target = state / 'hermes/profiles/personal'
-            self.assertNotEqual(replacement.stat().st_ino, target.stat().st_ino)
-            self.assertEqual('replacement', (replacement / 'SOUL.md').read_text())
-            self.assertEqual((ROOT / 'deploy/roles/personal.md').read_text(), (target / 'SOUL.md').read_text())
-
-    def test_personal_publication_never_replaces_a_concurrent_destination(self):
-        for parent in ('profiles', 'workspaces'):
-            with self.subTest(parent), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                target = state / 'hermes' / parent / 'personal'
-                rename = deployment._rename_directory_noreplace
-                reached = []
-
-                def occupy(src_fd, src, dst_fd, dst):
-                    if (src == 'personal') == (parent == 'profiles'):
-                        target.mkdir()
-                        reached.append(target.stat().st_ino)
-                    rename(src_fd, src, dst_fd, dst)
-                with patch.object(deployment, '_rename_directory_noreplace', side_effect=occupy):
-                    with self.assertRaises(FileExistsError):
-                        deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-                self.assertEqual([target.stat().st_ino], reached)
-                self.assertEqual([], list(target.iterdir()))
-                self.assertEqual('prepared', self.record(state)['state'])
-
-    def test_personal_profile_refuses_symlinks_without_touching_their_targets(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            (state / 'hermes/profiles/personal').symlink_to(Path(td))
-            with self.assertRaises(ValueError):
-                deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-        for link in ('workspaces', 'workspaces/personal'):
-            with self.subTest(link), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                victim = Path(td) / 'victim'
-                victim.mkdir(mode=0o755)
-                victim.chmod(0o755)
-                (state / 'hermes' / link).parent.mkdir(parents=True, exist_ok=True)
-                (state / 'hermes' / link).symlink_to(victim)
-                with self.assertRaises(ValueError):
-                    deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-                self.assertEqual(0o755, victim.stat().st_mode & 0o777)  # root never chmod/chowned through the link
-                self.assertEqual([], list(victim.iterdir()))
-                self.assertFalse((state / 'hermes/profiles/personal').exists())
-
-    def test_personal_workspace_is_private_and_owned_by_the_hermes_user(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            workspace = state / 'hermes/workspaces/personal'
-            self.assertEqual(0o700, workspace.stat().st_mode & 0o777)
-            self.assertEqual(deployment.HERMES_UID, workspace.stat().st_uid)
-
-    def test_existing_personal_workspace_is_refused_with_ownership_and_mode_intact(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            workspace = state / 'hermes/workspaces/personal'
-            workspace.mkdir(parents=True)
-            workspace.chmod(0o751)
-            before = workspace.stat()
-            with self.assertRaises(ValueError):
-                deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            after = workspace.stat()
-            self.assertEqual((before.st_uid, before.st_gid, before.st_mode),
-                             (after.st_uid, after.st_gid, after.st_mode))
-            self.assertFalse((state / 'hermes/profiles/personal').exists())
-
-    def release_with(self, td, edit):
-        release = Path(td) / 'release'
-        shutil.copytree(ROOT, release, ignore=shutil.ignore_patterns('.git', 'node_modules', '__pycache__'))
-        edit(release)
-        return release
-
-    def test_broken_personal_contract_is_a_handled_failure_not_a_failed_deployment(self):
-        def manifest(change):
-            def edit(release):
-                path = release / 'deploy/profiles/personal.json'
-                data = json.loads(path.read_text())
-                path.write_text(json.dumps(change(data)))
-            return edit
-
-        def pilot(change):
-            def edit(release):
-                path = release / 'deploy/pilot.json'
-                data = json.loads(path.read_text())
-                path.write_text(json.dumps(change(data)))
-            return edit
-
-        def drop(container, key):
-            return lambda data: ({k: v for k, v in data.items() if k != key} if container is None
-                                 else {**data, container: {k: v for k, v in data[container].items() if k != key}})
-        broken = {
-            'no config': manifest(drop(None, 'config')),
-            'no profile': manifest(drop(None, 'profile')),
-            'no role file': manifest(drop(None, 'role_file')),
-            'no model source': manifest(drop('model', 'source')),
-            'manifest is a list': manifest(lambda data: [data]),
-            'config is a list': manifest(lambda data: {**data, 'config': ['x']}),
-            'discord not disabled': manifest(lambda data: {**data, 'config': {**data['config'], 'platforms.discord.enabled': True}}),
-            'no manual approval': manifest(drop('config', 'approvals.mode')),
-            'approvals loosened': manifest(lambda data: {**data, 'config': {**data['config'], 'approvals.mode': 'off'}}),
-            'no cron approval': manifest(drop('config', 'approvals.cron_mode')),
-            'cron approval loosened': manifest(lambda data: {**data, 'config': {**data['config'], 'approvals.cron_mode': 'allow'}}),
-            'additional config key': manifest(lambda data: {**data, 'config': {**data['config'], 'gateway.multiplex_profiles': True}}),
-            'role outside release': manifest(lambda data: {**data, 'role_file': '../../etc/hosts'}),
-            'pilot without default': pilot(drop('model', 'default')),
-            'pilot without model': pilot(drop(None, 'model')),
-            'pilot is a list': pilot(lambda data: [data]),
-        }
-        for label, edit in broken.items():
-            with self.subTest(label), tempfile.TemporaryDirectory() as td:
-                state = self.prepare_state(td)
-                release = self.release_with(td, edit)
-                (state / 'installed-inputs.json').write_text(json.dumps(deployment.native_inputs(release)))
-                with self.assertRaises(ValueError):
-                    deployment.ensure_personal_profile(release, state, self.fake_hermes(state, []))
-                calls, stderr = [], io.StringIO()
-                with contextlib.redirect_stderr(stderr):
-                    apply('d' * 40, release, state, Path(td) / 'current', run=self.healthy_runner(calls),
-                          personal=deployment.ensure_personal_profile)
-                self.assertEqual('healthy', json.loads((state / 'deployment.json').read_text())['status'])
-                self.assertIn('Personal profile provisioning failed', stderr.getvalue())
-                self.assertFalse((state / 'hermes/profiles/personalsetup').exists())
-                self.assertFalse((state / 'hermes/profiles/personal').exists())
-
-    def test_personal_profile_failure_never_fails_the_deployment_and_is_not_a_company_target(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            seen = []
-
-            def broken(source, st, run):
-                seen.append(True)
-                raise subprocess.CalledProcessError(1, ['hermes', 'SECRET-ROLE-TEXT'])
-
-            stderr = io.StringIO()
-            with contextlib.redirect_stderr(stderr):
-                apply('c' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]), personal=broken)
-            self.assertEqual([True], seen)
-            self.assertNotIn('SECRET-ROLE-TEXT', stderr.getvalue())
-            self.assertEqual('healthy', json.loads((state / 'deployment.json').read_text())['status'])
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            deployment.ensure_personal_profile(ROOT, state, self.fake_hermes(state, []))
-            (state / 'hermes/profiles/personal/skills').mkdir()
-            self.assertNotIn(state / 'hermes/profiles/personal/skills', deployment.os_skill_targets(state))
-            self.assertNotIn(state / 'hermes/profiles/personal', _real_venture_profiles(state))
-
-    def test_os_skill_sync_never_follows_symlinked_profiles_and_recovers_interrupted_swap(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills').mkdir()
-            outside = Path(td) / 'outside'
-            (outside / 'skills').mkdir(parents=True)
-            (outside / 'nix-venture.json').write_text('{"venture": "evil"}')
-            (hermes / 'profiles/evil').symlink_to(outside)
-            (hermes / 'profiles/clone/skills').mkdir(parents=True)
-            (hermes / 'profiles/clone/nix-venture.json').write_text('{"venture": "acme"}')
-            # interrupted previous run: live category moved aside, never restored
-            (hermes / 'skills/.nix-os.prev/venture-lead').mkdir(parents=True)
-            apply('9' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            self.assertEqual([], list((outside / 'skills').iterdir()))
-            self.assertTrue((hermes / 'skills/nix-os/venture-factory/SKILL.md').is_file())
-            self.assertFalse((hermes / 'skills/.nix-os.prev').exists())
-            self.assertFalse((hermes / 'profiles/clone/skills/nix-os').exists())
-
-    def test_idle_gate_scripts_are_installed_as_the_hermes_user_into_each_owning_profile_only(self):
-        import builtins
-        import unittest.mock as mock
-        collector = (ROOT / 'skills/company-ops/scripts/collect_evidence.py').read_text()
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills').mkdir()
-            (hermes / 'profiles/acme/skills').mkdir(parents=True)
-            (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
-            (hermes / 'profiles/clone/skills').mkdir(parents=True)
-            (hermes / 'profiles/clone/nix-venture.json').write_text('{"venture": "acme"}')  # copied marker
-            installs = []
-
-            def runner(argv, input=None):
-                if argv[:4] == ['docker', 'exec', '-i', '-u']:
-                    installs.append((argv, input))
-                return ''
-            touched = []
-            real_open, real_os_open = builtins.open, os.open
-
-            def watch(path, *args, **kw):
-                touched.append(str(path))
-                return real_open(path, *args, **kw)
-
-            def watch_os(path, *args, **kw):
-                touched.append(str(path))
-                return real_os_open(path, *args, **kw)
-            with mock.patch.object(builtins, 'open', watch), mock.patch.object(os, 'open', watch_os), \
-                    mock.patch.object(deployment, '_root_write', side_effect=AssertionError('root write')):
-                deployment.install_gate_scripts(ROOT, state, runner)
-            expected = {}
-            for home in ('/opt/data', '/opt/data/profiles/acme'):
-                for loop in ('outcome', 'distill', 'improvement'):
-                    expected[(home, f'gate-{loop}.py')] = collector
-            seen = {}
-            for argv, text in installs:
-                self.assertEqual(['docker', 'exec', '-i', '-u', '10000', 'nixos-hermes', 'sh', '-c'], argv[:8])
-                self.assertEqual(deployment.INSTALL_SCRIPT, argv[8])
-                self.assertEqual(['install-script'], argv[9:10])
-                directory, name, mode = argv[10:]
-                self.assertEqual('755', mode)
-                self.assertTrue(directory.endswith('/scripts/nix-gates'))
-                seen[(directory.removesuffix('/scripts/nix-gates'), name)] = text  # the content travels over stdin
-            self.assertEqual(expected, seen)
-            self.assertEqual(len(expected), len(installs))
-            self.assertFalse(any('clone' in str(a) for argv, _ in installs for a in argv))
-            # The host side of the deployment (root) neither opens nor creates anything under the profiles.
-            self.assertEqual([], [p for p in touched if '/hermes/scripts' in p or '/profiles/' in p and 'scripts' in p])
-            self.assertFalse((hermes / 'scripts').exists())
-            self.assertFalse((hermes / 'profiles/acme/scripts').exists())
-        with tempfile.TemporaryDirectory() as td:  # and the full deployment installs through the injected runner
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills').mkdir()
-            (hermes / 'profiles/acme/skills').mkdir(parents=True)
-            (hermes / 'profiles/acme/nix-venture.json').write_text('{"venture": "acme"}')
-            calls = []
-            healthy = self.healthy_runner(calls)
-            apply('8' * 40, ROOT, state, Path(td) / 'current', run=lambda argv, input=None: healthy(argv))
-            names = sorted(c[10:13] for c in calls if c[:4] == ['docker', 'exec', '-i', '-u'] and 'install-script' in c)
-            self.assertEqual(6, len(names))
-            self.assertEqual({'health.py', 'digest.py', 'crm.py', 'drift_metrics.py'},
-                             {p.name for p in (hermes / 'scripts/nix-os').iterdir()})
-            self.assertEqual((ROOT / 'automation/quality/metrics.py').read_bytes(),
-                             (hermes / 'scripts/nix-os/drift_metrics.py').read_bytes())
-
-    def test_venture_leads_get_the_nixkit_core_skills_directory(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            hermes = state / 'hermes'
-            (hermes / 'skills').mkdir()
-            for name, owner in (('acme', 'acme'), ('beta', 'beta'), ('gamma', 'gamma'), ('delta', 'delta'),
-                                ('eps', 'eps'), ('clone', 'acme')):
-                (hermes / f'profiles/{name}/skills').mkdir(parents=True)
-                (hermes / f'profiles/{name}/nix-venture.json').write_text(json.dumps({'venture': owner}))
-            old, new = deployment.NIXKIT_SKILLS, deployment.LEAD_SKILLS
-            stored = {'acme': None, 'beta': '/srv/own', 'gamma': [old], 'delta': ['/a', old, '/b', new],
-                      'eps': [new]}  # None: key not set; gamma and delta carry the earlier partial directory
-            calls = []
-
-            def runner(argv, input=None):
-                calls.append(argv)
-                profile, command = argv[7], argv[8:]
-                if command[:3] == ['config', 'get', '--json']:
-                    if stored[profile] is None:
-                        raise subprocess.CalledProcessError(1, argv, stderr=f'Config key not set: {command[3]}\n')
-                    return json.dumps(stored[profile])
-                if command[:2] == ['config', 'set']:
-                    stored[profile] = json.loads(command[3])
-                return ''
-            deployment.share_core_skills(state, runner)
-            self.assertEqual({'acme': [new], 'beta': ['/srv/own', new], 'gamma': [new], 'delta': ['/a', '/b', new],
-                              'eps': [new]}, stored)
-            self.assertTrue(all(c[:7] == ['docker', 'exec', '-u', '10000', 'nixos-hermes', 'hermes', '-p'] for c in calls))
-            self.assertEqual({'acme', 'beta', 'gamma', 'delta', 'eps'}, {c[7] for c in calls})  # never the default or a copy
-            self.assertEqual(['acme', 'beta', 'delta', 'gamma'], sorted(c[7] for c in calls if c[8:10] == ['config', 'set']))
-            for wrong in ({'not': 'a list'}, {}, 0, [1]):
-                stored['acme'] = wrong
-                with self.assertRaises(ValueError):
-                    deployment.share_core_skills(state, runner)
-            stored['acme'] = []
-
-            def after_set(readback):
-                answers = ['[]', readback]  # unset before the write, then the readback
-                return lambda argv, input=None: answers.pop(0) if 'get' in argv else ''
-            for readback in ('[]', json.dumps(json.dumps([new])), json.dumps([new, 'x']), json.dumps([old, new])):
-                with self.assertRaises(ValueError):  # a set that does not read back exactly fails the deployment
-                    deployment.share_core_skills(state, after_set(readback))
-
-    def test_lead_core_volumes_bind_every_core_skill_read_only(self):
-        manifest = json.loads((ROOT / 'deploy/packs/packs.json').read_text())
-        names = manifest['packs']['core']
-        with tempfile.TemporaryDirectory() as td:
-            core = Path(td)
-            for name in names:
-                (core / name).mkdir()
-                (core / name / 'SKILL.md').write_text(f'---\nname: {name}\n---\n')
-            volumes = deployment.lead_core_volumes(core, set(names))
-            self.assertEqual(sorted(names), [Path(v['target']).name for v in volumes])
-            self.assertTrue({'orchestration', 'verification-before-completion', 'writing-plans'} <= set(names))
-            for volume in volumes:
-                self.assertEqual({'type': 'bind', 'source': str(core / Path(volume['target']).name),
-                                  'target': f"{deployment.LEAD_SKILLS}/{Path(volume['target']).name}",
-                                  'read_only': True, 'bind': {'create_host_path': False}}, volume)
-            self.assertFalse(deployment.LEAD_SKILLS.startswith('/opt/data/'))  # no profile reads it implicitly
-            # The compose override gives hermes the default profile's missing binds plus every core skill for leads.
-            volumes = deployment.pack_volumes(core, {'hermes': ['orchestration'], 't3': ['grilling']}, names)
-            hermes_targets = [v['target'] for v in volumes['hermes']['volumes']]
-            self.assertEqual([f'{deployment.NIXKIT_SKILLS}/orchestration']
-                             + [f'{deployment.LEAD_SKILLS}/{name}' for name in sorted(names)], hermes_targets)
-            self.assertEqual(['/var/lib/t3/.agents/skills/grilling', '/opt/nixkit'],
-                             [v['target'] for v in volumes['t3']['volumes']])
-            self.assertTrue(all(v['read_only'] for vs in volumes.values() for v in vs['volumes']))
-            for wrong in (['not-core'], 'grilling', [1]):
-                with self.assertRaises(ValueError):
-                    deployment.pack_volumes(core, {'hermes': wrong, 't3': []}, names)
-            (core / 'orchestration/SKILL.md').unlink()
-            with self.assertRaises(ValueError):
-                deployment.lead_core_volumes(core, set(names))
-            with self.assertRaises(ValueError):
-                deployment.pack_volumes(core, {'hermes': [], 't3': []}, names)
-
-    def test_hermes_install_script_writes_atomically_with_the_given_mode(self):
-        with tempfile.TemporaryDirectory() as td:
-            directory = Path(td).resolve() / 'profiles/acme/scripts/nix-gates'  # parents absent: created by the script
-            for text, mode in (('first\n', '755'), ('second\n', '644')):
-                subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), 'gate.py', mode],
-                               input=text, text=True, check=True)
-                self.assertEqual(text, (directory / 'gate.py').read_text())
-                self.assertEqual(int(mode, 8), (directory / 'gate.py').stat().st_mode & 0o777)
-                self.assertEqual(['gate.py'], sorted(p.name for p in directory.iterdir()))  # no staging file left
-            failed = subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', '/proc/none/x', 'gate.py', '755'],
-                                    input='x', text=True, capture_output=True)
-            self.assertNotEqual(0, failed.returncode)
-
-    def install(self, directory, text='new\n', name='gate-outcome.py', mode='755'):
-        return subprocess.run(['sh', '-c', deployment.INSTALL_SCRIPT, 'install-script', str(directory), name, mode],
-                              input=text, text=True, capture_output=True)
-
-    def test_gate_upgrade_preserves_deployment_directory_and_legacy_files(self):
-        with tempfile.TemporaryDirectory() as td:
-            profile = Path(td).resolve()
-            managed = profile / 'scripts/nix-os'
-            managed.mkdir(parents=True)
-            for name in ('health.py', 'digest.py', 'crm.py', 'gate-outcome.py'):
-                (managed / name).write_text(name)
-            managed.chmod(0o555)
-            try:
-                before = managed.stat()
-                gates = profile / 'scripts/nix-gates'
-                for text in ('first', 'second'):
-                    result = self.install(gates, text)
-                    self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual(text, (gates / 'gate-outcome.py').read_text())
-                    after = managed.stat()
-                    self.assertEqual((before.st_ino, before.st_uid, before.st_mode),
-                                     (after.st_ino, after.st_uid, after.st_mode))
-                    self.assertEqual({'health.py', 'digest.py', 'crm.py', 'gate-outcome.py'},
-                                     {p.read_text() for p in managed.iterdir()})
-                    self.assertEqual({'nix-os', 'nix-gates'}, {p.name for p in gates.parent.iterdir()})
-            finally:
-                managed.chmod(0o755)
-
-    def test_hermes_install_script_never_drops_the_file_inside_a_directory_at_the_destination(self):
-        with tempfile.TemporaryDirectory() as td:
-            directory = Path(td).resolve() / 'scripts/nix-gates'
-            (directory / 'gate-outcome.py').mkdir(parents=True)  # a directory where the script belongs
-            done = self.install(directory)
-            self.assertNotEqual(0, done.returncode)
-            self.assertTrue((directory / 'gate-outcome.py').is_dir())
-            self.assertEqual([], list((directory / 'gate-outcome.py').iterdir()))  # nothing staged inside it
-
-    def test_hermes_install_script_refuses_symlinked_profile_scripts_or_gate_directories(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td).resolve()
-            outside = root / 'outside'
-            outside.mkdir()
-            cases = {}
-            real = root / 'real-profile'
-            real.mkdir()
-            (real / 'scripts').symlink_to(outside, target_is_directory=True)
-            cases['scripts'] = real / 'scripts/nix-gates'
-            second = root / 'second-profile/scripts'
-            second.mkdir(parents=True)
-            (second / 'nix-gates').symlink_to(outside, target_is_directory=True)
-            cases['nix-gates'] = second / 'nix-gates'
-            (root / 'linked-profile').symlink_to(outside, target_is_directory=True)
-            cases['profile'] = root / 'linked-profile/scripts/nix-gates'
-            for label, directory in cases.items():
-                with self.subTest(link=label):
-                    done = self.install(directory)
-                    self.assertNotEqual(0, done.returncode)
-                    self.assertIn('refusing', done.stderr)
-                    self.assertEqual([], list(outside.iterdir()))  # nothing written, nothing created through the link
-
-    def test_crm_is_opt_in_and_its_secrets_are_generated_once(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            calls = []
-            apply('1' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls))
-            self.assertFalse(any('--profile' in c for c in calls))
-            self.assertFalse((state / 'twenty').exists())
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            (state / 'twenty').mkdir()
-            (state / 'twenty/ENABLED').write_text('needed by a venture')
-            deployment.TWENTY_DB_OWNER = deployment.TWENTY_APP_OWNER = (os.getuid(), os.getgid())
-            calls = []
-            runner = self.healthy_runner(calls)
-            def with_crm(argv, input=None):
-                if argv == ['ss', '-lntH']:
-                    return runner(argv) + '\nLISTEN 0 128 127.0.0.1:3020 0.0.0.0:*'
-                if argv[-1] == 'nixos-twenty-server':
-                    calls.append(argv)
-                    return 'healthy'
-                return runner(argv)
-            apply('2' * 40, ROOT, state, Path(td) / 'current', run=with_crm)
-            self.assertTrue(any(c[-2:] == ['--profile', 'crm'] or '--profile' in c for c in calls))
-            server = (state / 'twenty/server.env').read_text()
-            self.assertIn('APP_SECRET=', server)
-            self.assertEqual(0o600, (state / 'twenty/server.env').stat().st_mode & 0o777)
-            apply('3' * 40, ROOT, state, Path(td) / 'current', run=with_crm)
-            self.assertEqual(server, (state / 'twenty/server.env').read_text())  # never regenerated
-            (state / 'twenty/db.env').unlink()
-            with self.assertRaisesRegex(ValueError, 'half-present'):
-                apply('4' * 40, ROOT, state, Path(td) / 'current', run=with_crm)
-            (state / 'twenty/server.env').unlink()
-            (state / 'twenty/db/PG_VERSION').write_text('16')
-            with self.assertRaisesRegex(ValueError, 'never regenerate'):
-                apply('5' * 40, ROOT, state, Path(td) / 'current', run=with_crm)
-
-    def test_disabling_crm_stops_running_twenty_containers(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            calls = []
-            runner = self.healthy_runner(calls)
-            def with_leftover(argv, input=None):
-                if argv[:2] == ['docker', 'ps']:
-                    calls.append(argv)
-                    return 'nixos-twenty-db\nnixos-twenty-worker'
-                return runner(argv)
-            apply('6' * 40, ROOT, state, Path(td) / 'current', run=with_leftover)
-            stops = [c[-1] for c in calls if c[:2] == ['docker', 'stop'] and 'twenty' in c[-1]]
-            self.assertEqual(['nixos-twenty-worker', 'nixos-twenty-db'], stops)
-            self.assertFalse(any('rm' in c or 'down' in c for c in calls))
-    def test_health_publication_refuses_symlinked_nix_and_never_fails_deploy(self):
+    def test_health_publication_refuses_a_linked_directory_and_never_fails_deploy(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
             outside = Path(td) / 'outside'
             outside.mkdir()
-            nix = state / 'hermes/nix'
-            nix.rename(Path(td) / 'real-nix')
-            nix.symlink_to(outside)
+            (state / 'health').symlink_to(outside)
             with patch.object(deployment, 'container_health', return_value={}):
                 deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})  # no exception
             self.assertEqual([], list(outside.iterdir()))
-
-    def test_hermes_health_survives_a_failed_t3_publication(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
+            (state / 'health').unlink()
             (state / 'health').mkdir()
             with patch.object(deployment, 'container_health', return_value={}), \
                     patch.object(deployment, '_root_write', side_effect=OSError('read-only')):
-                deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})
-            self.assertTrue((state / 'hermes/nix/health.json').is_file())
+                deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})  # no exception
+            self.assertFalse((state / 'hermes/nix/health.json').exists())  # Hermes reads no health any more
             unit = (ROOT / 'scripts/approval/nixos-approval.service').read_text()
             self.assertIn(' -/srv/nix-clean/health\n', unit)  # the timer refreshes this copy too
+            self.assertNotIn('/srv/nix-clean/hermes', unit)
 
     def test_health_refresh_publishes_only_operational_metadata(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
+            (state / 'health').mkdir()
             compose = (ROOT / 'deploy/compose.yaml').read_text()
             self.assertCountEqual(deployment.HEALTH_SERVICES, [
                 line.split('nixos-', 1)[1] for line in compose.splitlines()
@@ -1153,21 +411,17 @@ class DeploymentTests(unittest.TestCase):
             }.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            docker = subprocess.CompletedProcess([], 1, '/nixos-hermes running healthy\n'
-                                                  '/nixos-t3 exited unhealthy\n')
+            docker = subprocess.CompletedProcess([], 1, '/nixos-t3 exited unhealthy\n')
             with patch.object(deployment.subprocess, 'run', return_value=docker) as inspect:
                 deployment.publish_health(state, recovery=state / 'recovery', pat_expiry=state / 'builder-pat-expiry')
                 inspect.assert_called_once()
-                self.assertEqual(['nixos-hermes', 'nixos-t3', 'nixos-hindsight'],
+                self.assertEqual(['nixos-t3', 'nixos-hindsight'],
                                  inspect.call_args.args[0][5:])
-            output = (state / 'hermes/nix/health.json').read_text()
+            output = (state / 'health/health.json').read_text()
             self.assertNotIn('private-marker', output)
             self.assertNotIn(str(core), output)
             snapshot = json.loads(output)
-            self.assertEqual({
-                'hermes': 'healthy', 't3': 'exited', 'hindsight': 'unavailable',
-                **dict.fromkeys(('twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker'), 'disabled'),
-            }, snapshot['containers'])
+            self.assertEqual({'t3': 'exited', 'hindsight': 'unavailable'}, snapshot['containers'])
             self.assertEqual(stamp, snapshot['backup_last_success'])
             self.assertEqual(stamp, snapshot['approval_worker_last_success'])
             self.assertEqual('failed', snapshot['deploy_attempt_status'])
@@ -1185,23 +439,6 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn('|| exit 0', start)
         self.assertIn('--refresh-health', next(line for line in unit.splitlines() if line.startswith('ExecStopPost=')))
 
-    def test_paperclip_is_stopped_never_removed_and_not_required(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            (state / 'paperclip/archived.db').write_text('history')
-            calls = []
-            runner = self.healthy_runner(calls)
-            def paperclip_running(argv, input=None):
-                if argv[:2] == ['docker', 'ps'] and 'name=^nixos-paperclip$' in argv:
-                    calls.append(argv)
-                    return 'pc123'
-                return runner(argv)
-            apply('7' * 40, ROOT, state, Path(td) / 'current', run=paperclip_running)
-            self.assertIn(['docker', 'stop', '--time', '90', 'nixos-paperclip'], calls)
-            self.assertFalse(any(c[:2] == ['docker', 'rm'] or 'down' in c for c in calls))
-            self.assertEqual('history', (state / 'paperclip/archived.db').read_text())
-        self.assertNotIn('paperclip:', (ROOT / 'deploy/compose.yaml').read_text())
-
     def test_launcher_rejects_shell_commands_refs_and_malformed_hashes(self):
         for value in ('main', 'a' * 39, 'a' * 41, 'a' * 40 + '; id', '--help', '$(id)'):
             with self.subTest(value=value):
@@ -1210,10 +447,12 @@ class DeploymentTests(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
 
 
+
 class DriveCredentialIsolationTests(unittest.TestCase):
-    def test_only_hermes_can_reach_the_drive_credential(self):
+    def test_no_deployed_service_can_reach_the_drive_credential(self):
         import re
         compose = (ROOT / 'deploy/compose.yaml').read_text()
+        self.assertEqual(['t3', 'hindsight'], re.findall(r'^  ([\w-]+):\n', compose.split('\nnetworks:\n')[0], re.M))
         for service in ('t3', 'hindsight'):
             section = re.search(rf'^  {service}:\n(.*?)(?=^  [\w-]+:|\Z)', compose, re.M | re.S)[1]
             mounts = re.findall(r'^        source: (.+)$', section, re.M)
@@ -1223,21 +462,10 @@ class DriveCredentialIsolationTests(unittest.TestCase):
                 path = Path(source.split('}/', 1)[1])
                 self.assertNotIn('..', path.parts)
                 self.assertNotEqual(path.parts[0], 'hermes', service + ' must not mount Hermes state (Drive credential)')
-            for forbidden in ('docker.sock', '.config/gws', 'GOOGLE_WORKSPACE_CLI'):
+                self.assertNotEqual(path.parts[0], 'drive', service + ' must not mount the legacy Drive bridge state')
+            for forbidden in ('docker.sock', '.config/gws', 'GOOGLE_WORKSPACE_CLI', 'rclone.conf'):
                 self.assertNotIn(forbidden, section, service)
-        # Hermes itself keeps the generic isolation guards: bind sources under the native root, no parent escapes,
-        # no Docker socket, and no legacy Drive bridge state (the retired rclone vault).
-        hermes_section = re.search(r'^  hermes:\n(.*?)(?=^  [\w-]+:|\Z)', compose, re.M | re.S)[1]
-        hermes_mounts = re.findall(r'^        source: (.+)$', hermes_section, re.M)
-        self.assertTrue(hermes_mounts)
-        for source in hermes_mounts:
-            self.assertRegex(source, r'^\$\{NIX_CLEAN_ROOT:[^}]+\}/[\w(]')
-            path = Path(source.split('}/', 1)[1])
-            self.assertNotIn('..', path.parts)
-            self.assertNotEqual(path.parts[0], 'drive', 'Hermes must not mount the legacy Drive bridge state')
-        for forbidden in ('docker.sock', 'rclone.conf'):
-            self.assertNotIn(forbidden, hermes_section)
-        dockerfile = (ROOT / 'deploy/hermes/Dockerfile').read_text()
-        self.assertIn('GOOGLE_WORKSPACE_CLI_CONFIG_DIR=/opt/data/.config/gws', dockerfile)  # inside the Hermes home only
-        hermes = re.search(r'^  hermes:\n(.*?)(?=^  [\w-]+:|\Z)', compose, re.M | re.S)[1]
-        self.assertIn('network_mode: host', hermes)  # the documented gws loopback sign-in tunnel depends on it
+
+
+if __name__ == '__main__':
+    unittest.main()

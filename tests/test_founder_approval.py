@@ -335,7 +335,7 @@ class FounderApprovalTests(unittest.TestCase):
             (self.root / path).touch()
         config = json.loads(subprocess.check_output(
             ['docker', 'compose', '-f', str(compose), '--profile', 'crm', 'config', '--format', 'json'],
-            env=dict(os.environ, NIX_CLEAN_ROOT=str(self.root), HERMES_IMAGE='nixos-hermes:test', T3_BUILD_TAG='test', TODOIST_API_TOKEN='test-fixture')))
+            env=dict(os.environ, NIX_CLEAN_ROOT=str(self.root), T3_BUILD_TAG='test', TODOIST_API_TOKEN='test-fixture')))
         spool_mounts = []
         for name, service in config['services'].items():
             self.assertNotIn('TODOIST_API_TOKEN', service.get('environment', {}))
@@ -345,9 +345,8 @@ class FounderApprovalTests(unittest.TestCase):
                     self.assertFalse((self.root / private).is_relative_to(source))
                 if source.parent == self.spool:
                     spool_mounts.append((name, source.name, mount.get('read_only', False)))
-        # The two services whose agents may ask for founder tasks. Both write requests and only read answers.
-        self.assertCountEqual([(name, *mount) for name in ('hermes', 't3')
-                               for mount in (('outbox', False), ('status', True))], spool_mounts)
+        # T3 is the one service whose agents may ask for founder tasks. It writes requests and only reads answers.
+        self.assertCountEqual([('t3', 'outbox', False), ('t3', 'status', True)], spool_mounts)
 
 
 if __name__ == '__main__':

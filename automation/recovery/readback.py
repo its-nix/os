@@ -63,7 +63,7 @@ def postgres_rows(name, root, work, live):
     """Rows per table, read from a throwaway copy in single-user mode with no network."""
     container, data = POSTGRES[name]
     copy = work / name
-    if live:
+    if live and name == 'hindsight':  # the archived Twenty is stopped, so its files are copied as they are
         create.pg_backup(container, root / data, copy)
     else:
         size = sum(p.st_size for p in state.file_stats(root / data) if stat.S_ISREG(p.st_mode))
@@ -148,10 +148,12 @@ def count(root, work, live):
     if not work.is_dir():
         raise Refusal('the work directory does not exist; pass --work')
     report = {'schema_version': 1, 'counted_at': datetime.now(UTC).isoformat(), 'live': live,
-              'crm': create.crm_enabled(root), 'databases': {}, 'files': {}}
+              'crm': (root / 'twenty/ENABLED').is_file(), 'databases': {}, 'files': {}}
     names = [name for name, (_, data) in POSTGRES.items() if (root / data / 'PG_VERSION').is_file()]
     if not live and any(os.path.lexists(root / POSTGRES[name][1] / 'postmaster.pid') for name in names):
         raise Refusal('PostgreSQL runs on this state root; pass --live')
+    if 'twenty' in names and os.path.lexists(root / state.TWENTY_DATA / 'postmaster.pid'):
+        raise Refusal('the archived Twenty CRM must be stopped before counting')
     with deploy_lock(live), tempfile.TemporaryDirectory(prefix='nixos-readback-', dir=work) as scratch:
         for name in names:
             report['databases']['postgres:' + name] = postgres_rows(name, root, Path(scratch), live)

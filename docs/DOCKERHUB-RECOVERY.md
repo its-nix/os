@@ -2,18 +2,18 @@
 
 Check the installed recovery unit before using these instructions. Run `systemctl show nixos-recovery.service -p ExecStopPost` on the VPS. If it lists a container restart command, the host still uses cold capture. Follow the [cold-capture runbook](https://github.com/its-nix/os/blob/a1052a850b0adb595a4832238fbe6a0a5d028893/docs/DOCKERHUB-RECOVERY.md) for that installation. The hot-capture procedure below applies after the new capture code and unit have deployed together.
 
-The deployed container-native backup uses [liornis/nixos-recovery](https://hub.docker.com/r/liornis/nixos-recovery), a private Docker Hub repository under the operator’s personal account. The nightly hot capture covers durable state under `/srv/nix-clean` while the applications keep running. The table lists the state and the exclusions:
+The deployed container-native backup uses [liornis/nixos-recovery](https://hub.docker.com/r/liornis/nixos-recovery), a private Docker Hub repository under the operator’s personal account. The nightly hot capture covers durable state under `/srv/nix-clean` while T3 and Hindsight keep running. The table lists the state and the exclusions:
 
 | State under `/srv/nix-clean` | Service | Captured |
 | --- | --- | --- |
-| `hermes/` | Hermes: profiles, memories, sessions, learned skills, credentials, Bot Groups, workspaces, Kanban | yes |
+| `hermes/` | Retired Hermes (stopped 2026-12-19): profiles, memories, sessions, learned skills, credentials, Bot Groups, workspaces, Kanban | yes, as plain files (SQLite through its online backup). Every capture requires it until it is deleted after a verified restore (plan gate A3) |
 | `t3/home/` | T3 database, settings and provider logins | yes |
 | `t3/work/`, `t3/home/.t3/worktrees/`, caches | T3 clones and worktrees | **no**: rebuildable from GitHub (the directories are kept, empty). Unpushed work in a worktree is not backed up |
 | `reviewer/` | Retired App, keys and isolated provider logins | excluded from new captures |
 | `hindsight/` | Hindsight memory server: banks, its API key and its separate Codex extraction login | yes, except `codex/tmp/` and `codex/.tmp/` (runtime helper links into the image) |
-| `twenty/` (when `ENABLED` exists) | Twenty CRM: PostgreSQL `db/`, Redis `redis/dump.rdb`, file `storage/`, `db.env`, `server.env`, the flag | yes, with Redis as of its most recent completed RDB save |
+| `twenty/` | Retired Twenty CRM (stopped 2026-12-19, not started by the deploy): PostgreSQL `db/`, Redis `redis/` with its append-only files, file `storage/`, `db.env`, `server.env`, the flag | yes, as plain files of the stopped services |
 | `paperclip/` | Retired Paperclip (archived, not running): PostgreSQL, files, encryption keys | yes; stays restorable |
-| `packs.compose.json`, `pack-releases/` | Generated Compose override and release store for the pinned NixKit skill mounts of Hermes and T3 (root-owned, tens of MB) | yes; the capture's deployment model layers the override exactly as the deploy does, so a restored `compose.json` keeps the skill mounts |
+| `packs.compose.json`, `pack-releases/` | Generated Compose override and release store for the pinned NixKit skill mounts of T3 (root-owned, tens of MB) | yes; the capture's deployment model layers the override exactly as the deploy does, so a restored `compose.json` keeps the skill mounts |
 | `knowledge/`, `inputs/`, `versions.json`, `deployment.*`, `source-revision` | Company KB/Kit snapshots and deployment metadata | yes |
 
 Nothing is imported from the retired VPS setup.
@@ -74,18 +74,18 @@ The verified manifest is `liornis/nixos-recovery@sha256:d15ce5a2ac023b6019683955
 
 ## Capture and verification
 
-Capture holds the CI/CD deployment lock while it validates the deployed Compose image pins and bind mounts and reads live state. It refuses when a required container is down, when CRM containers run without their enable flag, or when Paperclip is running. The disk check leaves headroom below 85% use and budgets for both the streamed PostgreSQL tar and its unpacked copy, SQLite scratch, the archive, and restore/image work. Failed runs also leave the live containers alone.
+Capture holds the CI/CD deployment lock while it validates the deployed Compose image pins and bind mounts and reads live state. It refuses when T3 or Hindsight is down, or when a retired Twenty or Paperclip container or database is running. It needs no Hermes or Twenty container. The disk check leaves headroom below 85% use and budgets for both the streamed PostgreSQL tar and its unpacked copy, SQLite scratch, the archive, and restore/image work. Failed runs also leave the live containers alone.
 
-- **PostgreSQL.** Twenty and Hindsight use `pg_basebackup` over their local sockets, with recovery WAL included. Each cluster can recover to a consistent point independently. Both backups land at the original data directory paths with the native owner and modes. Paperclip's retired PostgreSQL remains a frozen file copy.
+- **PostgreSQL.** Hindsight uses `pg_basebackup` over its local socket, with recovery WAL included, and the backup lands at the original data directory path with the native owner and modes. The retired Twenty and Paperclip databases are stopped, so they are frozen file copies. Older images hold Twenty as a base backup; they still restore.
 - **SQLite.** Databases are detected by their header, including those without a database extension. Each gets a read-only online backup and integrity check. The source WAL, SHM and rollback journals are omitted. An unreadable or busy database is retried and fails the capture if it stays unreadable.
-- **Redis.** Before copying, capture asks Redis for a fresh background save (`BGSAVE`) and waits up to 60 seconds for it to complete; Redis keeps serving throughout. Capture then copies the atomically published `dump.rdb`. AOF tails and temporary Redis files are excluded. The file-based restore seeds Redis 7's AOF from the RDB, so the existing Twenty Compose configuration loads that snapshot. Redis changes after the last completed save, including pending or delayed BullMQ jobs, may be lost on disaster recovery. A missing `dump.rdb`, or one older than an hour, refuses the capture.
+- **Redis.** Twenty's Redis is stopped, so its whole directory is copied, append-only files included. Older images hold only `dump.rdb`; their restore seeds Redis 7's AOF from it.
 - **Other files.** The archive records ownership, permissions and a digest of the bytes read for each file. Files, separate databases and Redis can reflect different instants. An in-flight job or update spanning multiple stores may need reconciliation after recovery.
 
 Schema version 2 records `capture_method` for each archive entry (`file`, `sqlite-backup` or `pg-basebackup`). The archive keeps the file-based layout and the restore tool accepts both versions 1 and 2.
 
-The recovery image extends the exact pinned official Hermes runtime. A new stopped holder container receives the archive explicitly in its unmounted writable layer; committing a live application's mounted volumes would omit their data. No private BuildKit cache is created. Temporary payloads and this job's local image tag are removed after the run.
+The recovery image extends the official Python image, pinned by digest in `full_create.py` (`HOLDER_IMAGE`); the restore code needs only the standard library. Images made before 2026-12-19 extend the Hermes runtime instead. A new stopped holder container receives the archive explicitly in its unmounted writable layer; committing a live application's mounted volumes would omit their data. No private BuildKit cache is created. Temporary payloads and this job's local image tag are removed after the run.
 
-Every run restores into separate storage and validates coverage, hashes and SQLite integrity. When present, the restored Twenty PostgreSQL is opened in single-user mode with networking disabled and must expose Twenty's migrated `core` schema; the manifest must carry the CRM flag, database and both credential files together or the snapshot is refused (to retire the CRM, move `twenty/` out of the root together with its flag; leaving the data without the flag makes captures fail loudly rather than restore a silently disabled CRM). The restored Redis dump passes `redis-check-rdb`. The restored Hindsight PostgreSQL starts in isolated single-user mode and must expose its `banks` table. The frozen archived Paperclip PostgreSQL is opened the same way (company and agent rows present), but only when its restored bytes differ from the last validated copy. No application, bot, group or agent task runs during verification. Paperclip’s documented permanent empty `.lock.sqlite` advisory files are preserved byte-for-byte; they are not application databases ([pinned upstream contract](https://github.com/paperclipai/paperclip/blob/d69631b01b9c658f80bf8bed389863dce82643e1/doc/workspace-restore-locks.md)). After upload, the remote manifest digest is pulled and the restore/database checks repeat against its payload before `last-success.json` is written. This proves database readability and file preservation; it does not replace post-disaster model/connector acceptance.
+Every run restores into separate storage and validates coverage, hashes and SQLite integrity. When present, the restored Twenty PostgreSQL is opened in single-user mode with networking disabled, with the pinned image Twenty last ran, and must expose Twenty's migrated `core` schema; the manifest must carry the CRM flag, database and both credential files together or the snapshot is refused. A restored Redis `dump.rdb` passes `redis-check-rdb`. The restored Hindsight PostgreSQL starts in isolated single-user mode and must expose its `banks` table. The frozen archived Paperclip PostgreSQL is opened the same way (company and agent rows present), but only when its restored bytes differ from the last validated copy. No application, bot, group or agent task runs during verification. Paperclip’s documented permanent empty `.lock.sqlite` advisory files are preserved byte-for-byte; they are not application databases ([pinned upstream contract](https://github.com/paperclipai/paperclip/blob/d69631b01b9c658f80bf8bed389863dce82643e1/doc/workspace-restore-locks.md)). After upload, the remote manifest digest is pulled and the restore/database checks repeat against its payload before `last-success.json` is written. This proves database readability and file preservation; it does not replace post-disaster model/connector acceptance.
 
 ## Credentials in the private image
 
@@ -101,7 +101,7 @@ The controls are unchanged: the repository must be explicitly private (checked b
 
 Only state inside the declared root and the pinned runtime are covered. Unexpected external mounts/databases/links cause refusal. Host SSH keys, Docker Hub login, CI bootstrap and external Todoist/GitHub/Drive services are not backed up. Recreate the host access boundary separately. A restored OAuth login may still require provider reauthorization after token rotation or revocation.
 
-The founder approval queue is captured too, and its host-side stores form one consistent recovery point. The status directory and queue database have a single writer, `nixos-approval.service`, which `flock`s the deploy lock and skips its run while the capture holds that lock for the whole snapshot. Hermes can still write receipts and outbox requests during capture. A skew between the two can only lose or duplicate a request: `approval.py request` rewrites the outbox on retry, and no queue status authorizes anything (the founder is the executor). Any restore point is up to a day older than the world, whatever the capture method. The restore creates `state/APPROVAL-RESTORE-HOLD` outside the agent mounts. Keep it in the state root when moving the restore. The host worker refuses to process requests while it exists. Before resuming, reconcile the restored outbox, queue, and receipts against Todoist activity and the founder. Quarantine requests whose outcome is unknown or already executed, including any matching pending queue entries. Only after reconciliation, remove `/srv/nix-clean/APPROVAL-RESTORE-HOLD` as the operator. The account-wide Todoist API token at `/srv/nix-clean/todoist/token` is excluded from the image. See the [queue runbook](FOUNDER-APPROVAL-QUEUE.md) for reactivation.
+The founder approval queue is captured too, and its host-side stores form one consistent recovery point. The status directory and queue database have a single writer, `nixos-approval.service`, which `flock`s the deploy lock and skips its run while the capture holds that lock for the whole snapshot. T3 can still write outbox requests during capture. A skew between the two can only lose or duplicate a request: `approval.py request` rewrites the outbox on retry, and no queue status authorizes anything (the founder is the executor). Any restore point is up to a day older than the world, whatever the capture method. The restore creates `state/APPROVAL-RESTORE-HOLD` outside the agent mounts. Keep it in the state root when moving the restore. The host worker refuses to process requests while it exists. Before resuming, reconcile the restored outbox, queue, and receipts against Todoist activity and the founder. Quarantine requests whose outcome is unknown or already executed, including any matching pending queue entries. Only after reconciliation, remove `/srv/nix-clean/APPROVAL-RESTORE-HOLD` as the operator. The account-wide Todoist API token at `/srv/nix-clean/todoist/token` is excluded from the image. See the [queue runbook](FOUNDER-APPROVAL-QUEUE.md) for reactivation.
 
 ## Operator installation
 
@@ -198,7 +198,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 
 The destination contains `state/`, mode-600 `compose.json` with the actual captured native environment and portable bind paths, and `manifest.json` with immutable image/input revisions. Empty-target checks refuse replacement of existing state; a failed extraction leaves partial scratch data that must be discarded before retrying.
 
-**Prerequisite before any start command below:** disable the previous host's bots and stop its Twenty CRM. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, the restored bots would hold duplicate sessions, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
+**Prerequisite before any start command below:** disable the previous host's bots, and make sure its Hermes and Twenty CRM stay stopped. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, the restored bots would hold duplicate sessions, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
 
 Then inspect Compose locally without logging its private environment and start the services (retired Paperclip is not started; its state under `state/paperclip/` stays archived):
 
@@ -209,13 +209,13 @@ Then inspect Compose locally without logging its private environment and start t
 model=/srv/nixos-restored/compose.json
 clean_model=$(mktemp /srv/nixos-restored/compose.XXXXXXXX)
 jq 'del(.services.reviewer, .networks.review)' "$model" > "$clean_model" && mv "$clean_model" "$model" || exit 1
-jq -e '.services.t3 and .services.hermes and (.services | has("reviewer") | not)' "$model" >/dev/null || exit 1
+jq -e '.services.t3 and .services.hindsight and (.services | has("reviewer") | not)' "$model" >/dev/null || exit 1
 rev=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/manifest.json"))["os_revision"])')
 git clone https://github.com/its-nix/os /tmp/nix-os && git -C /tmp/nix-os checkout "$rev"
 tag=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"]["t3"]["image"])')
 docker build -t "$tag" /tmp/nix-os/deploy/t3
-# Bundles with Hindsight name a locally built Hermes runtime. Rebuild before starting any profiles.
-hermes=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"]["hermes"]["image"])')
+# Images made before 2026-12-19 also name the retired Hermes runtime. Start it only if the founder decides to.
+hermes=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"].get("hermes", {}).get("image", ""))')
 if [[ $hermes == nixos-hermes:* ]]; then
   test "$hermes" = "nixos-hermes:$(sha256sum /tmp/nix-os/deploy/hermes/Dockerfile | cut -c1-16)" || exit 1
   docker build -t "$hermes" /tmp/nix-os/deploy/hermes || exit 1
@@ -226,8 +226,8 @@ if [ -d /srv/nixos-restored/state/t3-workflows ]; then
 fi
 docker compose -f /srv/nixos-restored/compose.json pull --ignore-buildable
 docker compose -f /srv/nixos-restored/compose.json up -d --wait
-# Only if the source host ran the CRM (state/twenty/ENABLED exists):
-[ -e /srv/nixos-restored/state/twenty/ENABLED ] && docker compose -f /srv/nixos-restored/compose.json --profile crm up -d --wait
+# The retired Twenty CRM is not started: its state stays under state/twenty/ until the founder decides on a CRM.
+# Older images still list it in the crm profile; do not pass --profile crm.
 ```
 
 Verify both native health checks, profile authentication, Bot Group/controller identity, a representative model conversation and connector access before resuming work. The restored source inputs and receipts are under `state/`; re-establish reviewed GitHub CI/SSH bootstrap against the restored root deliberately before automatic deployments. The timer assumes the original `/srv/nix-clean` root until that host configuration is restored.
@@ -258,7 +258,7 @@ done
 python3 - "$R" <<'PY'
 import json, sys
 services = set(json.load(open(sys.argv[1] + '/compose.json'))['services'])
-need = {'hermes', 't3', 'hindsight', 'twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker'}
+need = {'t3', 'hindsight'}  # images made before 2026-12-19 also list hermes and the twenty-* services
 assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
@@ -273,7 +273,7 @@ echo "restore proof PASSED"
 
 Run it as root: the restored files keep their original owners, and PostgreSQL refuses data it does not own. After changing the pinned Twenty or Hindsight image, or the readback itself, rerun [`readback-rehearsal.sh`](../automation/recovery/readback-rehearsal.sh) on a workstation. It checks the whole path on sample data.
 
-`readback.py count` covers what the capture keeps. It finds SQLite by file header, and counts Hindsight and Twenty through PostgreSQL itself. It copies each live database with the capture's own online backup and counts the copy, so the live PostgreSQL only sees a base backup and its checkpoint. `--live` holds the deployment lock while it counts and refuses when a deployment or capture is running. Counting the restored tree leaves that tree unchanged. The copies go into a private folder under `/var/lib/nixos-recovery`, which the capture creates and where the script above reads its receipt; on another host pass `--work`. They are removed when the count ends or is stopped. After a hard kill (SIGKILL) or a crash of the host, remove any leftover `nixos-readback-*` folder there, because it holds private data.
+`readback.py count` covers what the capture keeps. It finds SQLite by file header, and counts Hindsight and Twenty through PostgreSQL itself. It copies the live Hindsight database with the capture's own online backup and counts the copy, so the live PostgreSQL only sees a base backup and its checkpoint. The stopped Twenty database is copied as files, and the count refuses while it runs. `--live` holds the deployment lock while it counts and refuses when a deployment or capture is running. Counting the restored tree leaves that tree unchanged. The copies go into a private folder under `/var/lib/nixos-recovery`, which the capture creates and where the script above reads its receipt; on another host pass `--work`. They are removed when the count ends or is stopped. After a hard kill (SIGKILL) or a crash of the host, remove any leftover `nixos-readback-*` folder there, because it holds private data.
 
 `readback.py compare` fails when:
 
@@ -287,7 +287,7 @@ In a drill, a database or table created after the capture also shows as missing,
 
 At a cutover, stop every writer first, but leave the services running for the live count. Count the restore's `state/` directory where the restore wrote it, before moving it to `/srv/nix-clean`: the tool reads the Hindsight image from the `compose.json` beside it. Compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
-Expected for a capture taken with CRM running: every listed path exists, and `compose.json` lists the core services and the `twenty-*` services. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
+Expected: every listed path exists, and `compose.json` lists T3 and Hindsight. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
 
 ## Google Drive credential
 
