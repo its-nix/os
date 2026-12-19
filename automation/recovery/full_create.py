@@ -28,14 +28,14 @@ spec = importlib.util.spec_from_file_location('full_restore', HERE / 'full_resto
 state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 Refusal = state.Refusal
-# Hermes and the Twenty CRM (both stopped 2026-12-19) and Paperclip are retired: their state is captured
-# as plain files only, and the capture needs none of their containers.
+# The Twenty CRM (stopped 2026-12-19) and Paperclip are retired: their state is captured as plain files
+# only, and the capture needs none of their containers. Hermes state is never captured (full_restore.EXCLUDED).
 CONTAINERS = ['nixos-t3', 'nixos-hindsight']
 CRM_CONTAINERS = ['nixos-twenty-worker', 'nixos-twenty-server', 'nixos-twenty-db', 'nixos-twenty-redis']
 # Probe images for the archived Twenty database and Redis, the last images Twenty ran (v2.62.0).
 TWENTY_DB_IMAGE = 'postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175'  # 16-bookworm
 TWENTY_REDIS_IMAGE = 'redis@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90'  # 7.4-bookworm
-# Base of the recovery holder image. full_restore.py and recovery.py need only the standard library.
+# Base of the recovery holder image. full_restore.py needs only the standard library.
 HOLDER_IMAGE = 'python@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'  # 3.13-slim-bookworm
 
 
@@ -489,8 +489,7 @@ def build(args):
                         'archive_sha256': state.digest(payload / 'snapshot.tar.gz'), 'files': files,
                         'deployment_sha256': state.digest(payload / 'deployment.json')}
             (payload / 'manifest.json').write_text(json.dumps(manifest))
-            for name in ['full_restore.py', 'recovery.py']:
-                shutil.copyfile(HERE / name, payload / name)
+            shutil.copyfile(HERE / 'full_restore.py', payload / 'full_restore.py')
             validated = args.status / 'paperclip-validated.json'
             verify_payload(payload, work, versions, validated)
             make_image(tag, payload)

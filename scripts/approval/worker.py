@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-side bridge from the Hermes spool to the founder's Nix Todoist project."""
+"""Root-side bridge from the founder-task spool to the founder's Nix Todoist project."""
 import argparse
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone

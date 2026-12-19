@@ -6,7 +6,7 @@ The deployed container-native backup uses [liornis/nixos-recovery](https://hub.d
 
 | State under `/srv/nix-clean` | Service | Captured |
 | --- | --- | --- |
-| `hermes/` | Retired Hermes (stopped 2026-12-19): profiles, memories, sessions, learned skills, credentials, Bot Groups, workspaces, Kanban | yes, as plain files (SQLite through its online backup). Every capture requires it until it is deleted after a verified restore (plan gate A3) |
+| `hermes/` | Retired Hermes (removed 2026-12-19) | **no**, not captured since 2026-12-19, and deleted from the host. Its last copies are in the images of 2026-12-17 and 2026-12-19 |
 | `t3/home/` | T3 database, settings and provider logins | yes |
 | `t3/work/`, `t3/home/.t3/worktrees/`, caches | T3 clones and worktrees | **no**: rebuildable from GitHub (the directories are kept, empty). Unpushed work in a worktree is not backed up |
 | `reviewer/` | Retired App, keys and isolated provider logins | excluded from new captures |
@@ -83,7 +83,7 @@ Capture holds the CI/CD deployment lock while it validates the deployed Compose 
 
 Schema version 2 records `capture_method` for each archive entry (`file`, `sqlite-backup` or `pg-basebackup`). The archive keeps the file-based layout and the restore tool accepts both versions 1 and 2.
 
-The recovery image extends the official Python image, pinned by digest in `full_create.py` (`HOLDER_IMAGE`); the restore code needs only the standard library. Images made before 2026-12-19 extend the Hermes runtime instead. A new stopped holder container receives the archive explicitly in its unmounted writable layer; committing a live application's mounted volumes would omit their data. No private BuildKit cache is created. Temporary payloads and this job's local image tag are removed after the run.
+The recovery image extends the official Python image, pinned by digest in `full_create.py` (`HOLDER_IMAGE`); the restore code needs only the standard library. Images made before 2026-12-19 extend the Hermes runtime instead. Every image runs the restore code embedded in it, so an older image restores with its own code and still holds Hermes state. A new stopped holder container receives the archive explicitly in its unmounted writable layer; committing a live application's mounted volumes would omit their data. No private BuildKit cache is created. Temporary payloads and this job's local image tag are removed after the run.
 
 Every run restores into separate storage and validates coverage, hashes and SQLite integrity. When present, the restored Twenty PostgreSQL is opened in single-user mode with networking disabled, with the pinned image Twenty last ran, and must expose Twenty's migrated `core` schema; the manifest must carry the CRM flag, database and both credential files together or the snapshot is refused. A restored Redis `dump.rdb` passes `redis-check-rdb`. The restored Hindsight PostgreSQL starts in isolated single-user mode and must expose its `banks` table. The frozen archived Paperclip PostgreSQL is opened the same way (company and agent rows present), but only when its restored bytes differ from the last validated copy. No application, bot, group or agent task runs during verification. Paperclip’s documented permanent empty `.lock.sqlite` advisory files are preserved byte-for-byte; they are not application databases ([pinned upstream contract](https://github.com/paperclipai/paperclip/blob/d69631b01b9c658f80bf8bed389863dce82643e1/doc/workspace-restore-locks.md)). After upload, the remote manifest digest is pulled and the restore/database checks repeat against its payload before `last-success.json` is written. This proves database readability and file preservation; it does not replace post-disaster model/connector acceptance.
 
@@ -93,15 +93,14 @@ The private image contains the shared services’ credentials so they can be res
 
 - T3: provider logins under `t3/home/`;
 - Twenty: `db.env` (database password), `server.env` (`APP_SECRET`, `ENCRYPTION_KEY`) and the database itself. Because `docker compose config` inlines `env_file` values, these also land in the captured `deployment.json` and in the mode-600 `compose.json` produced by a restore;
-- Hermes credentials as before.
 
-Images captured before retirement may still contain the retired App key and provider sessions. Follow the [retirement runbook](runbooks/EMERGENCY-DISABLE.md) when restoring an older image.
+Images captured before retirement may still contain the retired App key and provider sessions. Images up to 2026-12-19 also contain the Hermes credentials: its Discord bot token, its Google Drive grant and its model logins. Follow the [retirement runbook](runbooks/EMERGENCY-DISABLE.md) when restoring an older image.
 
-The controls are unchanged: the repository must be explicitly private (checked before and after every push), tags are dated and never deleted by the job, and payloads never go to Git, Actions artifacts or logs. A restored host holds live credentials; treat the restore destination like production. If the image or the Docker Hub token is ever exposed, rotate the App key, revoke the provider logins and rotate Twenty's secrets.
+The controls are unchanged: the repository must be explicitly private (checked before and after every push), tags are dated and never deleted by the job, and payloads never go to Git, Actions artifacts or logs. A restored host holds live credentials; treat the restore destination like production. If the image or the Docker Hub token is ever exposed, rotate the App key, revoke the provider logins and rotate Twenty's secrets. For an image up to 2026-12-19, also revoke the Hermes credentials if the founder has not already.
 
 Only state inside the declared root and the pinned runtime are covered. Unexpected external mounts/databases/links cause refusal. Host SSH keys, Docker Hub login, CI bootstrap and external Todoist/GitHub/Drive services are not backed up. Recreate the host access boundary separately. A restored OAuth login may still require provider reauthorization after token rotation or revocation.
 
-The founder approval queue is captured too, and its host-side stores form one consistent recovery point. The status directory and queue database have a single writer, `nixos-approval.service`, which `flock`s the deploy lock and skips its run while the capture holds that lock for the whole snapshot. T3 can still write outbox requests during capture. A skew between the two can only lose or duplicate a request: `approval.py request` rewrites the outbox on retry, and no queue status authorizes anything (the founder is the executor). Any restore point is up to a day older than the world, whatever the capture method. The restore creates `state/APPROVAL-RESTORE-HOLD` outside the agent mounts. Keep it in the state root when moving the restore. The host worker refuses to process requests while it exists. Before resuming, reconcile the restored outbox, queue, and receipts against Todoist activity and the founder. Quarantine requests whose outcome is unknown or already executed, including any matching pending queue entries. Only after reconciliation, remove `/srv/nix-clean/APPROVAL-RESTORE-HOLD` as the operator. The account-wide Todoist API token at `/srv/nix-clean/todoist/token` is excluded from the image. See the [queue runbook](FOUNDER-APPROVAL-QUEUE.md) for reactivation.
+The founder approval queue is captured too, and its host-side stores form one consistent recovery point. The status directory and queue database have a single writer, `nixos-approval.service`, which `flock`s the deploy lock and skips its run while the capture holds that lock for the whole snapshot. T3 can still write outbox requests during capture. A skew between the two can only lose or duplicate a request: a workflow rewrites the same outbox file on retry, and no queue status authorizes anything (the founder is the executor). Any restore point is up to a day older than the world, whatever the capture method. The restore creates `state/APPROVAL-RESTORE-HOLD` outside the agent mounts. Keep it in the state root when moving the restore. The host worker refuses to process requests while it exists. Before resuming, reconcile the restored outbox, queue, and receipts against Todoist activity and the founder. Quarantine requests whose outcome is unknown or already executed, including any matching pending queue entries. Only after reconciliation, remove `/srv/nix-clean/APPROVAL-RESTORE-HOLD` as the operator. The account-wide Todoist API token at `/srv/nix-clean/todoist/token` is excluded from the image. See the [queue runbook](FOUNDER-APPROVAL-QUEUE.md) for reactivation.
 
 ## Operator installation
 
@@ -147,7 +146,7 @@ cat /var/lib/nixos-recovery/last-success.json
 cat /var/lib/nixos-recovery/last-attempt.json
 ```
 
-A failed attempt leaves the previous success receipt intact. Check completion time and manifest digest, not just timer activation. A manual local-only canary is available with `full_create.py --apply`. For a canary including publication and digest readback, use the systemd service. [Canary procedure](runbooks/EMERGENCY-DISABLE.md#6-stop-containers)
+A failed attempt leaves the previous success receipt intact. Check completion time and manifest digest, not just timer activation. A manual local-only canary is available with `full_create.py --apply`. For a canary including publication and digest readback, use the systemd service. [Canary procedure](runbooks/EMERGENCY-DISABLE.md#4-stop-containers)
 
 ## When a backup fails
 
@@ -167,7 +166,7 @@ sudo journalctl -u nixos-recovery.service --since yesterday
 
 **3. One-hour limit.** The unit sets `TimeoutStartSec=1h`. A slow host, a slow disk or a slow upload to Docker Hub can reach it when the state grows. systemd then stops the run. (Each Docker command inside the run also has its own 30-minute limit. Hitting one of those is recorded as `failed` without a reason.) The process gets no chance to update its receipt, so `last-attempt.json` still says `"status": "running"` while the unit is no longer active, and `Result` is `timeout`. The run's own cleanup does not happen either. A `nixos-recovery-*` work folder under `/var/lib/nixos-recovery`, a `nixos-recovery-holder-*` container and the run's local image tag may remain. The folder holds private data, and it counts towards the disk limit, so the next run can fail the disk check. Do not remove these by hand from this runbook. Report them to the owner of the host and the capture code, who decides what is cleared. If runs keep reaching the hour, raise it with the same owner. Do not change the limit on the host.
 
-**4. Retries and a run by hand.** After a failure, systemd retries every 15 minutes (`RestartSec=15min`). It allows 3 starts in 2 hours (`StartLimitBurst=3`, `StartLimitIntervalSec=2h`): the first run and two retries. After that the unit stays failed until the next daily run at 03:17 UTC. The limit only stops quick failures. A run that times out takes an hour plus the 15-minute wait, so at most two starts fall in any 2 hours, and retries can go on all day, each loading the host for an hour. To stop them, run `sudo systemctl stop nixos-recovery.service` (see [stop containers](runbooks/EMERGENCY-DISABLE.md#6-stop-containers)). Once you have fixed the cause, start a run by hand:
+**4. Retries and a run by hand.** After a failure, systemd retries every 15 minutes (`RestartSec=15min`). It allows 3 starts in 2 hours (`StartLimitBurst=3`, `StartLimitIntervalSec=2h`): the first run and two retries. After that the unit stays failed until the next daily run at 03:17 UTC. The limit only stops quick failures. A run that times out takes an hour plus the 15-minute wait, so at most two starts fall in any 2 hours, and retries can go on all day, each loading the host for an hour. To stop them, run `sudo systemctl stop nixos-recovery.service` (see [stop containers](runbooks/EMERGENCY-DISABLE.md#4-stop-containers)). Once you have fixed the cause, start a run by hand:
 
 ```bash
 sudo systemctl reset-failed nixos-recovery.service   # clears the start limit
@@ -198,7 +197,7 @@ docker run --rm --network none --read-only --cap-drop ALL \
 
 The destination contains `state/`, mode-600 `compose.json` with the actual captured native environment and portable bind paths, and `manifest.json` with immutable image/input revisions. Empty-target checks refuse replacement of existing state; a failed extraction leaves partial scratch data that must be discarded before retrying.
 
-**Prerequisite before any start command below:** disable the previous host's bots, and make sure its Hermes and Twenty CRM stay stopped. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, the restored bots would hold duplicate sessions, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
+**Prerequisite before any start command below:** make sure the previous host's T3 is stopped and its Twenty CRM stays stopped. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, two T3 servers would run the same workflows, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
 
 Then inspect Compose locally without logging its private environment and start the services (retired Paperclip is not started; its state under `state/paperclip/` stays archived):
 
@@ -208,18 +207,13 @@ Then inspect Compose locally without logging its private environment and start t
 # extracted model before any pull or up, including a later CRM start.
 model=/srv/nixos-restored/compose.json
 clean_model=$(mktemp /srv/nixos-restored/compose.XXXXXXXX)
-jq 'del(.services.reviewer, .networks.review)' "$model" > "$clean_model" && mv "$clean_model" "$model" || exit 1
-jq -e '.services.t3 and .services.hindsight and (.services | has("reviewer") | not)' "$model" >/dev/null || exit 1
+# Images made before 2026-12-19 also name the retired Hermes runtime: remove it the same way.
+jq 'del(.services.reviewer, .services.hermes, .networks.review)' "$model" > "$clean_model" && mv "$clean_model" "$model" || exit 1
+jq -e '.services.t3 and .services.hindsight and (.services | has("reviewer") or has("hermes") | not)' "$model" >/dev/null || exit 1
 rev=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/manifest.json"))["os_revision"])')
 git clone https://github.com/its-nix/os /tmp/nix-os && git -C /tmp/nix-os checkout "$rev"
 tag=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"]["t3"]["image"])')
 docker build -t "$tag" /tmp/nix-os/deploy/t3
-# Images made before 2026-12-19 also name the retired Hermes runtime. Start it only if the founder decides to.
-hermes=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"].get("hermes", {}).get("image", ""))')
-if [[ $hermes == nixos-hermes:* ]]; then
-  test "$hermes" = "nixos-hermes:$(sha256sum /tmp/nix-os/deploy/hermes/Dockerfile | cut -c1-16)" || exit 1
-  docker build -t "$hermes" /tmp/nix-os/deploy/hermes || exit 1
-fi
 # t3/work is not in the capture. Workflows need the listed checkouts before T3 starts (deploy/t3/workflows/config/repos.json).
 if [ -d /srv/nixos-restored/state/t3-workflows ]; then
   docker run --rm -v /srv/nixos-restored/state/t3/work:/work "$tag" git clone https://github.com/its-nix/os.git /work/its-nix-os || exit 1
@@ -230,9 +224,7 @@ docker compose -f /srv/nixos-restored/compose.json up -d --wait
 # Older images still list it in the crm profile; do not pass --profile crm.
 ```
 
-Verify both native health checks, profile authentication, Bot Group/controller identity, a representative model conversation and connector access before resuming work. The restored source inputs and receipts are under `state/`; re-establish reviewed GitHub CI/SSH bootstrap against the restored root deliberately before automatic deployments. The timer assumes the original `/srv/nix-clean` root until that host configuration is restored.
-
-The older [Hermes-only GHCR workflow](HERMES-RECOVERY.md) remains historical and disabled. It is not the daily full-system path described here.
+Verify both native health checks, one reply from each harness in T3 and Hindsight recall before resuming work. The restored source inputs and receipts are under `state/`; re-establish reviewed GitHub CI/SSH bootstrap against the restored root deliberately before automatic deployments. The timer assumes the original `/srv/nix-clean` root until that host configuration is restored.
 
 ## Prove a restore without touching live state
 
@@ -250,7 +242,7 @@ SEC="--network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVE
 docker run --rm $SEC "$image" verify
 docker run --rm $SEC --mount type=bind,source="$R",target=/restore "$image" restore --destination /restore
 # Presence and size/mode only; never print file contents. Any missing path aborts (set -e).
-for path in hermes/config.yaml t3/home/.t3/userdata \
+for path in t3/home/.t3/userdata \
             twenty/db/PG_VERSION twenty/ENABLED; do
   [ -e "$R/state/$path" ] || { echo "MISSING: $path"; exit 1; }
   stat -c '%a %s %n' "$R/state/$path"
@@ -258,7 +250,7 @@ done
 python3 - "$R" <<'PY'
 import json, sys
 services = set(json.load(open(sys.argv[1] + '/compose.json'))['services'])
-need = {'t3', 'hindsight'}  # images made before 2026-12-19 also list hermes and the twenty-* services
+need = {'t3', 'hindsight'}  # older images also list hermes and the twenty-* services
 assert need <= services, sorted(need - services)
 print('compose services complete')
 PY
@@ -278,17 +270,13 @@ Run it as root: the restored files keep their original owners, and PostgreSQL re
 `readback.py compare` fails when:
 
 - a database, table or store is missing, or a table that had rows is empty;
-- T3 threads, Hermes rows, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
+- T3 threads, Hindsight banks or (with CRM enabled) Twenty workspaces are empty on either side;
 - a row or file count differs. With `--drift-percent`, which needs the live report first, only a loss counts: a table fails when it lost more than that percentage and more than 5 rows. T3 threads, Hindsight banks and Twenty workspaces get no 5-row allowance. A store fails when it lost more than that percentage of its files. Extra rows or tables in the restore are accepted, because the source may have deleted them since.
 
-It also prints the key counts side by side: T3 threads, Hermes rows, Hindsight banks and Twenty workspaces. Read them in a drill, where threads created since the capture also count as missing.
+It also prints the key counts side by side: T3 threads, Hindsight banks and Twenty workspaces. Read them in a drill, where threads created since the capture also count as missing.
 
 In a drill, a database or table created after the capture also shows as missing, for example after a migration or a new profile. Check its creation time before treating it as a loss. In the same way, a queue that was empty at the capture and holds rows now shows as emptied. The first drill on the host decides whether such tables need an exception.
 
 At a cutover, stop every writer first, but leave the services running for the live count. Count the restore's `state/` directory where the restore wrote it, before moving it to `/srv/nix-clean`: the tool reads the Hindsight image from the `compose.json` beside it. Compare **without** `--drift-percent`, before any deploy on the new host. Matching counts do not prove matching content: the restore itself checks each file's hash against the capture. The reports hold profile and table names but no rows; they are written with mode 0600.
 
 Expected: every listed path exists, and `compose.json` lists T3 and Hindsight. The Twenty and Paperclip databases themselves are opened in single-user mode by every capture (and its remote readback), not by this extraction.
-
-## Google Drive credential
-
-After founder sign-in, the private recovery image includes `hermes/.config/gws/` with the founder’s account-wide Drive grant, its encryption key and the OAuth client JSON. Treat access to those images as access to the grant. If an image is exposed, revoke the grant in the founder’s Google account. [Google Drive access and recovery](KNOWLEDGE-VAULT.md#access-and-recovery)

@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
-"""Measure code drift in committed source and optionally record it in local state."""
+"""Measure code drift in committed source."""
 
 import argparse
 import ast
-from decimal import Decimal
-import fcntl
-import hashlib
 import io
 import json
 import math
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
-import sys
 
 
 METRICS = {
@@ -25,10 +20,8 @@ METRICS = {
     'complex_functions_pct': 'Functions over complexity 10 (%)',
     'unparsed_files': 'Unparsed source files',
 }
-TREND_METRICS = ('p90_complexity', 'complex_functions_pct')
 EXTENSIONS = {'.py', '.js', '.mjs', '.ts'}
 REPO = re.compile(r'[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+')
-SHA = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 IDENTIFIER = re.compile(r'[$\w]+')
 PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 PY_DECISIONS = (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler)
@@ -246,140 +239,27 @@ def json_text(value):
     return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':'))
 
 
-def history_entries(history):
-    for line in history.splitlines(keepends=True):
-        if not line.endswith('\n'):
-            break
-        try:
-            (commit, row), = json.loads(line).items()
-        except (ValueError, AttributeError, RecursionError):
-            continue
-        if SHA.fullmatch(commit) and isinstance(row, dict) and REPO.fullmatch(str(row.get('repo', ''))):
-            yield commit, row
-
-
-def append_snapshot(history, new_snapshot):
-    """Return new JSON Lines content without touching the filesystem."""
-    (commit, row), = new_snapshot.items()
-    if history and not history.endswith('\n'):
-        raise ValueError('history has an incomplete final record')
-    if any((old, data['repo']) == (commit, row['repo']) for old, data in history_entries(history)):
-        return history
-    return history + json_text(new_snapshot) + '\n'
-
-
-def recent(history, repo, window):
-    return [(commit, row) for commit, row in history_entries(history)
-            if row['repo'] == repo and all(type(row.get(key)) in (int, float) and 0 <= row[key] < math.inf
-                                         for key in TREND_METRICS)][-window:]
-
-
-def digest_line(history, repo):
-    rows = recent(history, repo, 2)
-    if len(rows) < 2:
-        return None
-    (_, before), (_, after) = rows
-    p90, complex_pct = TREND_METRICS
-    return (f"code drift: {repo} p90 cx {before[p90]:g}→{after[p90]:g}, "
-            f"complex% {before[complex_pct]:g}→{after[complex_pct]:g}")
-
-
-def regression_request(history, repo, board, assignee, *, window=5, percent=20):
-    if window < 2 or not math.isfinite(percent) or percent < 0:
-        raise ValueError('expected a window >= 2 and finite nonnegative percent')
-    rows = recent(history, repo, window)
-    if len(rows) < window:
-        return None
-    base, before = rows[0]
-    head, after = rows[-1]
-    changes = []
-    for key in TREND_METRICS:
-        old, new = Decimal(str(before[key])), Decimal(str(after[key]))
-        if (new - old) * 100 > old * Decimal(str(percent)):
-            changes.append(f"{METRICS[key]} {before[key]:g} → {after[key]:g}")
-    if not changes:
-        return None
-    event = f'code-drift:{repo}:{base}:{head}'
-    marker = f'code_drift event={event} action=refactor'
-    return {
-        'result': 'proposed',
-        'requires_human_approval': False,
-        'creation_channel': 'native_kanban',
-        'board': board,
-        'assignee': assignee,
-        'initial_status': 'todo',
-        'idempotency_key': hashlib.sha256((event + '\0refactor').encode()).hexdigest(),
-        'title': f'Refactor high-complexity functions in {repo}',
-        'body': ('\n'.join([f"Over {window} snapshots ({base[:12]} → {head[:12]}): " + ', '.join(changes),
-                           'Use the head snapshot to identify candidates. Reduce the flagged metric and run tests.',
-                           marker])),
-        'marker': marker,
-    }
-
-
-def history_path():
-    host_state = Path(os.environ.get('NIX_CLEAN_ROOT') or '/srv/nix-clean') / 'hermes'
-    home = Path(os.environ.get('HERMES_HOME') or host_state)
-    return Path(os.environ.get('NIX_DRIFT_HISTORY') or home / 'nix/code-drift.jsonl')
-
-
-def collect(path, current, repo, board, assignee, window, percent):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
-    with os.fdopen(fd, 'a+', encoding='utf-8', newline='') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError('history must be a regular file')
-        fcntl.flock(stream, fcntl.LOCK_EX)
-        stream.seek(0)
-        history = stream.read()
-        updated = append_snapshot(history, current)
-        if updated == history:
-            return {'result': 'already_recorded'}
-        request = regression_request(updated, repo, board, assignee, window=window, percent=percent)
-        stream.write(updated[len(history):])
-        stream.flush()
-        os.fsync(stream.fileno())
-        return {'result': 'recorded', 'refactor_card': request}
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
-    for mode in ('snapshot', 'diff', 'collect', 'digest'):
+    for mode in ('snapshot', 'diff'):
         command = modes.add_parser(mode)
         command.add_argument('--repo', required=True, help='Repository label in owner/repo form')
-        if mode != 'digest':
-            command.add_argument('--root', type=Path, default=Path.cwd(), help='Git checkout')
+        command.add_argument('--root', type=Path, default=Path.cwd(), help='Git checkout')
         if mode == 'diff':
             command.add_argument('--base', required=True)
             command.add_argument('--head', default='HEAD')
-        if mode in ('snapshot', 'collect'):
+        else:
             command.add_argument('--revision', default='HEAD')
-        if mode in ('collect', 'digest'):
-            command.add_argument('--history', type=Path, default=history_path())
-        if mode == 'collect':
-            command.add_argument('--board', required=True)
-            command.add_argument('--assignee', required=True)
-            command.add_argument('--window', type=int, default=5)
-            command.add_argument('--percent', type=float, default=20)
     args = parser.parse_args(argv)
     try:
         if args.mode == 'diff':
             print(delta_table(snapshot(args.root, args.base, args.repo),
                               snapshot(args.root, args.head, args.repo)))
-        elif args.mode == 'digest':
-            history = args.history.read_text(encoding='utf-8') if args.history.is_file() else ''
-            print(json_text(digest_line(history, args.repo)))
-        elif args.mode == 'collect' and os.environ.get('NIX_DRIFT_ENABLED') != '1':
-            print(json_text({'result': 'disabled'}))
         else:
-            current = snapshot(args.root, args.revision, args.repo)
-            if args.mode == 'collect':
-                current = collect(args.history, current, args.repo, args.board, args.assignee, args.window, args.percent)
-            print(json_text(current))
+            print(json_text(snapshot(args.root, args.revision, args.repo)))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'code drift: {exc}\n')
-
 
 if __name__ == '__main__':
     main()

@@ -24,11 +24,11 @@ Models and providers (set in `deploy/compose.yaml`):
 
 T3's MCP setting (`company-memory`, set once as in [deploy/t3/README.md](../t3/README.md)) points every agent at the bank `company`. A venture project gets `venture-<id>` when it joins.
 
-The banks of the retired Hermes profiles (`lnx`, `engineer`, `reviewer`, `personal` and `venture-<name>`) stay in the database. Nothing writes to them since Hermes stopped on 2026-12-19.
+The banks of the old agent profiles (`lnx`, `engineer`, `reviewer`, `personal` and `venture-<name>`) stay in the database. Nothing has written to them since 2026-12-19.
 
 ## Threat model
 
-Banks separate work **organizationally**. They are **not** a confidentiality boundary: the one API key in T3's environment opens every bank, the old Hermes banks included.
+Banks separate work **organizationally**. They are **not** a confidentiality boundary: the one API key in T3's environment opens every bank, the old banks included.
 
 What the setup does keep out:
 

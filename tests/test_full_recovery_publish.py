@@ -133,7 +133,7 @@ class RetiredRuntimeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('full_create', ROOT / 'automation/recovery/full_create.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertEqual(['nixos-t3', 'nixos-hindsight'], module.CONTAINERS)  # Hermes and Twenty are retired
+        self.assertEqual(['nixos-t3', 'nixos-hindsight'], module.CONTAINERS)  # Twenty and Paperclip are retired
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / 'twenty/ENABLED').parent.mkdir()
@@ -282,7 +282,8 @@ class CaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root, status = Path(td) / 'live', Path(td) / 'status'
             for name, content in {
-                'hermes/config.yaml': 'synthetic',
+                't3/home/settings.json': 'synthetic',
+                'hermes/config.yaml': 'leftover state of the retired runtime',
                 'versions.json': '{}', 'source-revision': 'test-revision',
                 'twenty/ENABLED': '', 'twenty/db.env': 'synthetic', 'twenty/server.env': 'synthetic',
                 'twenty/db/PG_VERSION': 'archived', 'twenty/db/base/1': 'archived page',
@@ -293,14 +294,14 @@ class CaptureTests(unittest.TestCase):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            writer = sqlite3.connect(root / 'hermes/state.db')
+            writer = sqlite3.connect(root / 't3/home/state.db')
             self.addCleanup(writer.close)
             writer.execute('PRAGMA journal_mode=WAL')
             writer.execute('PRAGMA wal_autocheckpoint=0')
             writer.execute('CREATE TABLE events (id INTEGER)')
             writer.execute('INSERT INTO events VALUES (42)')
             writer.commit()
-            self.assertGreater((root / 'hermes/state.db-wal').stat().st_size, 0)
+            self.assertGreater((root / 't3/home/state.db-wal').stat().st_size, 0)
             (root / 'twenty/db').chmod(0o700)
             model = {'services': {'hindsight': {'image': 'example-image'}}}
             args = SimpleNamespace(root=root, status=status, publish=False)
@@ -318,10 +319,11 @@ class CaptureTests(unittest.TestCase):
                     module.state.restore_bundle(payload, restored)
                     rows = manifest['files']
                     self.assertEqual(2, manifest['schema_version'])
-                    self.assertEqual('sqlite-backup', rows['hermes/state.db']['capture_method'])
-                    self.assertNotIn('hermes/state.db-wal', rows)
-                    self.assertNotIn('hermes/state.db-shm', rows)
-                    with closing(sqlite3.connect(restored / 'state/hermes/state.db')) as db:
+                    self.assertEqual('sqlite-backup', rows['t3/home/state.db']['capture_method'])
+                    self.assertNotIn('t3/home/state.db-wal', rows)
+                    self.assertNotIn('t3/home/state.db-shm', rows)
+                    self.assertFalse(any(name.split('/')[0] == 'hermes' for name in rows))  # never captured
+                    with closing(sqlite3.connect(restored / 'state/t3/home/state.db')) as db:
                         self.assertEqual([(42,)], db.execute('SELECT id FROM events').fetchall())
                     self.assertEqual('pg-basebackup', rows[module.state.HINDSIGHT_DATA]['capture_method'])
                     hindsight_db = restored / 'state' / module.state.HINDSIGHT_DATA
@@ -341,8 +343,6 @@ class CaptureTests(unittest.TestCase):
             twenty.assert_called_once()
             hindsight.assert_called_once()
             self.assertEqual('verified_local', json.loads((status / 'last-attempt.json').read_text())['status'])
-        # The stopped Hermes is neither inspected nor needed: its state above was captured as plain files.
-        self.assertFalse(any('nixos-hermes' in argv for argv in calls))
         backups = [argv for argv in calls if argv[:2] == ['docker', 'exec']]
         self.assertEqual({'nixos-hindsight'}, {argv[4] for argv in backups})
         self.assertFalse(any('nixos-twenty' in ' '.join(argv) for argv in calls if argv[:2] != ['docker', 'ps']))
@@ -423,10 +423,9 @@ class HolderImageTests(unittest.TestCase):
         self.assertEqual('none', create[create.index('--network') + 1])
         commit = next(c for c in calls if c[:2] == ['docker', 'commit'])
         self.assertIn('ENTRYPOINT ["/usr/local/bin/python3","-I","/opt/nix-recovery/full_restore.py"]', commit)
-        self.assertFalse(any('hermes' in ' '.join(c) for c in calls))
         self.assertEqual(['docker', 'rm', '-v'], calls[-1][:3])
-        # The holder runs only these two files, so the standard library must be enough.
-        for name in ('full_restore.py', 'recovery.py'):
+        # The holder runs only this file, so the standard library must be enough.
+        for name in ('full_restore.py',):
             imported = re.findall(r'^(?:from (\S+) import|import (\S+))', (ROOT / 'automation/recovery' / name).read_text(), re.M)
             roots = {(a or b).split('.')[0] for a, b in imported}
             self.assertLessEqual(roots, set(sys.stdlib_module_names), name)

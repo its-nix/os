@@ -6,7 +6,7 @@ Research run on 2026-11-29 with the NixKit watch skill (captions, transcripts an
 
 | Video | Adopted as |
 |---|---|
-| [It's Boring, But It Will Make You Rich](https://youtu.be/rRI0iH-cpjg): speed as the single value; truth, focus, ownership and quality as forms of speed; reversibility decides how fast to decide | [`skills/venture-lead/DOCTRINE.md`](../../skills/venture-lead/DOCTRINE.md), rules D5–D9 and D15–D17 |
+| [It's Boring, But It Will Make You Rich](https://youtu.be/rRI0iH-cpjg): speed as the single value; truth, focus, ownership and quality as forms of speed; reversibility decides how fast to decide | [`skills/venture-lead/DOCTRINE.md`](https://github.com/its-nix/os/blob/ef328192006e85ac2fb6dea02a791e55a5222c34/skills/venture-lead/DOCTRINE.md), rules D5–D9 and D15–D17 |
 | [Unfortunately, Business Really Is This Simple](https://youtu.be/oUmxbNB6BH0): theory of constraints; free the operator (inversion, elimination); price by close rate; fast cash; selling as education plus qualification; 10× the input on the constraint | `DOCTRINE.md`, rules D1–D4 and D10–D14, plus the money test |
 
 Venture leads read the doctrine before every Rank step (`venture-lead/SKILL.md`). LNX applies the portfolio form in `company-ops/SKILL.md`. New ventures record a constraint class, a quantitative ICP and a money signal (Venture Factory PRD, GTM and CHARTER templates).

@@ -5,7 +5,6 @@ import argparse
 from contextlib import closing
 import fcntl
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -18,12 +17,7 @@ import tarfile
 import tempfile
 import time
 
-HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location('recovery_db', HERE / 'recovery.py')
-db = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(db)
-Refusal, digest = db.Refusal, db.digest
-INERT = db.INERT_NAMES | {'postmaster.pid', '.backup.lock'}
+INERT = {'postmaster.pid', '.backup.lock'}  # machine-local process markers must never revive on another host
 HINDSIGHT_DATA = 'hindsight/.pg0/instances/hindsight/data'
 # The Twenty CRM is stopped since 2026-12-19. Its database and Redis are captured as plain files. Older
 # images hold its database as a base backup and only Redis's RDB dump, and still restore.
@@ -38,20 +32,34 @@ SQLITE_LOCK_START = 0x40000000
 SQLITE_LOCK_LENGTH = 512
 
 
+class Refusal(ValueError):
+    pass
+
+
+def digest(path):
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def check_database(path):
+    # SQLite accepts a zero-byte file and can snapshot it into a valid empty DB. Reject truncation first.
+    with path.open('rb') as stream:
+        header = stream.read(100)
+    if len(header) < 100 or not header.startswith(SQLITE_HEADER):
+        raise Refusal('Database integrity failed: empty or truncated header')
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
+            if conn.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
+                raise Refusal('Database integrity check failed')
+    except sqlite3.DatabaseError:
+        raise Refusal('Database integrity check failed') from None
+
+
 def safe_name(name):
     path = PurePosixPath(name)
     if not name or path.is_absolute() or '\\' in name or any(p in ('', '.', '..') for p in name.split('/')):
         raise Refusal('Unsafe snapshot path')
     return path
-
-
-# Virtualenvs whose interpreter links deliberately point into the exact pinned Hermes runtime:
-# the KB environment, and Hermes-managed install environments (default or named profile homes).
-# The retired Hermes state still holds them, so its capture as plain files needs this.
-RUNTIME_VENV_BIN = re.compile(
-    r'hermes/(?:nix/kb/\.venv'
-    r'|(?:profiles/[A-Za-z0-9_.-]+/)?installs/[A-Za-z0-9_-]+/environments/[A-Za-z0-9_-]+/venv)'
-    r'/bin/[^/]+')
 
 
 def safe_link(name, target):
@@ -60,9 +68,7 @@ def safe_link(name, target):
     if '\\' in target or '..' in link.parts and link.is_absolute():
         raise Refusal('Unsafe snapshot link')
     if link.is_absolute():
-        if not (RUNTIME_VENV_BIN.fullmatch(name) and target.startswith('/opt/hermes/')):
-            raise Refusal('External state link is outside the pinned runtime')
-        return
+        raise Refusal('External state link is outside the captured state')
     parts = list(path.parent.parts)
     for part in link.parts:
         if part == '..':
@@ -81,8 +87,14 @@ REBUILDABLE = ('t3/work/', 't3/home/.t3/worktrees/', 't3/home/.t3/caches/', 't3/
                'hindsight/codex/tmp/', 'hindsight/codex/.tmp/')
 
 
+# Never captured: the account-wide Todoist token, and the state of the retired reviewer App and of
+# Hermes. Hermes state is deleted after 2026-12-19; its final copies are in the images of 2026-12-17
+# and 2026-12-19, which restore with their own embedded code.
+EXCLUDED = ('todoist/token', 'reviewer', 'hermes')
+
+
 def durable_paths(root, skip=(), hot=False):
-    """Keep durable state, excluding rebuildable content and the account-wide Todoist token.
+    """Keep durable state, excluding rebuildable content and EXCLUDED.
 
     Hot capture (services running) skips SQLite sidecars. A cold capture after a clean stop keeps
     every file, exactly as before.
@@ -93,7 +105,7 @@ def durable_paths(root, skip=(), hot=False):
         keep = []
         for name in dirnames:
             rel = (base / name).relative_to(root).as_posix() + '/'
-            if rel in ('todoist/token/', 'reviewer/') or rel[:-1] in skip:
+            if rel[:-1] in EXCLUDED or rel[:-1] in skip:
                 continue
             found.append(base / name)
             if not rel.startswith(REBUILDABLE) and not (base / name).is_symlink():
@@ -102,7 +114,7 @@ def durable_paths(root, skip=(), hot=False):
         for name in filenames:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if rel not in skip and rel not in ('todoist/token', 'reviewer') and not (hot and sqlite_sidecar(path)):
+            if rel not in skip and rel not in EXCLUDED and not (hot and sqlite_sidecar(path)):
                 found.append(path)
     return sorted(p for p in found if not p.relative_to(root).as_posix().startswith(REBUILDABLE))
 
@@ -166,7 +178,7 @@ def sqlite_backup(path, original, target, check_space):
                 source.backup(output, pages=256, progress=progress)
                 if output.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
                     raise Refusal('SQLite backup could not be made standalone')
-        db.check_database(target)
+        check_database(target)
 
     for attempt in range(3):
         try:
@@ -299,9 +311,8 @@ def archive_file(tf, member, stream):
 
 
 def require_state(inventory):
-    # Hermes is stopped, but its final state stays in every backup until a verified restore of it
-    # (plan gate A3). Delete this check in the same change that deletes the Hermes state.
-    if inventory.get('hermes/config.yaml', {}).get('type') != 'file':
+    # T3's home holds the running system's threads, settings and logins; the deploy creates it.
+    if inventory.get('t3/home', {}).get('type') != 'directory':
         raise Refusal('Snapshot lacks required native state')
     # Archived Paperclip state (retired 2026-11-23) must stay complete wherever it exists.
     if inventory.get('paperclip/instances/default/db/PG_VERSION', {}).get('type') == 'file' and not any(
@@ -400,7 +411,7 @@ def restore(archive, manifest, destination, *, preserve_owner=True):
                 # (pingdotgg/t3code v0.1.11 apps/server/src/serverOwnership.ts). Preserved exactly.
                 if row['size'] == 0 and name == 't3/home/.t3/userdata/server-owner.sqlite':
                     continue
-                db.check_database((destination / name).resolve())
+                check_database((destination / name).resolve())
     return len(inventory)
 
 

@@ -13,22 +13,7 @@ python3 -I automation/quality/metrics.py snapshot --repo its-nix/os --revision H
 python3 -I automation/quality/metrics.py diff --repo its-nix/os --base origin/main --head HEAD
 ```
 
-Snapshots use regular Git blobs at the chosen revision. A symbol is a function or method. Lines per symbol divides all tracked source lines in the supported languages by that count. Largest functions are ranked by inclusive span. P90 uses nearest rank and the complex-function percentage counts scores strictly above 10. Python uses the AST and tracks named functions. JavaScript and TypeScript use a token-based estimate for declarations, methods and arrows. Complex TypeScript signatures, regex literals and code inside template strings can affect the estimates. Python parse and source decoding failures appear in the unparsed-files count.
-
-### Enable host collection
-
-Host collection is off by default. Deployment installs the digest reader. To collect a sample, run the following on the host against a trusted Git checkout with the desired main revision. Use an account that can append to the history and leaves the file readable by the Hermes service user. Supply the destination board and assignee used for internal maintenance.
-
-```sh
-NIX_DRIFT_ENABLED=1 python3 -I automation/quality/metrics.py collect \
-  --repo its-nix/os --revision origin/main --board '<board>' --assignee '<lead>'
-```
-
-Repeat that command manually or schedule it locally after the checkout fetches main. The schedule and checkout refresh are operator-managed. Remove the local schedule or unset `NIX_DRIFT_ENABLED` to disable collection while retaining history.
-
-The default JSON Lines file is `${NIX_CLEAN_ROOT:-/srv/nix-clean}/hermes/nix/code-drift.jsonl` on the host and `$HERMES_HOME/nix/code-drift.jsonl` in the digest. `NIX_DRIFT_HISTORY` overrides the path. For a custom location, configure the corresponding host and container paths so the digest can read the same file. Keep the file in host state outside the checkout. Each repo and commit pair is recorded once. The existing digest includes a one-line comparison once it can read two samples for `its-nix/os`.
-
-The collector compares the latest sample against the oldest of the last five samples for the repo. A strictly greater than 20% relative rise in P90 or the complex-function share emits a local JSON refactor-card proposal. Any rise from zero triggers the proposal once the window is full. Use `--window` and `--percent` to tune the comparison. The proposal uses the monitoring card fields, including a stable idempotency key, and is printed to stdout for an internal consumer to route. Collection itself performs no Kanban writes.
+Snapshots use regular Git blobs at the chosen revision. A symbol is a function or method. Lines per symbol divides all tracked source lines in the supported languages by that count. Largest functions are ranked by inclusive span. P90 uses nearest rank and the complex-function percentage counts scores strictly above 10. Python uses the AST and tracks named functions. JavaScript and TypeScript use a token-based estimate for declarations, methods and arrows. Complex TypeScript signatures, regex literals and code inside template strings can affect the estimates. Python parse and source decoding failures appear in the unparsed-files count. The host collector and its digest line lived in Hermes and were removed with it on 2026-12-19.
 
 ## 4. Risk-tiered change gate
 
@@ -46,7 +31,6 @@ The collector compares the latest sample against the oldest of the last five sam
 | Classifier | `automation/risk/classify.py` | Pure stdlib functions: `parse_diff`, `classify`, `section` and `body_problems`. It also has a small CLI for CI. |
 | CI job | `risk` in `.github/workflows/ci.yml` | Listed in `verify`'s `needs`. It fails a high-tier PR whose description lacks the required plans. |
 | Sampling marker | `high-stakes` in `ci.yml` | Runs only for high-tier PRs. `verify` waits for it and accepts it as skipped, so a high-tier PR cannot merge before the marker is recorded. |
-| Digest | `skills/company-ops/scripts/digest.py` | Adds `High-stakes merges to sample · #a, #b` for merged PRs where `high-stakes` succeeded. |
 
 ### Tiers
 
@@ -94,12 +78,10 @@ To repeat the measurement, run `classify.py` over `git diff --no-renames <sha>~1
 ### Enable and operate
 
 - **CI (`risk`, `high-stakes`)**: live as soon as this merges. `verify` requires `risk`, which always succeeds on push, schedule and dispatch, so main deploys are unaffected. Because PR CI runs on the merge ref, open PRs pick up the gate on their next run, and a high-tier one fails until its description gains the plans. Adding `edited` to the `pull_request` types means every title or description edit re-runs the full CI.
-- **Digest**: no setup. The digest calls `gh` for the sampling line only when the venture's `merged_prs` count is above zero. It adds the line only when at least one high-tier merge is known. If `gh` is missing, fails, or returns 100 or more rows, the digest output is unchanged.
 
 **Rollback.** Revert the squash commit.
 
 - `verify` goes back to requiring `evaluate` and `quality`, the `risk` and `high-stakes` jobs disappear, and edits stop re-running CI.
-- The digest loses the sampling line.
 - No state is written anywhere, so there is nothing to migrate or restore.
 
 ## 6. Agent self-verification sandbox
@@ -215,13 +197,12 @@ jobs:
 
 ## 5. Session & outcome ledger
 
-From [Dex Horthy's talk](https://ai.engineer/talks/-NFMsM2y0Vk-12-rules-software-factory-that-doesnt-ship), [12:24–13:10]: "learn from past sessions" and "unify your forge". The factory cannot improve what it does not measure. Before this change, T3 sessions, Hermes Kanban cards, GitHub PRs and reviews, deploys and reverts sat in separate stores with nothing linking them.
+From [Dex Horthy's talk](https://ai.engineer/talks/-NFMsM2y0Vk-12-rules-software-factory-that-doesnt-ship), [12:24–13:10]: "learn from past sessions" and "unify your forge". The factory cannot improve what it does not measure. Before this change, T3 sessions, GitHub PRs and reviews, deploys and reverts sat in separate stores with nothing linking them.
 
-[`automation/ledger/`](../automation/ledger/README.md) is a stdlib SQLite ledger with versioned migrations. It holds tables for cards, sessions, PRs and their heads, `independent-review` rounds, CI check runs, deploys and outcomes (reverts, incidents, follow-up fixes), with each outcome traced back to the PR that caused it. Three ingest adapters feed it, each a pure parser tested on fixtures. This PR ships the GitHub one, and the other two follow:
+[`automation/ledger/`](../automation/ledger/README.md) is a stdlib SQLite ledger with versioned migrations. It holds tables for cards, sessions, PRs and their heads, `independent-review` rounds, CI check runs, deploys and outcomes (reverts, incidents, follow-up fixes), with each outcome traced back to the PR that caused it. Two ingest adapters feed it, each a pure parser tested on fixtures. This PR ships the GitHub one, and the T3 one follows:
 
 - **GitHub:** PRs, check runs, verdict titles such as `APPROVE by codex`, `Revert` PRs and commits, and `vps` deployments.
 - **T3** (follow-up PR): session metadata only, through a documented contract or a read-only, allowlisted read of T3's state DB.
-- **Hermes Kanban** (follow-up PR): card status and timing only, through the native CLI.
 
 `python3 -m automation.ledger report --since 7d --json` reports review rounds per PR, time to merge, revert rate, escaped defects, per-builder and per-reviewer stats, and tokens and cost per merged PR where available. Its JSON shape is a stable contract (`schema_version` 1) for the HTML reports and the control plane.
 
@@ -229,7 +210,7 @@ Shipped **disabled**: the `nixos-ledger` timer is source-only, deployment never 
 
 ## 7. Feature flags & experiments
 
-Dex Horthy, *12 Rules for a Software Factory That Doesn't Ship Slop* [12:09–12:24]. Ship behind a flag, test with internal users, and read evidence before widening exposure. The venture lead's [D11 and D15](../skills/venture-lead/DOCTRINE.md#rules) govern pricing and follow-up experiments. [Founder authority](AUTHORITY.md#founder-gated-external-actions) governs exposure to real users.
+Dex Horthy, *12 Rules for a Software Factory That Doesn't Ship Slop* [12:09–12:24]. Ship behind a flag, test with internal users, and read evidence before widening exposure. The venture lead's [D11 and D15](https://github.com/its-nix/os/blob/ef328192006e85ac2fb6dea02a791e55a5222c34/skills/venture-lead/DOCTRINE.md#rules) govern pricing and follow-up experiments. [Founder authority](AUTHORITY.md#founder-gated-external-actions) governs exposure to real users.
 
 ### Enable the stack
 
@@ -283,58 +264,9 @@ New flags start disabled in every Unleash environment. Internal activation in th
 
 For evaluation counts, connect the authorized server-side application to the private `nixos-flags_backend` network and configure its Unleash SDK for the internal `unleash` service on port 4242 and a backend token scoped to the `default` project and `production` environment. The authorized operator issues the token and keeps it server-side. The CLI returns the hourly SDK evaluations Unleash received, including enabled, disabled and variant counts where reported. Compare the flag's effect with the venture's baseline outcome metric before proposing a rollout. Empty metric data means no SDK evaluations were received for the returned window. [Unleash metrics API](https://docs.getunleash.io/api/get-raw-feature-metrics)
 
-`enable --all`, `enable --rollout PERCENT` and user IDs outside the roster exit with status 2 and print the founder-approval draft as JSON. The fields match the [approval queue](FOUNDER-APPROVAL-QUEUE.md). Save the exact `preview` as a venture draft and use the remaining fields with the existing `approval.py request` workflow. A draft carries zero authorization.
+`enable --all`, `enable --rollout PERCENT` and user IDs outside the roster exit with status 2 and print the founder-approval draft as JSON. The fields match the [approval queue](FOUNDER-APPROVAL-QUEUE.md). File it as a founder task through the queue, with the exact `preview`. A draft carries zero authorization.
 
 `stale` prints one Kanban card proposal per managed flag whose UTC expiry has passed or whose most recent Unleash audit event is at least the requested number of days old. The card targets the venture board and includes a stable deduplication key. Review SDK callers and metrics before running `archive`. The archive command rechecks staleness and refuses flags with enablement outside the policy's verified internal audience.
-
-## 1. Event to work router
-
-**Rule: forward pressure** (talk [04:03–04:24]). Incidents and requests should arrive as proposed fixes, not stack traces.
-
-**What it does.** `automation/events/` turns events into planned work:
-
-| Source | Normalized kind | Card | T3 fix launch |
-| --- | --- | --- | --- |
-| GitHub `check_run` / `workflow_run` failure on the default branch (`push`, `schedule`, `workflow_dispatch`, same-repo head only) | `ci_failure_main` | yes | yes |
-| GitHub `deployment_status` `failure`/`error`, or a deploy record on stdin | `deploy_failure` | yes | yes |
-| Health incident on stdin (generic contract below) or `watchdog.py` issue strings | `health_incident` | yes | only when it names a repository |
-| GitHub `issues` `labeled`/`opened` with a configured label (`bug`, `feature`), from an owner, member or collaborator, or labeled by someone other than the author | `issue_bug` / `issue_feature` | yes | no (card only) |
-
-- `router.py` is pure. It holds the `Event` model, the normalizers and `plan()`. The event key is a SHA-256 over kind, repository, project and timestamp-free identity fields. CI and deploy failures are keyed by repository and commit. The `check_run`, `workflow_run` and `deployment_status` that one failed VPS deploy emits therefore share one card and one launch. A health incident is keyed by check and optional `incident_id`. Action keys reuse `recovery.stable_key(event_key, action)`.
-- Routing extends `automation/monitoring/github-webhook-routes.json` with an `event_router` section. The existing `routes[]` and `events` stay unchanged, so the native Hermes subscriptions they describe are unaffected. A repository maps to its project's board (`nix-os.yaml`) and its Lead's `hermes_profile`. `extra_routes` sends `its-nix/os`, which owns watchdog and VPS deploy incidents, to LNX's board `default`.
-- **Card plan.** `hermes -p <profile> kanban --board <board> create "[event] <title>" --body-file - --assignee <profile> --idempotency-key <key> --json`. The body travels on stdin. Only validated fields (kind, repository, commit, event key) appear as plain text. Every event-controlled string goes into one JSON-encoded `BEGIN EVENT DATA` / `END EVENT DATA` block: title, evidence excerpt, links and labels. JSON encoding means no value can contain a raw newline or the end marker. The excerpt is bounded to 2,000 characters, and tokens, bearer values and `password=`-style values are redacted. Links must be GitHub run, job, issue, pull request or commit URLs without userinfo, query or fragment, and must not match a secret pattern. Issue bodies are never copied.
-- **T3 fix-launch plan.** A non-LLM process cannot call `t3_thread_launch`, and `launch_guard.py begin` must remain the Lead's single go-ahead. So the existing t3-delegate mechanism is used unchanged. The card body carries a `## T3 fix launch` section with the full brief and tells the assigned Lead to delegate it with the t3-delegate skill. The executor also records the request once as `t3-launch-requests/<venture>/<card id>.json` in its state directory. The record is written to a temp file, fsynced and hard-linked into place, so it is never partial. The record holds the card id, repository, suggested branch, a `launch_guard.py begin` template and the brief. The brief follows the t3-delegate template: requirement, acceptance checks, verification oracle and expected size. It requires a **draft** PR with a `Builder:` line and says never to merge, because a non-draft PR to `main` auto-merges and auto-deploys. Its instructions contain no event text; the event data block comes last.
-- **Dedupe and rate limit.** The ledger (`<state>/apply/ledger.json`, or `<state>/dry-run/` in dry-run) records seen keys for `dedupe_window_hours` (72) and the request records charged against the cap. Per-repository daily counts are derived from those records. Over `max_fix_launches_per_repo_per_day` (3), the card is still planned, and its body says the automatic launch was skipped. Kanban's `--idempotency-key` is the authoritative card dedupe. A recurrence after the window gets the open card back, if there is one. Each request record is charged once. A pending charge records the original quota day before publication. After a crash, the next event reconciles it against the published request before planning, and a recurrence onto the same open card charges nothing. If the old card was archived, a new card and launch are created.
-- **Executor** (`executor.py`, dry-run by default). `plan` reads one event from stdin. `drain` applies events the receiver spooled. Apply order: card, then launch request, then ledger, all under one `flock`. A failed create records nothing, so a retry works. A crash after create replays to the same card and request file. Spooled events are re-validated and re-sanitized. A malformed one is renamed `.rejected`, and a failed one stays for the next cycle.
-- **Receiver** (`receiver.py`). Accepts `POST /events/github` only. In dry-run it plans against its own ledger. In apply mode it only spools the normalized event (`<event key>.json`, atomic, exclusive). It verifies `X-Hub-Signature-256` (HMAC-SHA256 over the raw body, constant-time compare) and requires `application/json`, a Content-Length of at most 1 MB and a 10 s socket timeout. It answers `ping`, logs only the request line and status, and never logs headers, bodies or the secret. `GET /healthz` is the container health check.
-
-**Health incident contract** (stdin, `--source health`): `{"check": "<id>", "summary": "...", "repository": "<owner/name>" | "project": "<id>", "incident_id": "<optional episode id>", "links": ["https://..."], "log_excerpt": "..."}`. Watchdog output is accepted as a JSON list of issue strings with `--source watchdog`. A deploy record (`--source deploy`) is `{"repository", "environment", "sha", "summary", "links", "log_excerpt"}`.
-
-**Trust boundary.** Two containers in `deploy/events/compose.yaml`:
-- `event-router` faces the tunnel. It has a read-only root filesystem, its own bridge network published on host loopback only, its own state directory, the spool and the secret. It has no Hermes state and no credentials, so it cannot write Kanban.
-- `event-applier` holds Hermes state because `hermes kanban create` needs it. That state includes credentials such as the D17 Drive grant. The applier has `network_mode: none` and reads only re-validated spooled events.
-
-The signature is checked before the JSON is parsed, and evidence reaches agents only inside the JSON data block.
-
-**Ships disabled.** `event_router.activation` is `"disabled"`. `--apply` and `NIX_EVENTS_MODE=apply` are refused while it is. `deploy/events/compose.yaml` is a separate compose project. The receiver sits behind the `events` profile and the applier behind `events-apply`. `deploy-os.py` only uses `deploy/compose.yaml`, so no deploy starts it.
-
-**Try it (no effects):**
-
-```bash
-echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pulse"}' \
-  | python3 -I automation/events/executor.py plan --source health --state-dir "$(mktemp -d)" --show-plan
-```
-
-**Enable procedure (orchestrator, after merge):**
-
-1. Check that every routed board and Lead profile exists in the running stack (`hermes kanban boards list --json --all`, `hermes profile list`). The routes come from `nix-os.yaml`, the previous-deployment manifest, so fix `routes[]` / `extra_routes` by PR first if any are missing.
-2. Create the secret file on the host as root, mode 0400, owned by the receiver uid: `$NIX_CLEAN_ROOT/events/webhook-secret` (random, at least 16 bytes, one trailing newline allowed). Create `$NIX_CLEAN_ROOT/events/{receiver,applier,spool}/` owned by the Hermes uid.
-3. Start the receiver in dry-run: `docker compose --env-file <pinned deployment env> -f deploy/events/compose.yaml --profile events up -d`. Set `NIX_EVENTS_USER` to the uid:gid that owns `$NIX_CLEAN_ROOT/hermes` and `NIX_EVENTS_RELEASE` to the deployed release checkout. It is published on `127.0.0.1:18650`.
-4. Expose only the path `/events/github` through the existing tunnel to `127.0.0.1:18650`. Then add a repository webhook on each routed repository: content type `application/json`, the same secret, and events Check runs, Workflow runs, Deployment statuses and Issues.
-5. Watch dry-run receipts (`docker logs nixos-event-router`, `$NIX_CLEAN_ROOT/events/receiver/dry-run/ledger.json`) for a day. GitHub does not retry failed deliveries on its own. After a 5xx, redeliver by hand from the webhook's Recent Deliveries page.
-6. To act: merge a PR that sets `event_router.activation` to `"enabled"`, then restart with `NIX_EVENTS_MODE=apply` and `--profile events --profile events-apply`. Confirm that `/opt/hermes/.venv/bin/hermes` exists in the image (the applier's `PATH` points there). Disable by stopping the applier or setting the mode back to `dry-run`. The ledger and request files are state; never delete them to force a replay.
-
-**Follow-ups.** Collector-snapshot adapter (blocked or stale tasks are already covered by `recovery.py`'s approval-gated planner). A scheduled job that pipes `watchdog.py` issues into `--source watchdog`. Lead-side automation that consumes `t3-launch-requests/` without a dispatcher run.
 
 ## 8. Visual "Show Me" reports
 
@@ -344,46 +276,18 @@ echo '{"check":"api-health","summary":"503 for 15 min","repository":"its-nix/pul
 **What exists.** `automation/reports/` renders two static, self-contained HTML pages (stdlib only, inline CSS,
 no scripts or external loads, light/dark, phone width, deterministic output):
 
-* the daily founder digest: the same facts `skills/company-ops/scripts/digest.py` already computes, as sections
-  with status chips and inline-SVG bars/sparklines, plus an optional "factory activity" block for the future
-  session/outcome ledger;
+* a daily founder digest from a `nix.show-me.digest/v1` JSON report. The Hermes digest that produced this report
+  was removed on 2026-12-19, so nothing feeds it today;
 * a per-PR change map from `gh api` compare and check-runs JSON: files grouped by area with +/- bars, risk tier
   when present, tests-versus-code, and CI/review status.
 
 All input text (PR titles, file names, check output) is escaped and every page carries a restrictive CSP. Input
 contracts, safety model and adapter notes: [automation/reports/README.md](../automation/reports/README.md).
 
-**State: shipped disabled.** Nothing runs on a schedule. The Discord digest text and the `nix-founder-digest`
-cron are unchanged; `digest.py` gains an opt-in `--html PATH` that writes the page after the text is printed.
-
-**Enable (host side, not part of this change).** The installed cron copy under `scripts/nix-os/` has no renderer,
-so a host job runs the deployed release checkout and publishes with host-held credentials:
-
-```bash
-HERMES_HOME="$NIX_CLEAN_ROOT/hermes" python3 "$RELEASE/skills/company-ops/scripts/digest.py" \
-  --preview --html "$OUT/digest.html" > /dev/null
-```
-
-Always pass `--preview`: without it the run would advance the digest snapshot the cron relies on. The page is written with private (0600) permissions because it holds founder decisions and revenue figures; the host job reads it as the same user. `--html` refuses `-`, the digest snapshot, its lock, directories and any existing file that is not a Show Me page, before anything runs. The host job
-then copies `$OUT/digest.html` wherever the founder reads it (private Drive link, private Pages, a Discord
-attachment). Publishing is an external effect and needs the founder's go-ahead; the repo holds no destination or
-credential. Counts the host cannot read (Kanban boards need the `hermes` CLI, merged PRs need `gh`) render as
-"unavailable", never as zero. For a PR, a CI step or a developer can run
+**State: shipped disabled.** Nothing runs on a schedule. For a PR, a CI step or a developer can run
 `python3 -m automation.reports pr --compare ... --checks ... --out change-map.html` and attach the file.
 
 **Verification.** `tests/test_reports.py`: snapshot fixtures for both pages, a malicious-title escaping test, a
-tag/attribute allowlist audit, determinism, malformed-input tolerance, CLI behaviour and the `digest.py --html`
-wiring (stdout identical with and without the flag, snapshot not advanced, failure leaves the text intact).
+tag/attribute allowlist audit, determinism, malformed-input tolerance and CLI behaviour.
 
-**Follow-ups.** Adapt the ledger report to `factory.series`/`factory.bars` once it merges; publish the page from a
-host job; attach the change map to PRs.
-
-## 9. Factory control plane
-
-Talk [13:33–13:52]: one place to see incoming events, running sessions, plans, PRs in review, blocked work and the schedule.
-
-- **Built:** a read-only aggregator plus a static page renderer in [`automation/control/`](../automation/control/README.md). It reads founder approval receipts, GitHub open PRs with their latest check runs, Kanban cards by status, Hermes cron jobs and the host health snapshot. It produces one normalized `snapshot.json` (documented schema) and a self-contained `index.html`: needs-founder (revenue-blocking first), blocked cards, PRs by review state, running sessions, incoming events, recent incidents and the schedule.
-- **Placeholders:** the event-router queue and session-ledger report are consumed through JSON contracts in `automation/control/contracts.py`, with fixtures. Until those modules land, their sections show as unavailable.
-- **Safety:** every source is optional and fails to `unavailable`. There are no Hermes CLI calls, Kanban SQLite is opened immutable, and private fields (approval previews and effects, card bodies, cron errors) are never copied. All HTML is escaped, with no scripts and a CSP that forbids external loads.
-- **Enable:** a host systemd timer (`automation/control/systemd/`), not installed by deploy and a no-op without `/etc/nixos/control-plane.json`. It writes `/srv/nix-clean/control`. No server is included. The README lists the private viewing options for a later approved step.
-- **Tests:** `tests/test_control_plane.py`.
+**Follow-ups.** Adapt the ledger report to `factory.series`/`factory.bars`; attach the change map to PRs.

@@ -28,10 +28,6 @@ jobs:
       - name: Unit tests
         # Load the standard-library runner before adding the repo for application imports.
         run: python3 -I -c 'import sys, unittest; sys.path.append("."); unittest.main(module=None)' discover -s tests -v
-      - name: Synthetic Docker recovery canary
-        env:
-          HERMES_RECOVERY_TEST_IMAGE: python:3.11-slim
-        run: python3 -I -c 'import sys, unittest; sys.path.append("."); unittest.main(module=None)' discover -s tests -p test_recovery_container.py -v
       - name: Clean Compose contract
         run: |
           python3 -I - <<'PYTHON'
@@ -43,7 +39,6 @@ jobs:
               root = Path(directory)
               (root / 'hindsight.env').write_text('HINDSIGHT_API_TENANT_API_KEY=' + '0' * 64 + '\n')
               env = dict(os.environ, NIX_CLEAN_ROOT=str(root),
-                         HERMES_IMAGE=versions['hermes']['image'],
                          PAPERCLIP_IMAGE=versions['paperclip']['image'], T3_BUILD_TAG='ci')
               subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', 'config', '--quiet'], env=env, check=True)
               crm = root / 'twenty'
@@ -72,18 +67,10 @@ jobs:
         run: node --test tests/verify_ui.test.mjs
       - name: Repository verifier
         run: python3 -I scripts/verify.py
-      - name: Bootstrap syntax
-        run: |
-          bash -n scripts/bootstrap.sh
-          sh -n scripts/deploy-os.sh
+      - name: Shell syntax
+        run: sh -n scripts/deploy-os.sh
       - name: Python syntax
         run: python3 -I -m compileall -q scripts tests automation
-      - name: Bootstrap preview
-        run: HERMES_BIN=/not-installed/hermes bash scripts/bootstrap.sh
-      - name: Skill installer interface
-        run: python3 -I scripts/install-skills.py --help
-      - name: Scout setup preview
-        run: HERMES_BIN=/not-installed/hermes python3 -I scripts/setup-skill-scouts.py
       - name: Diff whitespace
         run: git diff --check
 

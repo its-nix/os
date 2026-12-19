@@ -22,37 +22,29 @@ class FullRecoveryTests(unittest.TestCase):
 
     def test_unsafe_links_and_archive_paths_refused(self):
         recovery = self.module()
-        for name in ('../outside', '/absolute', 'hermes/../outside', 'hermes//bad', 'hermes/./bad'):
+        for name in ('../outside', '/absolute', 't3/../outside', 't3//bad', 't3/./bad'):
             with self.subTest(name=name), self.assertRaises(recovery.Refusal):
                 recovery.safe_name(name)
-        for name, target in [('hermes/link', '../../outside'), ('hermes/link', '/etc/passwd'),
-                             ('hermes/nix/kb/.venv/bin/python', '/opt/hermes/../../etc/passwd')]:
-            with self.subTest(target=target), self.assertRaises(recovery.Refusal):
-                recovery.safe_link(name, target)
-        recovery.safe_link('hermes/nix/kb/.venv/bin/python', '/opt/hermes/tools/python/bin/python')
-        # Hermes-managed install environments link into the same pinned runtime.
-        for name in ('hermes/installs/351f81cc/environments/20ce4c50/venv/bin/python',
-                     'hermes/profiles/engineer/installs/ab12/environments/cd34/venv/bin/python3'):
-            recovery.safe_link(name, '/opt/hermes/tools/python-3.14.9/bin/python3')
-        for name, target in [('hermes/installs/x/environments/y/venv/bin/python', '/usr/bin/python3'),
-                             ('hermes/installs/x/environments/y/venv/lib/evil', '/opt/hermes/tools/python'),
-                             ('hermes/installs/x/environments/y/venv/bin/sub/python', '/opt/hermes/x'),
-                             ('hermes/workspace/installs/x/environments/y/venv/bin/python', '/opt/hermes/x'),
-                             ('paperclip/installs/x/environments/y/venv/bin/python', '/opt/hermes/x')]:
+        recovery.safe_link('t3/home/link', 'settings.json')
+        recovery.safe_link('t3/home/a/link', '../settings.json')
+        # Absolute links are refused, including those the retired Hermes runtime once needed.
+        for name, target in [('t3/home/link', '../../../outside'), ('t3/home/link', '/etc/passwd'),
+                             ('hermes/nix/kb/.venv/bin/python', '/opt/hermes/tools/python/bin/python'),
+                             ('t3/home/bin/python', '/usr/bin/python3')]:
             with self.subTest(name=name, target=target), self.assertRaises(recovery.Refusal):
                 recovery.safe_link(name, target)
 
-    def test_restore_refuses_archived_link_outside_runtime(self):
+    def test_restore_refuses_archived_link_outside_state(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
-            for name in ('hermes/config.yaml', 'paperclip/instances/default/db/PG_VERSION',
+            for name in ('t3/home/settings.json', 'paperclip/instances/default/db/PG_VERSION',
                          'paperclip/instances/default/secrets/master.key'):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text('x')
-            link = root / 'hermes/installs/a/environments/b/venv/bin/python'
+            link = root / 't3/home/bin/python'
             link.parent.mkdir(parents=True)
-            link.symlink_to('/opt/hermes/tools/python3')
+            link.symlink_to('../settings.json')
             archive = Path(td) / 'snapshot.tar.gz'
             inventory = recovery.snapshot(root, archive)
             # Tamper: the archive+manifest now claim an escaping target.
@@ -63,7 +55,7 @@ class FullRecoveryTests(unittest.TestCase):
                     if member.issym():
                         member.linkname = '/etc/shadow'
                     dst.addfile(member, src.extractfile(member) if member.isfile() else None)
-            inventory['hermes/installs/a/environments/b/venv/bin/python']['target'] = '/etc/shadow'
+            inventory['t3/home/bin/python']['target'] = '/etc/shadow'
             manifest = {'archive_sha256': recovery.digest(tampered), 'files': inventory}
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(tampered, manifest, Path(td) / 'restored', preserve_owner=False)
@@ -90,7 +82,7 @@ class FullRecoveryTests(unittest.TestCase):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'state'
-            persisted = ('hermes/config.yaml', 'approvals/outbox/request.json', 'approvals/status/state.json',
+            persisted = ('t3/home/settings.json', 'approvals/outbox/request.json', 'approvals/status/state.json',
                          'approvals/state/queue.sqlite3', 'todoist/project-id')
             for name in (*persisted, 'todoist/token'):
                 path = root / name
@@ -102,9 +94,9 @@ class FullRecoveryTests(unittest.TestCase):
 
     def test_snapshot_without_paperclip_is_valid_but_partial_archive_is_not(self):
         recovery = self.module()
-        recovery.require_state({'hermes': {'type': 'directory'}, 'hermes/config.yaml': {'type': 'file'}})
+        recovery.require_state({'t3': {'type': 'directory'}, 't3/home': {'type': 'directory'}})
         with self.assertRaises(recovery.Refusal):
-            recovery.require_state({'hermes': {'type': 'directory'}, 'hermes/config.yaml': {'type': 'file'},
+            recovery.require_state({'t3': {'type': 'directory'}, 't3/home': {'type': 'directory'},
                                     'paperclip': {'type': 'directory'},
                                     'paperclip/instances': {'type': 'directory'},
                                     'paperclip/instances/default': {'type': 'directory'},
@@ -116,12 +108,12 @@ class FullRecoveryTests(unittest.TestCase):
         with self.assertRaises(recovery.Refusal):
             recovery.require_state({})
         with self.assertRaises(recovery.Refusal):
-            recovery.require_state({'hermes/config.yaml': {'type': 'file'},
+            recovery.require_state({'t3/home/settings.json': {'type': 'file'},
                                     'paperclip/instances/default/db/PG_VERSION': {'type': 'file'}})
 
     def test_twenty_flag_database_and_keys_must_travel_together(self):
         recovery = self.module()
-        base = {'hermes': {'type': 'directory'}, 'hermes/config.yaml': {'type': 'file'}, 'twenty': {'type': 'directory'},
+        base = {'t3': {'type': 'directory'}, 't3/home': {'type': 'directory'}, 'twenty': {'type': 'directory'},
                 'twenty/db': {'type': 'directory'}}
         full = dict(base, **{'twenty/ENABLED': {'type': 'file', 'size': 0},
                              'twenty/db/PG_VERSION': {'type': 'file', 'size': 3},
@@ -142,18 +134,24 @@ class FullRecoveryTests(unittest.TestCase):
             with self.assertRaises(recovery.Refusal, msg=missing):
                 recovery.require_state({k: v for k, v in full.items() if k != missing})
 
-    def test_retired_reviewer_is_excluded_from_new_captures(self):
+    def test_retired_reviewer_and_hermes_are_excluded_from_new_captures(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            for name in ('reviewer/secrets/app.pem', 'reviewer/home/login', 'hermes/profiles/reviewer/role'):
+            for name in ('reviewer/secrets/app.pem', 'reviewer/home/login', 'hermes/config.yaml',
+                         'hermes/profiles/reviewer/role', 't3/home/reviewer/role'):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('fixture')
+            (root / 'hermes/nix/kb/.venv/bin').mkdir(parents=True)
+            (root / 'hermes/nix/kb/.venv/bin/python').symlink_to('/opt/hermes/tools/python3')
             for hot in (True, False):
                 rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=hot)}
-                self.assertFalse(any(p == 'reviewer' or p.startswith('reviewer/') for p in rels))
-                self.assertIn('hermes/profiles/reviewer/role', rels)
+                self.assertFalse(any(p.split('/')[0] in ('reviewer', 'hermes') for p in rels), rels)
+                self.assertIn('t3/home/reviewer/role', rels)
+            # Leftover Hermes state, absolute runtime links included, never reaches a new image.
+            inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')
+            self.assertFalse(any(p.split('/')[0] == 'hermes' for p in inventory))
 
     def test_hindsight_codex_login_is_captured_but_its_runtime_temp_links_are_not(self):
         recovery = self.module()
@@ -196,7 +194,7 @@ class FullRecoveryTests(unittest.TestCase):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
-            for name in ('hermes/config.yaml', 'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env',
+            for name in ('t3/home/settings.json', 'twenty/ENABLED', 'twenty/db.env', 'twenty/server.env',
                          'twenty/db/PG_VERSION', 'twenty/db/base/1/1259', 'twenty/redis/appendonlydir/a.aof',
                          'twenty/redis/temp.rdb', 'twenty/storage/attachment/f.bin'):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -244,21 +242,21 @@ class FullRecoveryTests(unittest.TestCase):
             aof = root / 'twenty/redis/appendonlydir'
             aof.mkdir(parents=True)
             (aof / 'appendonly.aof.manifest').write_text('file x seq 1 type b\n')
-            (root / 'hermes').mkdir()
-            (root / 'hermes/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
-            (root / 'hermes/state.db-wal').write_bytes(b'')
-            (root / 'hermes/config.yaml').write_text('model: x\n')
+            (root / 't3/home').mkdir(parents=True)
+            (root / 't3/home/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 't3/home/state.db-wal').write_bytes(b'')
+            (root / 't3/home/settings.json').write_text('model: x\n')
             inventory = recovery.snapshot(root, Path(td) / 'snapshot.tar.gz')  # the cold creator's call
         for rel in (recovery.HINDSIGHT_DATA + '/PG_VERSION', 'twenty/redis/appendonlydir/appendonly.aof.manifest',
-                    'hermes/state.db-wal'):
+                    't3/home/state.db-wal'):
             self.assertIn(rel, inventory)
-        self.assertEqual('file', inventory['hermes/state.db']['capture_method'])
+        self.assertEqual('file', inventory['t3/home/state.db']['capture_method'])
 
     def test_online_backup_reads_committed_wal_while_writer_has_uncommitted_changes(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
-            path = root / 'hermes/extensionless'
+            path = root / 't3/home/extensionless'
             path.parent.mkdir(parents=True)
             (path.parent / 'config.yaml').write_text('synthetic')
             writer_code = """
@@ -280,11 +278,11 @@ sys.stdin.read()
                     archive = Path(td) / 'snapshot.tar.gz'
                     inventory = recovery.snapshot(root, archive, pg_copies={})
                     manifest = {'schema_version': 2, 'archive_sha256': recovery.digest(archive), 'files': inventory}
-                    self.assertEqual('sqlite-backup', inventory['hermes/extensionless']['capture_method'])
+                    self.assertEqual('sqlite-backup', inventory['t3/home/extensionless']['capture_method'])
                     self.assertFalse(any(name.endswith(('-wal', '-shm')) for name in inventory))
                     restored = Path(td) / 'restored'
                     recovery.restore(archive, manifest, restored, preserve_owner=False)
-                    with closing(sqlite3.connect(restored / 'hermes/extensionless')) as conn:
+                    with closing(sqlite3.connect(restored / 't3/home/extensionless')) as conn:
                         self.assertEqual([('committed',)], conn.execute('SELECT value FROM entries').fetchall())
                     self.assertIsNone(writer.poll())
                 finally:
@@ -295,7 +293,7 @@ sys.stdin.read()
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
-            path = root / 'hermes/db'
+            path = root / 't3/home/db'
             path.parent.mkdir(parents=True)
             (path.parent / 'config.yaml').write_text('synthetic')
             with closing(sqlite3.connect(path)) as conn:
@@ -308,13 +306,13 @@ sys.stdin.read()
             uri = path.resolve().as_uri() + '?mode=ro&immutable=1'
             opened.assert_any_call(uri, uri=True, timeout=1)
             self.assertEqual(before, set(path.parent.iterdir()))
-            self.assertEqual('sqlite-backup', inventory['hermes/db']['capture_method'])
+            self.assertEqual('sqlite-backup', inventory['t3/home/db']['capture_method'])
 
     def test_read_only_failure_retries_then_refuses_instead_of_file_copy(self):
         recovery = self.module()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
-            path = root / 'hermes/db'
+            path = root / 't3/home/db'
             path.parent.mkdir(parents=True)
             (path.parent / 'config.yaml').write_text('synthetic')
             with closing(sqlite3.connect(path)) as conn:
@@ -332,15 +330,15 @@ sys.stdin.read()
         with tempfile.TemporaryDirectory() as td:
             payload = Path(td) / 'bundle'
             payload.mkdir()
-            hermes = Path(td) / 'hermes'
-            hermes.mkdir()
-            config = hermes / 'config.yaml'
+            t3 = Path(td) / 't3'
+            (t3 / 'home').mkdir(parents=True)
+            config = t3 / 'home/settings.json'
             config.write_text('model: legacy')
             archive = payload / 'snapshot.tar.gz'
             with tarfile.open(archive, 'w:gz') as tf:
-                tf.add(hermes, arcname='hermes')
+                tf.add(t3, arcname='t3')
             files = {}
-            for path in (hermes, config):
+            for path in (t3, t3 / 'home', config):
                 info = path.stat()
                 entry = dict(mode=info.st_mode & 0o777, uid=info.st_uid, gid=info.st_gid)
                 if path.is_file():
@@ -355,7 +353,7 @@ sys.stdin.read()
             (payload / 'manifest.json').write_text(json.dumps(manifest))
             restored = Path(td) / 'restored'
             recovery.restore_bundle(payload, restored)
-            self.assertEqual('model: legacy', (restored / 'state/hermes/config.yaml').read_text())
+            self.assertEqual('model: legacy', (restored / 'state/t3/home/settings.json').read_text())
 
     def test_complete_restore_preserves_learning_and_controller_state(self):
         path = ROOT / 'automation/recovery/full_restore.py'
@@ -366,9 +364,9 @@ sys.stdin.read()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'live'
             for name, content in {
-                'hermes/config.yaml': 'model: example',
-                'hermes/memories/MEMORY.md': 'durable learned context',
-                'hermes/profiles/engineer/skills/learned/SKILL.md': '# Learned procedure',
+                't3/home/settings.json': 'model: example',
+                't3/home/memories/MEMORY.md': 'durable learned context',
+                't3/home/skills/learned/SKILL.md': '# Learned procedure',
                 'paperclip/instances/default/db/PG_VERSION': '18',
                 'paperclip/instances/default/secrets/master.key': 'synthetic-key',
                 'paperclip/instances/default/locks/directory-merge/' + 'a' * 64 + '.lock.sqlite': '',
@@ -378,10 +376,9 @@ sys.stdin.read()
                 target = root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content)
-            managed = root / 'hermes/installs/351f81cc/environments/20ce4c50/venv/bin/python'
-            managed.parent.mkdir(parents=True)
-            managed.symlink_to('/opt/hermes/tools/python-3.14.9/bin/python3')
-            with closing(sqlite3.connect(root / 'hermes/state.db')) as conn:
+            (root / 't3/home/.codex/skills').mkdir(parents=True)
+            (root / 't3/home/.codex/skills/learned').symlink_to('../../skills/learned')
+            with closing(sqlite3.connect(root / 't3/home/state.db')) as conn:
                 conn.execute('CREATE TABLE memories (body TEXT)')
                 conn.execute('INSERT INTO memories VALUES (?)', ('learned result',))
                 conn.commit()
@@ -395,26 +392,25 @@ sys.stdin.read()
             recovery.restore(archive, dict(manifest, schema_version=2), Path(td) / 'v2', preserve_owner=False)
             with self.assertRaisesRegex(recovery.Refusal, 'manifest version'):
                 recovery.restore(archive, dict(manifest, schema_version=3), Path(td) / 'unknown', preserve_owner=False)
-            self.assertEqual('durable learned context', (restored / 'hermes/memories/MEMORY.md').read_text())
+            self.assertEqual('durable learned context', (restored / 't3/home/memories/MEMORY.md').read_text())
             self.assertEqual('synthetic-key', (restored / 'paperclip/instances/default/secrets/master.key').read_text())
             lock = restored / 'paperclip/instances/default/locks/directory-merge' / ('a' * 64 + '.lock.sqlite')
             self.assertEqual(0, lock.stat().st_size)
             self.assertEqual(0, (restored / 't3/home/.t3/userdata/server-owner.sqlite').stat().st_size)
-            with closing(sqlite3.connect(restored / 'hermes/state.db')) as conn:
+            with closing(sqlite3.connect(restored / 't3/home/state.db')) as conn:
                 self.assertEqual([('learned result',)], conn.execute('SELECT body FROM memories').fetchall())
-            self.assertTrue((restored / 'hermes/profiles/engineer/skills/learned/SKILL.md').is_file())
-            self.assertEqual('/opt/hermes/tools/python-3.14.9/bin/python3',
-                             os.readlink(restored / 'hermes/installs/351f81cc/environments/20ce4c50/venv/bin/python'))
+            self.assertTrue((restored / 't3/home/skills/learned/SKILL.md').is_file())
+            self.assertEqual('../../skills/learned', os.readlink(restored / 't3/home/.codex/skills/learned'))
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, manifest, restored, preserve_owner=False)
             # Both outer corruption and an internally inconsistent inventory must fail.
             bad_manifest = dict(manifest, archive_sha256='0' * 64)
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, bad_manifest, Path(td) / 'bad-hash', preserve_owner=False)
-            inventory['hermes/memories/MEMORY.md']['sha256'] = '0' * 64
+            inventory['t3/home/memories/MEMORY.md']['sha256'] = '0' * 64
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, manifest, Path(td) / 'bad-file', preserve_owner=False)
-            del inventory['hermes/memories/MEMORY.md']
+            del inventory['t3/home/memories/MEMORY.md']
             with self.assertRaises(recovery.Refusal):
                 recovery.restore(archive, manifest, Path(td) / 'bad-coverage', preserve_owner=False)
 
@@ -424,15 +420,15 @@ class SidecarTests(unittest.TestCase):
         recovery = FullRecoveryTests.module(self)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            (root / 'hermes').mkdir()
-            (root / 'hermes/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
-            (root / 'hermes/state.db-wal').write_bytes(b'live wal')
-            (root / 'hermes/notes').write_text('plain text, not sqlite')
-            (root / 'hermes/notes-journal').write_text('a journal the founder wrote')
+            (root / 't3/home').mkdir(parents=True)
+            (root / 't3/home/state.db').write_bytes(recovery.SQLITE_HEADER + b'\0' * 100)
+            (root / 't3/home/state.db-wal').write_bytes(b'live wal')
+            (root / 't3/home/notes').write_text('plain text, not sqlite')
+            (root / 't3/home/notes-journal').write_text('a journal the founder wrote')
             rels = {p.relative_to(root).as_posix() for p in recovery.durable_paths(root, hot=True)}
-        self.assertIn('hermes/state.db', rels)
-        self.assertNotIn('hermes/state.db-wal', rels)
-        self.assertIn('hermes/notes-journal', rels)
+        self.assertIn('t3/home/state.db', rels)
+        self.assertNotIn('t3/home/state.db-wal', rels)
+        self.assertIn('t3/home/notes-journal', rels)
 
     def test_sidecar_probe_keeps_files_of_empty_fifo_and_symlinked_bases(self):
         recovery = FullRecoveryTests.module(self)

@@ -41,11 +41,8 @@ def tree(path):
 class DeploymentTests(unittest.TestCase):
     def prepare_state(self, td):
         state = Path(td) / 'state'
-        (state / 'hermes/nix').mkdir(parents=True)
-        (state / 'hermes/profiles').mkdir()
-        (state / 'paperclip').mkdir()
-        (state / 'hermes/memory.md').write_text('Learning must survive failed deployment')
-        (state / 'hermes/nix/versions.json').write_text((ROOT / 'deploy/versions.json').read_text())
+        (state / 'paperclip').mkdir(parents=True)
+        (state / 'paperclip/memory.md').write_text('Learning must survive failed deployment')
         (state / 'versions.json').write_text((ROOT / 'deploy/versions.json').read_text())
         (state / 'installed-inputs.json').write_text(json.dumps(deployment.native_inputs(ROOT)))
         return state
@@ -71,7 +68,7 @@ class DeploymentTests(unittest.TestCase):
     def test_failed_rollout_preserves_native_state_and_successful_receipt(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
-            memory = state / 'hermes/memory.md'
+            memory = state / 'paperclip/memory.md'
             receipt = state / 'deployment.json'
             receipt.write_text('{"revision":"previous-good-revision"}\n')
             previous = receipt.read_bytes()
@@ -101,11 +98,11 @@ class DeploymentTests(unittest.TestCase):
                              json.loads((state / 'versions.json').read_text()))
             self.assertEqual(ROOT, current.resolve())
             self.assertFalse(any('down' in call or '--volumes' in call or '--remove-orphans' in call for call in calls))
-            self.assertNotIn('HERMES_IMAGE', (state / 'deployment.env').read_text())
 
-    def test_retired_hermes_is_never_started_configured_checked_or_written(self):
+    def test_leftover_hermes_state_is_never_read_or_written(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
+            (state / 'hermes').mkdir()  # until it is deleted by hand after this deploy
             (state / 'hermes/state.db').write_bytes(b'final Hermes state')
             before = tree(state / 'hermes')
             calls = []
@@ -114,14 +111,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertFalse([c for c in calls if any('hermes' in str(arg) for arg in c)])
             self.assertEqual(['t3', 'hindsight'],
                              [c[-1].removeprefix('nixos-') for c in calls if c[:2] == ['docker', 'inspect']])
-            (state / 'hermes').rename(Path(td) / 'elsewhere')  # the deploy no longer needs Hermes state at all
-            apply('c' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner([]))
-            self.assertFalse((state / 'hermes').exists())
         compose = (ROOT / 'deploy/compose.yaml').read_text()
         self.assertNotIn('hermes:', compose)
-        self.assertNotIn('HERMES_IMAGE', compose)
         self.assertNotIn('}/hermes', compose)
-        self.assertFalse((ROOT / 'deploy/t3/hermes_token.py').exists())
 
     def test_retired_twenty_is_never_started_and_its_state_is_never_touched(self):
         with tempfile.TemporaryDirectory() as td:
@@ -149,11 +141,11 @@ class DeploymentTests(unittest.TestCase):
                 if argv[:2] == ['docker', 'ps']:
                     calls.append(argv)
                     self.assertEqual(['docker', 'ps', '--format', '{{.Names}}', '--filter', 'name=^nixos-'], argv)
-                    return 'nixos-t3\nnixos-twenty-db\nnixos-paperclip\nnixos-twenty-worker\nnixos-hermes'
+                    return 'nixos-t3\nnixos-twenty-db\nnixos-paperclip\nnixos-twenty-worker'
                 return runner(argv)
             apply('6' * 40, ROOT, state, Path(td) / 'current', run=with_leftovers)
             stops = [c[-1] for c in calls if c[:2] == ['docker', 'stop']]
-            # Apps drain before their datastores stop. Hermes, stopped by hand, is not the deploy's to manage.
+            # Apps drain before their datastores stop.
             self.assertEqual(['nixos-twenty-worker', 'nixos-twenty-db', 'nixos-paperclip'], stops)
             self.assertFalse(any(c[:2] == ['docker', 'rm'] or 'down' in c for c in calls))
             self.assertEqual('history', (state / 'paperclip/archived.db').read_text())
@@ -375,7 +367,6 @@ class DeploymentTests(unittest.TestCase):
             with patch.object(deployment, 'container_health', return_value={}), \
                     patch.object(deployment, '_root_write', side_effect=OSError('read-only')):
                 deployment.publish_health(state, {'status': 'healthy', 'revision': 'r'})  # no exception
-            self.assertFalse((state / 'hermes/nix/health.json').exists())  # Hermes reads no health any more
             unit = (ROOT / 'scripts/approval/nixos-approval.service').read_text()
             self.assertIn(' -/srv/nix-clean/health\n', unit)  # the timer refreshes this copy too
             self.assertNotIn('/srv/nix-clean/hermes', unit)

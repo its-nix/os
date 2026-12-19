@@ -30,11 +30,10 @@ python3 -m automation.ledger report --since 7d --json        # the contract belo
 | --- | --- | --- |
 | GitHub (`github.py`) | PRs updated since the cursor (repository issues feed, oldest first), each PR's commits and their check runs (`filter=all`), `main` commits, deployments for environment `vps` with their latest status. GET only. | PR bodies (parsed in memory for the `Builder:`, `Card:`, `Reverts`, `Fixes-PR:` lines), check-run summaries |
 | T3 sessions (follow-up PR) | Session metadata only: provider, model, times, token counts, linked PRs | Titles, messages, prompts, payloads, errors, worktree paths |
-| Hermes Kanban (follow-up PR) | Card status and timing through the native `hermes kanban … --json` CLI | Card titles and bodies |
 
 The `sessions`, `session_prs` and `cards` tables and every session-based metric ship here; the T3
-and Kanban adapters that fill them land in a follow-up PR (kept separate to stay under the reviewer's
-diff limit). Until then those metrics report `null`.
+adapter that fills them lands in a follow-up PR (kept separate to stay under the reviewer's diff
+limit), and nothing fills `cards` since the Kanban source was dropped. Until then those metrics report `null`.
 
 Conventions the parsers rely on:
 
@@ -151,4 +150,4 @@ restore are unchanged.
 
 **Disable**: `sudo systemctl disable --now nixos-ledger.timer`. Removing the units and
 `/var/lib/nix-ledger` loses only hand-entered outcomes. The unit cannot write `/srv/nix-clean`
-(`ReadOnlyPaths`), so it never creates SQLite side files in T3 or Hermes state.
+(`ReadOnlyPaths`), so it never creates SQLite side files in T3 state.

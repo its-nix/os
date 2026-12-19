@@ -21,14 +21,11 @@ A failed target can be discarded by the caller.
 | --- | --- |
 | Private input prefix | Kit installer, disposable per build |
 | Fresh copy target | Skillshare, configured via an isolated config and home |
-| Hermes `$HERMES_HOME/skills` | Map fresh copies under a dedicated category. Preserve identical existing native skills and refuse conflicting names. That category holds only core skills the default profile lacks natively, so Hermes also gets every core skill read-only at `/opt/nixkit-core`, which each deploy puts in every venture lead's `skills.external_dirs` (replacing an earlier `/opt/data/skills/nixkit` entry); profile-local skills keep precedence |
 | T3 Codex `~/.agents/skills` | Expose immutable core copies when starting the container |
 | Claude `~/.claude/skills`, OpenCode `~/.config/opencode/skills`, agy `~/.gemini/antigravity-cli/skills` | Skillshare built-in global paths. Check shared discovery before adding equivalent mounts |
 | Project targets | Select role/task membership before starting a new worktree session. Never re-sync its running session |
-| Hermes `skills/nix-os` | Existing OS deploy owns first-party skills |
 
-Skillshare's Hermes default is `~/.hermes/skills`; the live container sets
-`HERMES_HOME=/opt/data`. T3 sets `HOME=/var/lib/t3` and contains all four
+T3 sets `HOME=/var/lib/t3` and contains all four
 harness executables. The upstream table also distinguishes agy from the
 Antigravity IDE. [Pinned target definitions](https://github.com/runkids/skillshare/blob/dab6d4fe96f30ca1d49a6b5e5f8fa3682b010b24/internal/config/targets.yaml)
 

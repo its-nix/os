@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time ChatGPT sign-in for Hindsight memory extraction: its OWN Codex login (device code),
-# never a copy of Hermes's or T3's. The deploy installs it as /usr/local/bin/nix-hindsight-login;
+# never a copy of T3's. The deploy installs it as /usr/local/bin/nix-hindsight-login;
 # the `nixos` operator runs it:   ssh -t -l nixos vps nix-hindsight-login
 # It uses the Codex CLI already pinned in the deployed T3 image (no new download), writes
 # auth.json as the Hindsight server's user into its state, then restarts that server so it loads it.

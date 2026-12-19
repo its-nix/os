@@ -21,7 +21,7 @@ Measured on Hostinger from nine days of 10-minute sysstat samples:
 - Memory peaked at 49% of 8 GB, about 4 GB.
 - The disk holds 61 GB. On 2026-12-06, `docker system df` showed 27 GB reclaimable: 18.5 GB of unused images, 2.6 GB of unused volumes and 6 GB of build cache.
 
-This host is a **lean coordinator**: Hermes leads, T3 orchestration, Hindsight and timers. Builds, tests and inference go to the GPU rig and other tailnet machines. The choice is `cx33` (4 vCPU, 8 GB, 80 GB). It keeps today's memory, doubles the vCPUs, and should hold the state that remains after pruning at about 40% of its disk. That is an estimate of about 34 GB (61 GB used minus 27 GB reclaimable), to be confirmed after the rehearsal prune. Prune images and build cache before the rehearsal restore, and alert on disk use.
+This host is a **lean coordinator**: T3 orchestration, Hindsight and timers. Builds, tests and inference go to the GPU rig and other tailnet machines. The choice is `cx33` (4 vCPU, 8 GB, 80 GB). It keeps today's memory, doubles the vCPUs, and should hold the state that remains after pruning at about 40% of its disk. That is an estimate of about 34 GB (61 GB used minus 27 GB reclaimable), to be confirmed after the rehearsal prune. Prune images and build cache before the rehearsal restore, and alert on disk use.
 
 A restore needs more than the resting state. It holds the downloaded and extracted recovery image, new Docker layers and the 4 GB swap file at once. The rehearsal therefore checks free space before the restore and records the peak disk use during it. If the peak would leave less than 15% of the 80 GB free, the restore stages through a temporary Hetzner Volume, or the host is not cx33. The primary IPv4 is covered by a fixed margin (`ipv4_allowance_eur`), not read live.
 
@@ -50,7 +50,7 @@ Growth:
 - The Hetzner firewall admits only Tailscale (UDP 41641) and ICMP. `provision.py` refuses any other inbound rule. Public ingress, such as Algua's HTTPS, needs a reviewed change to that allow-list, to ufw and to DNS.
 - The intended operator login uses the key in `host.json` as root over the tailnet. Check the image’s effective users, sudo grants and SSH key access in rehearsal. The restricted CI key and deploy launcher come from the [one-time bootstrap](../../docs/OS-DELIVERY.md#one-time-operator-setup).
 - Only root may reach the metadata service, which keeps serving the user-data and its consumed auth key:
-  - an `OUTPUT` rule covers host-network services such as Hermes;
+  - an `OUTPUT` rule covers host-network services;
   - `DOCKER-USER` covers bridged containers;
   - members of the `docker` group, including `nixos`, are root-equivalent and count as root here;
   - the rule unit follows Docker through restarts and fresh starts. The rehearsal confirms both rules after `systemctl stop docker && systemctl start docker`.
@@ -124,7 +124,7 @@ Every run, including a rerun that only checks the join, needs an unexpired appro
 To resize:
 
 1. Get a new approval for `cx43` whose cap covers the new total.
-2. Announce the downtime. Hermes, T3 orchestration, the timers and the approval worker are offline until power-on, typically a few minutes.
+2. Announce the downtime. T3 orchestration, the timers and the approval worker are offline until power-on, typically a few minutes.
 3. Run `hcloud server shutdown <server>` and wait until `hcloud server describe <server>` shows `off`. Use `poweroff` only if the shutdown hangs.
 4. Take a labelled snapshot.
 5. Run `hcloud server change-type --keep-disk <server> cx43`. This changes CPU and RAM only, so a downgrade stays possible.

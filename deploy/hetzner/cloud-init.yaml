@@ -42,7 +42,7 @@ write_files:
     content: |
       {"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}, "live-restore": true}
   # Only root may read user-data (and its consumed auth key) from the metadata service. OUTPUT covers
-  # host-network services such as Hermes (non-root uid); DOCKER-USER covers bridged containers. The
+  # host-network services (non-root uid); DOCKER-USER covers bridged containers. The
   # rules are re-added after Docker starts on each boot, so containers restarted in that short window
   # could reach metadata; by then the key has been consumed.
   - path: /etc/systemd/system/nix-block-metadata.service

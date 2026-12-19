@@ -20,6 +20,6 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=full
-# T3 and Hermes state is read, never written (no SQLite -wal/-shm created by root in t3/home).
+# T3 state is read, never written (no SQLite -wal/-shm created by root in t3/home).
 ReadOnlyPaths=/srv/nix-clean
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

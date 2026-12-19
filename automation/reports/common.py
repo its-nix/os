@@ -18,7 +18,7 @@ import tempfile
 # C0/C1 controls (except tab/newline) and bidi overrides/isolates that can spoof visible text.
 _INVISIBLE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ud800-\udfff]')
 
-MARKER = 'nix-show-me-report'  # lets digest.py recognise its own earlier output before replacing it
+MARKER = 'nix-show-me-report'  # marks a Show Me page, so a writer can recognise its own earlier output
 _GITHUB_URL = re.compile(r'https://github\.com/[A-Za-z0-9_./#?=&%:-]{1,300}')
 
 # state -> (glyph, label); glyphs and labels travel with the colour, never colour alone

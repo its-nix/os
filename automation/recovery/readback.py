@@ -171,12 +171,12 @@ def key_table(database, table):
 
 def key_counts(report):
     """Rows that must exist on either side, so an empty source can never match an empty restore."""
-    counts = {'T3 threads': 0, 'Hermes rows': 0, 'Hindsight banks': 0}
+    counts = {'T3 threads': 0, 'Hindsight banks': 0}
     if report['crm']:
         counts['Twenty workspaces'] = 0
     for database, tables in report['databases'].items():
         for table, rows in tables.items():
-            name = 'Hermes rows' if database.startswith('hermes/') else key_table(database, table)
+            name = key_table(database, table)
             if name in counts:
                 counts[name] += rows
     return counts

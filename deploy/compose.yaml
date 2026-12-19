@@ -2,8 +2,8 @@ name: nixos
 services:
   t3:
     # Coding cockpit and the company's agent runtime. Full-access agents run here, so it is
-    # isolated: own bridge network, loopback-only publish, no Docker socket, no Hermes or
-    # Paperclip state, no capabilities, non-root.
+    # isolated: own bridge network, loopback-only publish, no Docker socket, no state of retired
+    # services, no capabilities, non-root.
     container_name: nixos-t3
     # Built by the deployment from deploy/t3 only when its tag (= Dockerfile hash) is missing, so an
     # unrelated deploy never produces a new image ID and never recreates T3 mid-thread.
@@ -60,7 +60,7 @@ services:
   hindsight:
     # Long-term memory server for T3 agents, over its MCP endpoint on the memory network. T3's settings
     # point agents at the `company` bank. That is organizational, not confidential: the one API key
-    # opens every bank, including the banks of the retired Hermes profiles.
+    # opens every bank, including the old agent-profile banks that nothing writes any more.
     # Extraction uses its OWN ChatGPT sign-in (hindsight/codex/auth.json, deploy/hindsight/README.md);
     # embeddings run locally (bge-small, baked into the image); reranking is rank fusion (no model).
     # Secrets: Memory Defense redacts sensitive data on every new bank, `company` included; the retain

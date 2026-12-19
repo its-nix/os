@@ -32,8 +32,9 @@ def write_json(path, payload):
 
 
 # Runtime images may change through normal deployment; other pins are installed native inputs.
-# Hermes and Paperclip are retired. Their pins stay so that their archived state can be started
-# again from a recovery image.
+# Paperclip is retired; its pin stays so that its archived state can be checked and started again from
+# a recovery image. Hermes was removed on 2026-12-19: hosts and backups from before then still record its
+# pin in their versions.json, which a deployment rewrites only after it succeeds.
 RUNTIMES = ('hermes', 'paperclip', 't3')
 T3_UID = T3_GID = 10010
 
@@ -367,8 +368,8 @@ def pack_volumes(core, names, core_names):
 
 def apply(revision, source, state, current, run=run, units=sync_recovery_units,
           login=install_hindsight_login, retire_drive=retire_drive_bridge):
-    """Deploy T3 and Hindsight. Hermes and the Twenty CRM are retired: the deploy never starts,
-    configures or checks them, and leaves their state directories untouched."""
+    """Deploy T3 and Hindsight. The Twenty CRM is retired: the deploy never starts, configures or
+    checks it, and leaves its state directory untouched."""
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('An exact commit SHA is required')
     if not state.is_dir() or state.is_symlink():
@@ -400,7 +401,7 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
         run(compose + ['config', '--quiet'])
         run(compose + ['pull', '--ignore-buildable'])
         ensure_t3_workflow_inputs(source, state)  # a running T3 reloads these at once, so after every check
-        # No --remove-orphans: the stopped Hermes and Twenty containers are left as they are.
+        # No --remove-orphans: the stopped Twenty containers are left as they are.
         run(compose + ['up', '--detach', '--wait', '--wait-timeout', '300'])
         # A retired runtime must not keep writing to its archived state: stop it, never remove it.
         running = set(run(['docker', 'ps', '--format', '{{.Names}}', '--filter', 'name=^nixos-']).split())

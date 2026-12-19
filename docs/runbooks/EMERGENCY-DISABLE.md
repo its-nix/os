@@ -12,18 +12,16 @@ SSH access is the `nixos` operator alias used by the other guides. GitHub steps 
 | --- | --- | --- | --- |
 | 1 | [Hold PR auto-merge](#1-hold-pr-auto-merge) | merges of the held PRs (per-PR; a sustained freeze needs more) | remove label / mark ready |
 | 2 | [Stop the approval worker timer](#2-stop-the-founder-approval-worker-timer) | new Todoist approval tasks | start the timer |
-| 3 | [Pause each venture](#3-pause-each-venture) | venture Cron, Kanban and new external approval requests | `venture.py resume` |
-| 4 | [Pause remaining Hermes cron](#4-pause-remaining-hermes-cron-jobs) | LNX/ops loops per profile | `cron resume` |
-| 5 | [Disable Twenty CRM](#5-disable-twenty-crm) | CRM intake and worker | restore marker, deploy |
-| 6 | [Stop containers](#6-stop-containers) | everything, including the gateway | `docker start`, re-enable timers, lift the deploy pause |
-| 7 | [Revoke credentials](#7-revoke-credentials-at-the-provider) | the credentials themselves | re-issue each login |
+| 3 | [Turn off T3 Workflows](#3-turn-off-t3-workflows) | every issue run and scheduled workflow | turn Workflows on |
+| 4 | [Stop containers](#4-stop-containers) | everything | `docker start`, re-enable timers, lift the deploy pause |
+| 5 | [Revoke credentials](#5-revoke-credentials-at-the-provider) | the credentials themselves | re-issue each login |
 
 ## Hard rules
 
 - Stop containers with `docker stop` only. State survives a stop.
 - **Never** `docker compose down -v`. **Never** `docker system prune` or any image/volume prune. Images are built locally and pinned; the 2026-11-25 capture failed because the host auto-pruner removed the `nixos-*` containers ([REFACTOR](../REFACTOR.md)).
 - Never delete or regenerate a state directory under `/srv/nix-clean` to "reset" anything.
-- Credential revocation (layer 7) is the last resort: it breaks recovery until each login is re-issued.
+- Credential revocation (layer 5) is the last resort: it breaks recovery until each login is re-issued.
 
 ## 1. Hold PR auto-merge
 
@@ -36,13 +34,13 @@ gh pr edit <number> --add-label hold
 gh pr view <number> --json isDraft,autoMergeRequest
 ```
 
-For a sustained freeze, record the repository's current auto-merge setting and disable it with `gh api -X PATCH repos/its-nix/os -F allow_auto_merge=false`. Draft already-armed PRs and verify the repository setting. A freeze covers automatic merges. If the incident requires blocking manual merges, restrict write access. Pause deployment separately in layer 6.
+For a sustained freeze, record the repository's current auto-merge setting and disable it with `gh api -X PATCH repos/its-nix/os -F allow_auto_merge=false`. Draft already-armed PRs and verify the repository setting. A freeze covers automatic merges. If the incident requires blocking manual merges, restrict write access. Pause deployment separately in layer 4.
 
 To resume, restore the recorded repository setting, remove the hold, and mark each PR ready. Its owner verifies the local review for the current base and head and re-arms auto-merge behind required CI.
 
 ## 2. Stop the founder approval worker timer
 
-The host timer polls the Hermes approval spool and creates Todoist queue tasks. Stopping it freezes the queue; already-spooled requests stay pending, and completing a task never executes anything by itself ([FOUNDER-APPROVAL-QUEUE](../FOUNDER-APPROVAL-QUEUE.md)).
+The host timer polls the founder-task spool that T3 writes to and creates Todoist tasks. Stopping it freezes the queue; already-spooled requests stay pending, and completing a task never executes anything by itself ([FOUNDER-APPROVAL-QUEUE](../FOUNDER-APPROVAL-QUEUE.md)).
 
 ```bash
 sudo systemctl stop nixos-approval.timer              # pause now
@@ -53,53 +51,18 @@ sudo systemctl disable --now nixos-approval.timer      # also keep it off across
 - **Verify**: `systemctl is-active nixos-approval.timer nixos-approval.service` — both print `inactive`.
 - **Resume**: `sudo systemctl enable --now nixos-approval.timer` (or `start` if still enabled). The worker reconciles existing requests by action id, so nothing is duplicated.
 
-## 3. Pause each venture
+## 3. Turn off T3 Workflows
 
-The Venture Factory pauses the profile's Cron jobs, requests cancellation of in-flight jobs, reclaims active Kanban workers and holds the board outside native dispatch. The registry records `paused` and the board's hold location. The approval CLI refuses new requests while inactive. Pending founder requests stay in the approval queue.
+Turn Workflows off in the T3 settings ([deploy/t3](../../deploy/t3/README.md)). Runs pause where they are, and no new issue run or scheduled workflow starts. Agent threads a person started by hand keep running until layer 4.
 
-```bash
-docker exec -u 10000 nixos-hermes python3 \
-  /opt/data/skills/nix-os/venture-factory/scripts/venture.py status
-docker exec -u 10000 nixos-hermes python3 \
-  /opt/data/skills/nix-os/venture-factory/scripts/venture.py pause --id <id> --reason "emergency stop"
-```
+- **Verify**: the T3 Workflows page shows no run as active.
+- **Resume**: turn Workflows on again. Paused runs continue where they stopped.
 
-- **Verify**: `venture.py status` lists every venture as `paused`; `docker exec -u 10000 nixos-hermes hermes -p <id> cron list --all` shows paused jobs and `hermes kanban boards list --json` omits each held board.
-- **Resume**: `venture.py resume --id <id>`. It restores the original board and resumes the venture’s schedules. Re-running it is safe.
+The Twenty CRM is stopped since 2026-12-19 and has no layer of its own. The deploy stops any Twenty container that runs, and the nightly capture refuses while one runs. Never start it.
 
-## 4. Pause remaining Hermes cron jobs
+## 4. Stop containers
 
-Venture loops are gone after step 3. What remains is per-profile cron, mostly the LNX company loops on `default` (`nix-company-health`, `nix-founder-digest`, `nix-improvement`). List each profile, pause what is listed:
-
-```bash
-docker exec -u 10000 nixos-hermes hermes -p <profile> cron list
-docker exec -u 10000 nixos-hermes hermes -p <profile> cron pause <id>
-```
-
-- `<profile>`: `default` plus every venture lead and any other profile that lists jobs. Job ids are the 12-hex values printed by `cron list`.
-- Pausing cron does not stop the gateway or the LNX Discord bot; mentions can still reach a profile until layer 6.
-- **Verify**: re-run `cron list` per profile; every job shows as paused.
-- **Resume**: `docker exec -u 10000 nixos-hermes hermes -p <profile> cron resume <id>`.
-
-## 5. Disable Twenty CRM
-
-Skip if `/srv/nix-clean/twenty/ENABLED` does not exist — the CRM is off. To disable a running CRM: stop the apps before their datastores, then move the marker aside.
-
-```bash
-docker stop --time 90 nixos-twenty-worker nixos-twenty-server
-docker stop --time 90 nixos-twenty-db nixos-twenty-redis
-sudo mv /srv/nix-clean/twenty/ENABLED /srv/nix-clean/twenty/ENABLED.off
-```
-
-- The deploy does the same thing from the marker alone: with `ENABLED` absent it stops (never removes) any running Twenty container (`crm_enabled` in `scripts/deploy-os.py`).
-- Keep the marker move **temporary**: the nightly capture refuses while `twenty/` sits in the state root without its flag. Either restore the marker before the next 03:17 UTC run, or stop the recovery timer (layer 6). To retire the CRM for good instead, move the whole `twenty/` directory out of the root together with the flag ([DOCKERHUB-RECOVERY](../DOCKERHUB-RECOVERY.md)).
-- **Verify**: `docker ps --filter name=nixos-twenty-` lists nothing.
-- **Never start the Twenty containers while `ENABLED` is absent.** The next deploy stops them again (`crm_enabled` in `scripts/deploy-os.py`), and the nightly capture refuses while CRM containers run with the CRM disabled (`capture_lock` in `automation/recovery/full_create.py`).
-- **Resume**: restore the marker first — `sudo mv /srv/nix-clean/twenty/ENABLED.off /srv/nix-clean/twenty/ENABLED` — and verify it (`sudo test -f /srv/nix-clean/twenty/ENABLED && echo marker present`) before starting anything. Then deploy the current main revision (`sudo -n /usr/local/sbin/nix-os-deploy <main sha>`; the daily reconcile or the next merge does the same) — with the marker back, the deploy starts the CRM again. A manual start works too, databases first: `docker start nixos-twenty-db nixos-twenty-redis`, wait healthy, then `nixos-twenty-server`, then `nixos-twenty-worker`.
-
-## 6. Stop containers
-
-Pause recovery and deploys before stopping the runtimes. Stop apps before datastores. Layer 5 covers Twenty.
+Pause recovery and deploys before stopping the runtimes.
 
 **The recovery timer.** The 03:17 UTC hot capture leaves containers running. Failed attempts retry every 15 minutes, up to three attempts in 2 hours.
 
@@ -109,11 +72,11 @@ systemctl show nixos-recovery.service -p ActiveState -p SubState --value   # a c
 ```
 
 - A stopped timer leaves a capture already in flight running. To stop an active attempt or cancel a pending retry during an emergency, use `sudo systemctl stop nixos-recovery.service`. The hot unit leaves containers alone when stopped.
-- For a canary on the deployed hot unit, pause scheduling with `sudo systemctl stop nixos-recovery.timer` and wait for any active attempt to finish. Stop the service if a retry is pending. Record `docker inspect -f '{{.State.StartedAt}}' <container>` for each `nixos-*` container. Run `sudo systemctl start nixos-recovery.service`. Check that the container list and start times match, `last-success.json` has advanced with a verified digest, and Discord shows no Hermes session reset. Resume scheduling with `sudo systemctl enable --now nixos-recovery.timer`.
+- For a canary on the deployed hot unit, pause scheduling with `sudo systemctl stop nixos-recovery.timer` and wait for any active attempt to finish. Stop the service if a retry is pending. Record `docker inspect -f '{{.State.StartedAt}}' <container>` for each `nixos-*` container. Run `sudo systemctl start nixos-recovery.service`. Check that the container list and start times match, `last-success.json` has advanced with a verified digest. Resume scheduling with `sudo systemctl enable --now nixos-recovery.timer`.
 
 **The GitHub deploy.** Do not disable the whole `ci` workflow: that also stops PR CI, including the `verify` check the merge ruleset requires, so every open PR stalls. Pause the deploy job itself. It runs only for `main` (push, schedule, manual dispatch) inside the `vps` GitHub environment (`.github/workflows/ci.yml`), which gives two levers:
 
-- First record the environment's current protection so resume can restore it exactly: `gh api repos/its-nix/os/environments/vps > vps-environment-before.json` (keep it off the repo). Then require an approval in that environment (repo Settings → Environments → `vps` → Required reviewers). The gate is only as strong as its approvers: any listed reviewer can release a deploy, and administrators can when admin bypass is allowed. For the incident, set the reviewers to the founder alone and turn off admin bypass (in the same settings page: "Allow administrators to bypass"), then verify both with `gh api repos/its-nix/os/environments/vps`. Agents open PRs with the founder's GitHub token, so if agent access is the suspected problem this gate is not containment: revoke the token (layer 7). Disabling the workflow is not containment either: the same token can re-enable it. Every deploy — merge-triggered, the scheduled 05:17 UTC reconcile, a manual dispatch — then waits for an approval you simply do not grant, and PR CI is untouched. The same gate can be set through the environments REST API (verify the exact call before use).
+- First record the environment's current protection so resume can restore it exactly: `gh api repos/its-nix/os/environments/vps > vps-environment-before.json` (keep it off the repo). Then require an approval in that environment (repo Settings → Environments → `vps` → Required reviewers). The gate is only as strong as its approvers: any listed reviewer can release a deploy, and administrators can when admin bypass is allowed. For the incident, set the reviewers to the founder alone and turn off admin bypass (in the same settings page: "Allow administrators to bypass"), then verify both with `gh api repos/its-nix/os/environments/vps`. Agents open PRs with the founder's GitHub token, so if agent access is the suspected problem this gate is not containment: revoke the token (layer 5). Disabling the workflow is not containment either: the same token can re-enable it. Every deploy — merge-triggered, the scheduled 05:17 UTC reconcile, a manual dispatch — then waits for an approval you simply do not grant, and PR CI is untouched. The same gate can be set through the environments REST API (verify the exact call before use).
 - Cancel deploy runs already queued or in progress — they serialize in the `nix-os-vps` concurrency group (`cancel-in-progress: false`), so cancel each:
 
 ```bash
@@ -130,15 +93,15 @@ gh run cancel <run-id>
 
 ```bash
 docker stop --time 90 nixos-t3
-docker stop --time 90 nixos-hermes nixos-hindsight
+docker stop --time 90 nixos-hindsight
 ```
 
-- `--time 90` matches the deploy's own stop grace; Hermes and T3 shut down gracefully inside it. A forced kill after the timeout still loses no state.
+- `--time 90` matches the deploy's own stop grace; T3 shuts down gracefully inside it. A forced kill after the timeout still loses no state.
 - **Verify**: `docker ps --filter name=nixos-` lists nothing running.
-- **Resume**: once the repository-level merge freeze is verified (layer 1), start the core runtimes — `docker start nixos-hindsight nixos-hermes nixos-t3` — and the Twenty containers **only after the `ENABLED` marker is back** (layer 5 resume); started without it, the next deploy stops them again and the nightly capture refuses. Then `sudo systemctl enable --now nixos-recovery.timer` — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running — and lift the GitHub deploy pause above. The reviewed alternative to all of it is one deploy of current main, which starts and health-checks the whole stack. **After a bearer compromise** leave `nixos-t3` out of the `docker start`, and keep the deploy pause in place until layer 7 step 3 ends. The recovery timer may be resumed once T3 is running again so the capture has all required services.
+- **Resume**: once the repository-level merge freeze is verified (layer 1), start the runtimes with `docker start nixos-hindsight nixos-t3`. Then `sudo systemctl enable --now nixos-recovery.timer` — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running — and lift the GitHub deploy pause above. The reviewed alternative to all of it is one deploy of current main, which starts and health-checks the whole stack.
 - Stopped containers and everything on disk survive. Unpushed commits in T3 worktrees are only at risk on host loss, not on a stop.
 
-## 7. Revoke credentials at the provider
+## 5. Revoke credentials at the provider
 
 For a pre-cutover host or recovery image, treat `reviewer/secrets/app.pem` and the logins under `reviewer/home` as exposed until revoked. Delete the App registration or its signing keys in the organization's GitHub App settings and revoke the dedicated sessions at their providers. Once the replacement deployment is healthy, stop and remove the old `nixos-reviewer` container and verify it is absent with `docker ps -a --filter name=^/nixos-reviewer$`.
 
@@ -148,39 +111,17 @@ Last resort: this breaks the stack until each credential is re-issued. Do it whe
 | --- | --- | --- | --- |
 | Founder GitHub token (used by agents and the orchestrator for PRs) | `gh` logins on the operator's machine and any agent environment the founder signed in | GitHub → Settings → Developer settings → revoke the personal access token(s), and Settings → Applications → revoke the `gh` CLI OAuth grant; run `gh auth status` on each machine that held it | verify revocation: `gh api user` with that token must return 401 and an attempted `gh pr merge` must fail; then sign in again with a new token |
 | Todoist API token (founder account) | `/srv/nix-clean/todoist/token` (root-only) | revoke the token in Todoist settings; also remove the file on the VPS | provision a fresh token via operator-controlled transfer and run the worker check ([FOUNDER-APPROVAL-QUEUE](../FOUNDER-APPROVAL-QUEUE.md)) |
-| Twenty API key (per venture lead, `TWENTY_API_KEY`) | lead profile environment | delete the workspace API key in Twenty's settings | issue a new least-privilege key and configure it for the lead |
-| Google Drive grant (gws, D17) | the Hermes home, `/opt/data/.config/gws` inside `nixos-hermes` | revoke the app's access in the founder's Google account (Security → Third-party access); it is account-wide, so do this first on suspicion | repeat the gws sign-in ([KNOWLEDGE-VAULT](../KNOWLEDGE-VAULT.md)) |
 | Harness logins (Claude Code, Codex, OpenCode, Antigravity, Grok) | `t3/home` | sign out / revoke the device at each provider | [PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md) |
-
-### Suspected compromise of the Hermes→T3 bearer
-
-`MCP_T3_API_KEY` is a full-access credential and, once minted, stays valid on T3's side for up to 30 days — waiting out the expiry is not containment, and rotating it does not invalidate the stolen copy. Work in this order:
-
-1. **Record a conservative expiry bound first.** `sudo cat /srv/nix-clean/hermes/nix/t3-mcp.json` and note `expires_at` and `renewed_at` off the host before anything below can delete the file. The sidecar describes only the current token: an earlier bearer that was replaced early (for example after a rejection) can stay valid past it, and a missing sidecar gives no date. Without a verified T3-side revoke, the bound is the latest of: the sidecar's `expires_at`, and 30 days (the token lifetime, REFACTOR D7) after the moment containment is verified in step 2. Any bearer an attacker could have obtained was minted no later than that moment, so it expires by then.
-2. **Contain.** Pause the GitHub deploy (layer 6, deploy pause) so it cannot start T3 again. Then `docker stop --time 90 nixos-t3`. With no listener the old bearer cannot be used from anywhere (T3 listens on host loopback only, `deploy/t3/README.md`). Pause the recovery timer as in layer 6 to avoid failed captures while T3 is stopped.
-3. **Keep it contained** until the old token is revoked on T3's side (this repository's tooling has none — only the pairing flow is implemented; check T3's own auth commands in the cockpit, verify before use) or the conservative bound from step 1 has passed. Keep deploys paused and avoid manual deploys in that window.
-4. **Rotate when T3 comes back.** With T3 running again, force a fresh token so Hermes stops presenting the old one:
-
-```bash
-sudo rm /srv/nix-clean/hermes/nix/t3-mcp.json                 # non-secret sidecar; without it the mint script issues a fresh token
-sudo python3 /opt/nix-clean-source/deploy/t3/hermes_token.py  # writes the new MCP_T3_API_KEY, never prints it
-docker restart --timeout 60 nixos-hermes                     # the gateway loads the key only at start
-```
-
-- The mint script reuses a stored token only when the sidecar, the stored key and T3's probe of it all agree (`ensure()` in `deploy/t3/hermes_token.py`); with the sidecar gone it mints unconditionally. It needs T3 running.
-- The next deploy shares the new token with every venture lead's private `.env` and completes the bookkeeping ([PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md)).
 
 ## What each layer leaves behind
 
-Every layer above is a pause. The venture registry, cron stores, Kanban boards, CRM database, approval spool and all logins stay under `/srv/nix-clean` and keep being captured by the recovery image once its timer runs again.
+Every layer above is a pause. The approval spool, T3 threads, Hindsight memory and all logins stay under `/srv/nix-clean` and keep being captured by the recovery image once its timer runs again.
 
-Resume in this order, not in any order — the Twenty marker, the containers and the timers interact:
+Resume in this order:
 
-1. Re-issue revoked credentials that need nothing running: provider logins and the Todoist token ([PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md)). Credentials that need a running service wait for it: a new Twenty API key after step 3 starts Twenty, and the Hermes→T3 bearer rotation only when layer 7's containment ends (layer 7 step 4).
-2. Restore the Twenty `ENABLED` marker (layer 5 resume) if the CRM was enabled before the incident, and verify it. This comes before any deploy or container start: with the marker absent, the deploy stops the CRM again (`crm_enabled` in `scripts/deploy-os.py`).
-3. Before resuming the stack, confirm the merge freeze is the repository-level one: `gh api repos/its-nix/os -q .allow_auto_merge` prints `false` (layer 1). Then start the containers (layer 6 resume): the core runtimes, then the Twenty containers — only after step 2. A single deploy of current main starts and health-checks the whole stack instead. If the Hermes→T3 bearer was compromised (layer 7), keep `nixos-t3` stopped and skip the deploy option, steps 4 (recovery timer) and 5 until the old bearer's revocation or expiry is verified. A deploy can start T3 again, and recovery requires T3 to be running.
-4. Re-enable the host timers: the approval timer (layer 2), then the recovery timer — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running.
-5. Lift the GitHub deploy pause (layer 6): restore the `vps` environment's protection exactly as `vps-environment-before.json` recorded it — the full required-reviewer list (re-add any you removed, drop any you added), the wait timer and the admin-bypass setting — then fetch `gh api repos/its-nix/os/environments/vps` and compare `protection_rules` and `can_admins_bypass` field by field with the snapshot. Or re-enable the `ci` workflow if it was disabled outright.
+1. Re-issue revoked credentials: provider logins and the Todoist token ([PROVIDER-AUTH-RECOVERY](PROVIDER-AUTH-RECOVERY.md)).
+2. Confirm the merge freeze is the repository-level one: `gh api repos/its-nix/os -q .allow_auto_merge` prints `false` (layer 1). Then start the containers (layer 4 resume), or run a single deploy of current main, which starts and health-checks the whole stack.
+3. Re-enable the host timers: the approval timer (layer 2), then the recovery timer — `Persistent=true` makes a missed 03:17 window fire the capture immediately on activation, so enable it only with the stack running.
+4. Lift the GitHub deploy pause (layer 4): restore the `vps` environment's protection exactly as `vps-environment-before.json` recorded it — the full required-reviewer list (re-add any you removed, drop any you added), the wait timer and the admin-bypass setting — then fetch `gh api repos/its-nix/os/environments/vps` and compare `protection_rules` and `can_admins_bypass` field by field with the snapshot. Or re-enable the `ci` workflow if it was disabled outright.
+5. Turn T3 Workflows on again (layer 3).
 6. Lift the merge freeze (layer 1): set repo auto-merge back to the value recorded before the freeze (`-F allow_auto_merge=<recorded value>`, verify it), then unhold and mark ready each PR.
-
-Layers 3 and 4 (ventures, Hermes cron) can resume in either order once Hermes is running; their own commands are enough.
