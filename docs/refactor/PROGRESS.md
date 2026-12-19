@@ -30,7 +30,7 @@ Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions
 
 1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
-   - Lines 1, 3 and 4 have production runs, with two failures to fix: the push notification and the stale check (see the follow-ups). Run lines 2 and 5 to 9 on real issues next.
+   - Lines 1, 3 and 4 have production runs. The stale check is fixed. The push notification still fails (see the follow-ups). Run lines 2 and 5 to 9 on real issues next.
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.
    - The founder rejects PR #21 in the test repository on GitHub, to test a rejection.
    - Cleanup: delete the test repository, the scratch and trial containers with their volumes and images. The founder revokes the test token.
@@ -102,7 +102,7 @@ Follow-ups:
 
 - An agent must wait for every check and review it started before it returns. Fixed in the `nix-master` skill (#208).
 - The `deploy` job's 15-minute limit was too short on this host when the T3 image is rebuilt. Raised to 30 minutes, the founder's choice (#210).
-- The workflow must read only the newest run of each check, so that a replaced failure does not count. This changes `deploy/t3/workflows/`, which is high risk.
+- The workflow must read only the newest run of each check, so that a replaced failure does not count. Fixed by the PR that changes this line: for each CI workflow it keeps only the checks of the newest run.
 - Find out why no push notification reached the founder's phone. Check first whether a workflow question sends a push at v0.1.16, and whether the phone app shows workflows.
 - Write down how to see the server's workflows in the app: link the server, then open `/workflows` with its environment id.
 - The cutover runbook predates T3 Connect and the webhook. Add a step for each: sign in again on the new host, then check the hook address.
