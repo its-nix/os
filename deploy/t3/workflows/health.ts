@@ -19,7 +19,7 @@ const problems = async (): Promise<{ day: string; found: { check: string; text: 
 
   const host = JSON.parse(await readFile(SNAPSHOT, "utf8"));
   // One host timer refreshes this snapshot and delivers founder tasks. Without it a task would never
-  // arrive, so fail instead: T3 pauses the run and sends a push.
+  // arrive, so fail instead: T3 pauses the run and shows it in the app. It sends no push (T21b).
   if (!(hours(host.observed_at) < 2)) throw new Error("The host health snapshot is stale, so founder tasks may not be delivered either");
   if (!(hours(host.approval_worker_last_success) < 0.25)) throw new Error("The approval worker is stale, so founder tasks are not delivered");
   if (!(hours(host.backup_last_success) < 36)) bad("backup", "The last good recovery backup is older than 36 hours.");

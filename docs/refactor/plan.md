@@ -45,7 +45,7 @@ Recorded 2026-12-15 on the tracking issue thread:
 10. No Hermes parity. A Hermes function that adds no value in the target is removed, not rebuilt.
 11. Self-improvement (from 2026-12-14, confirmed 2026-12-15): the metric is how often the founder corrects agents, read from past sessions. Loop PRs auto-merge on green required CI and are undone if the correction returns. This replaced coding evals as the judge later on 2026-12-15. Phase 8 is split into 8a, now, and 8b, after the slice. The scout is separate from the AI Engineer strategy review.
 12. Gate A1 approved on 2026-12-15. O1, O2, O4, O5 and O7 as recommended. O6: venture isolation comes from a knowledge base in each venture's own repository, so GitHub repository access is the boundary.
-13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app with a push notification. High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
+13. O3 approved on 2026-12-15: workflow decisions are answered in the T3 app. T3 sends no push for them (T21b), so a Discord message tells the founder (decided 2026-12-19). High-risk merges are approved on GitHub through the link in that question (public repositories only, see O8). Todoist holds only tasks the founder must do.
 14. Stay on GitHub: no move to Gitea, Forgejo or another forge in this refactor. Add a self-hosted runner on Hetzner, then make ventures private one at a time (M4). Work inside a venture repository is done by that venture's own subagent, not by this refactor. All ventures use one [knowledge base template](venture-kb.md).
 
 ### Outside evidence
@@ -66,7 +66,7 @@ flowchart LR
   M -->|delegate_task| W[Workers in worktrees]
   W -->|PR with evidence| GH
   M <-->|MCP| HS[(Hindsight)]
-  WF -->|question with push| F[Founder in the T3 app]
+  WF -->|question, Discord notice| F[Founder in the T3 app]
   F -->|answer| WF
   WF -->|request file| AW[Host approval worker]
   AW --> TD[(Todoist: human tasks)]
@@ -122,7 +122,7 @@ Everything else, within the policies above:
 
 ### How a human decision flows
 
-1. The workflow calls `ask` with the choices and a link to the issue or PR (T21). T3 shows it under "Needs you" and sends a push notification (T11).
+1. The workflow calls `ask` with the choices and a link to the issue or PR (T21). T3 shows it under "Needs you". T3 sends no push for it (T21b), so the step before posts a fixed message to the founder's Discord channel (X4).
 2. The founder answers in the T3 app. The run continues from that answer, also after a restart.
 3. An answer is a routing decision, never an authorization. What an agent may do is still limited by its token, the ruleset and the environment.
 4. A high-risk merge is approved where GitHub enforces it. The question links to the pending environment approval, and the workflow then waits for the PR to merge (T19), not for the answer.
@@ -176,11 +176,11 @@ workflow → question in the T3 app → founder answer → workflow continues.
 | `check` | code | Verifies the GitHub HMAC signature (W1). Accepts only `issues` events (`opened`, or `labeled` with `agent`) in listed repos from insiders. Checks the repository against the allowlist and that the issue number is an integer before it builds the brief. Skips everything else |
 | `claim` | code | Adds `status:in-progress`, and comments with the run ID. A second run for the same issue waits for the first, then ends if the issue is closed or no longer labelled `agent`, or if another unfinished run already owns it. The org Project adds labelled issues with its built-in auto-add workflow, set up at A2 |
 | `work` | agent (`agent.try`) | The master agent in Auto mode (O2) in a worktree. It reads `AGENTS.md` and its skills, recalls Hindsight and may delegate workers. It opens a PR that closes the issue and returns the PR and any human question. `agent.try` returns a failure as data instead of pausing the run |
-| `human` | native `ask` | Only when needed: one question with a push notification, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
+| `human` | native `ask` | Only when needed: one question with a Discord message, then a durable wait for the answer. A task only the founder can do is filed through the spool instead |
 | `validate` | native wait | Waits for the PR's checks (T19). On failure an `agent.try` fix step runs, at most twice |
 | `deliver` | code, native wait | Checks the PR on GitHub, turns on squash auto-merge and waits for the merge (T19). Updates the branch when it is behind. When a job waits for `founder-approval`, it asks one question with a link to the PR. Approving on GitHub closes the question, rejecting blocks the issue, and "drop" closes the PR |
 | `report` | code | Final comment with the outcome and evidence links. The agent retains one lesson in Hindsight |
-| `blocked` | code | Runs when an `agent.try` step fails or the fix attempts run out. It labels the issue `status:blocked`, comments with the reason and the run link, and asks one question: retry or drop. A step that still pauses the run shows under "Needs you" in T3 and sends a mobile push (T11). `onEnd` is not used for this, because it does not run when a run pauses |
+| `blocked` | code | Runs when an `agent.try` step fails or the fix attempts run out. It labels the issue `status:blocked`, comments with the reason and the run link, and asks one question: retry or drop. A step that still pauses the run shows under "Needs you" in T3, with no push (T21b). `onEnd` is not used for this, because it does not run when a run pauses |
 
 A second workflow, `health`, runs `every("6 hours")` as code steps only, with no agent turn (T18). It checks the host health snapshot, T3 and disk. On a problem it files one Todoist request per failing check per UTC day (TD8).
 
@@ -188,12 +188,12 @@ A second workflow, `health`, runs `every("6 hours")` as code steps only, with no
 
 1. An agent-created issue runs to a merged PR with no founder action.
 2. GitHub holds the task state: labels, the Project item, comments and the closed issue.
-3. A run that needs a decision asks one question with a push notification, and the answer resumes it. A run that needs the founder to do something creates exactly one Todoist task.
+3. A run that needs a decision asks one question with a Discord message, and the answer resumes it. A run that needs the founder to do something creates exactly one Todoist task.
 4. A high-tier PR cannot merge until the founder approves the environment.
 5. Hindsight shows a recalled and a retained memory from the run.
 6. The same delivery sent twice starts one run. A delivery with a bad signature starts no agent and changes nothing.
 7. An outsider's issue is labelled `triage` and never executed.
-8. A failed step is visible on the issue, in T3 and in a push notification, and it resumes cleanly after the fix.
+8. A failed step is visible on the issue and in T3, and it resumes cleanly after the fix.
 9. A T3 restart in the middle of a run continues the run without repeating side effects.
 
 ## Every planned change, classified
@@ -258,7 +258,7 @@ IDs come from the [audit](audit.md#hermes-functions).
 
 | ID | Hermes function | Outcome |
 | --- | --- | --- |
-| H1 | Discord gateway and cron delivery | **Remove.** The founder uses the T3 app. Alerts arrive as T3 push notifications or Todoist tasks |
+| H1 | Discord gateway and cron delivery | **Remove.** The founder uses the T3 app. Workflow questions are announced in Discord through a webhook (X4). Other alerts arrive as T3 agent pushes or Todoist tasks |
 | H2 | Per-venture Discord routing | **Remove** |
 | H3 | Multi-profile runtime | **Replace:** one `nix-master` skill plus harness logins in the T3 home |
 | H4 | Personal assistant profile | **Remove** |
@@ -373,7 +373,7 @@ These run on the scratch T3 at the start of M1. The slice uses nothing below unt
 | HD1c | `~/.claude/CLAUDE.md` in the T3 home leaves the repo `AGENTS.md` active | Change the kit's link before any `CLAUDE.md` is removed |
 | M10a (passed) | Memory Defense is set without the agent-editable bank-config API | Not needed: the default bank template sets it on new banks |
 | R5 | The T3 user can write a spool request | Founder tasks stay manual until it passes |
-| T21 | `ask` sends a push, and its answer resumes the run after a server restart | The spool request with a status loop (TD7, TD9) |
+| T21 | `ask` waits durably, and its answer resumes the run after a server restart. It sends no push (T21b), so a Discord message goes with it | The spool request with a status loop (TD7, TD9) |
 
 ## Risks
 
@@ -399,7 +399,7 @@ Decided on 2026-12-15: O1 to O5 and O7 as recommended, and O6 as changed by the 
 | --- | --- | --- | --- | --- |
 | O1 | Webhook ingress | T3 Connect | Native, one command. It adds offline holding of deliveries and push notifications for failures | T3 becomes reachable through the T3 project's managed tunnel, behind T3's own sign-in. The alternative, Tailscale Funnel limited to the hooks path, exposes less but has no offline holding or push |
 | O2 | Runtime mode for unattended agent steps | Auto, after the T15 test | Supervised would stall unattended runs. Full access removes the provider's own command review The T15 test ran unattended without a refusal, so Auto is a convenience and not a boundary. The token, the ruleset and the environment are the boundary |
-| O3 (decided) | Where you answer workflow decisions, and where you approve a high-risk merge | Answer decisions in the T3 app: a native workflow question with a push notification. Keep Todoist for tasks you must do yourself. A high-risk merge is approved on GitHub, through the link in the T3 question | Native `ask` needs no request file or polling loop. An answer inside T3 steers the run but enforces nothing. GitHub's environment approval does | A high-risk merge takes one extra tap, from the T3 question to GitHub. Todoist holds only real human tasks |
+| O3 (decided) | Where you answer workflow decisions, and where you approve a high-risk merge | Answer decisions in the T3 app: a native workflow question, announced by a Discord message because T3 sends no push for it (T21b). Keep Todoist for tasks you must do yourself. A high-risk merge is approved on GitHub, through the link in the T3 question | Native `ask` needs no request file or polling loop. An answer inside T3 steers the run but enforces nothing. GitHub's environment approval does | A high-risk merge takes one extra tap, from the T3 question to GitHub. Todoist holds only real human tasks |
 | O4 | Hermes removal before or after the Hetzner cutover | Before | The new host never runs Hermes, so there is less to migrate | The slice must be live soon enough to leave 7 clean days before the cutover. If it is not, migrate Hermes as it is and remove it afterwards |
 | O5 | The local NixKit pre-push gate passes only a review with zero findings | Change the gate to the severity rule in Governance | The rule you set should hold for every push | A change in the kit repo. Until then, pushes use a bounded independent review and say so in the PR |
 | O6 (decided) | Venture isolation | `kb/` in each venture's own repository, from [one template](venture-kb.md) | GitHub repository access is a real boundary, and no custom image is needed | While a venture is public, its sensitive notes sit in the private knowledgebase under `ventures/<name>/`. Agent threads are isolated only once each venture gets its own T3 environment (deferred) |
