@@ -25,10 +25,12 @@ spec.loader.exec_module(db)
 Refusal, digest = db.Refusal, db.digest
 INERT = db.INERT_NAMES | {'postmaster.pid', '.backup.lock'}
 HINDSIGHT_DATA = 'hindsight/.pg0/instances/hindsight/data'
+# The Twenty CRM is stopped since 2026-12-19. Its database and Redis are captured as plain files. Older
+# images hold its database as a base backup and only Redis's RDB dump, and still restore.
 TWENTY_DATA = 'twenty/db'
 REDIS_DATA = 'twenty/redis'
 REDIS_DUMP = REDIS_DATA + '/dump.rdb'
-MAX_REDIS_DUMP_AGE = 3600
+REDIS_AOF = REDIS_DATA + '/appendonlydir'
 SQLITE_HEADER = b'SQLite format 3\x00'
 SQLITE_SIDECARS = ('-wal', '-shm', '-journal')
 # SQLite's POSIX VFS locks these database bytes, including in WAL mode.
@@ -45,6 +47,7 @@ def safe_name(name):
 
 # Virtualenvs whose interpreter links deliberately point into the exact pinned Hermes runtime:
 # the KB environment, and Hermes-managed install environments (default or named profile homes).
+# The retired Hermes state still holds them, so its capture as plain files needs this.
 RUNTIME_VENV_BIN = re.compile(
     r'hermes/(?:nix/kb/\.venv'
     r'|(?:profiles/[A-Za-z0-9_.-]+/)?installs/[A-Za-z0-9_-]+/environments/[A-Za-z0-9_-]+/venv)'
@@ -81,8 +84,8 @@ REBUILDABLE = ('t3/work/', 't3/home/.t3/worktrees/', 't3/home/.t3/caches/', 't3/
 def durable_paths(root, skip=(), hot=False):
     """Keep durable state, excluding rebuildable content and the account-wide Todoist token.
 
-    Hot capture (services running) skips SQLite sidecars and keeps only Redis's RDB. A cold
-    capture after a clean stop keeps every file, exactly as before.
+    Hot capture (services running) skips SQLite sidecars. A cold capture after a clean stop keeps
+    every file, exactly as before.
     """
     found = []
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
@@ -90,7 +93,7 @@ def durable_paths(root, skip=(), hot=False):
         keep = []
         for name in dirnames:
             rel = (base / name).relative_to(root).as_posix() + '/'
-            if rel in ('todoist/token/', 'reviewer/') or rel[:-1] in skip or (hot and rel[:-1].startswith(REDIS_DATA + '/')):
+            if rel in ('todoist/token/', 'reviewer/') or rel[:-1] in skip:
                 continue
             found.append(base / name)
             if not rel.startswith(REBUILDABLE) and not (base / name).is_symlink():
@@ -99,9 +102,7 @@ def durable_paths(root, skip=(), hot=False):
         for name in filenames:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if (rel not in skip and rel not in ('todoist/token', 'reviewer')
-                    and not (hot and (sqlite_sidecar(path)
-                                      or (rel.startswith(REDIS_DATA + '/') and rel != REDIS_DUMP)))):
+            if rel not in skip and rel not in ('todoist/token', 'reviewer') and not (hot and sqlite_sidecar(path)):
                 found.append(path)
     return sorted(p for p in found if not p.relative_to(root).as_posix().startswith(REBUILDABLE))
 
@@ -215,10 +216,8 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
     root = Path(root).resolve()
     hot = pg_copies is not None  # the cold creator passes no copies and captures stopped services as before
     pg_copies = pg_copies or {}
-    if hot:
-        for name in (HINDSIGHT_DATA, TWENTY_DATA):
-            if name not in pg_copies and os.path.lexists(root / name):
-                raise Refusal('Live PostgreSQL data requires a staged base backup')
+    if hot and HINDSIGHT_DATA not in pg_copies and os.path.lexists(root / HINDSIGHT_DATA):
+        raise Refusal('Live PostgreSQL data requires a staged base backup')
     entries = [(path, path.relative_to(root).as_posix(), 'file')
                for path in durable_paths(root, skip=pg_copies, hot=hot)]
     for rel, copy in pg_copies.items():
@@ -253,7 +252,7 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
                     member.type, member.linkname = tarfile.REGTYPE, ''
                     source = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb')
             except FileNotFoundError:
-                if method != 'file' or rel == REDIS_DUMP:
+                if method != 'file':
                     raise
                 continue
             member.uname = member.gname = ''
@@ -269,8 +268,6 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
                     info = os.fstat(source.fileno())
                     if not stat.S_ISREG(info.st_mode):
                         raise Refusal('Durable file changed type during capture')
-                    if hot and rel == REDIS_DUMP and time.time() - info.st_mtime > MAX_REDIS_DUMP_AGE:
-                        raise Refusal('Redis dump.rdb has no fresh RDB save at capture')
                     member.mtime = info.st_mtime
                     member.mode, member.uid, member.gid = stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
                     if hot and method == 'file' and source.read(len(SQLITE_HEADER)) == SQLITE_HEADER:
@@ -290,8 +287,7 @@ def snapshot(root, archive, *, pg_copies=None, check_space=lambda extra: None):
             inventory[rel] = dict(record, capture_method=method,
                                   mode=member.mode & 0o777, uid=member.uid, gid=member.gid)
     require_state(inventory)
-    if hot:
-        require_redis_dump(inventory)
+    require_redis_dump(inventory)
     return inventory
 
 
@@ -303,6 +299,8 @@ def archive_file(tf, member, stream):
 
 
 def require_state(inventory):
+    # Hermes is stopped, but its final state stays in every backup until a verified restore of it
+    # (plan gate A3). Delete this check in the same change that deletes the Hermes state.
     if inventory.get('hermes/config.yaml', {}).get('type') != 'file':
         raise Refusal('Snapshot lacks required native state')
     # Archived Paperclip state (retired 2026-11-23) must stay complete wherever it exists.
@@ -325,9 +323,11 @@ def require_state(inventory):
 
 
 def require_redis_dump(inventory):
+    """A CRM snapshot carries Redis as its append-only directory, or as an RDB dump (older images)."""
     dump = inventory.get(REDIS_DUMP, {})
-    if 'twenty/ENABLED' in inventory and (dump.get('type') != 'file' or not dump.get('size')):
-        raise Refusal('Snapshot lacks the Twenty Redis RDB dump')
+    if ('twenty/ENABLED' in inventory and inventory.get(REDIS_AOF, {}).get('type') != 'directory'
+            and (dump.get('type') != 'file' or not dump.get('size'))):
+        raise Refusal('Snapshot lacks the Twenty Redis data')
 
 
 def restore(archive, manifest, destination, *, preserve_owner=True):
@@ -345,9 +345,11 @@ def restore(archive, manifest, destination, *, preserve_owner=True):
         require_redis_dump(inventory)
         for name, row in inventory.items():
             method = row.get('capture_method')
-            is_pg = any(name == pg or name.startswith(pg + '/') for pg in (HINDSIGHT_DATA, TWENTY_DATA))
+            is_pg = name == HINDSIGHT_DATA or name.startswith(HINDSIGHT_DATA + '/')
+            is_twenty = name == TWENTY_DATA or name.startswith(TWENTY_DATA + '/')
             if ((is_pg and method != 'pg-basebackup')
-                    or (not is_pg and method not in ('file', 'sqlite-backup'))
+                    or (is_twenty and method not in ('pg-basebackup', 'file'))
+                    or (not is_pg and not is_twenty and method not in ('file', 'sqlite-backup'))
                     or (method == 'sqlite-backup' and row['type'] != 'file')):
                 raise Refusal('Invalid snapshot capture method')
     with tarfile.open(archive, 'r:gz') as tf:
@@ -432,8 +434,8 @@ def restore_bundle(payload, destination):
             with hold.open('x') as handle:
                 handle.write('Reconcile restored approvals before enabling the worker.\n')
     if (manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']
-            and not os.path.lexists(destination / 'state' / REDIS_DATA / 'appendonlydir')):
-        seed_redis_aof(destination / 'state' / REDIS_DUMP)  # hot captures carry only the RDB
+            and not os.path.lexists(destination / 'state' / REDIS_AOF)):
+        seed_redis_aof(destination / 'state' / REDIS_DUMP)  # older hot captures carry only the RDB
     model = json.loads((payload / 'deployment.json').read_text())
     for service in model['services'].values():
         # A locally built image (T3) cannot be rebuilt from the old host's release path. The

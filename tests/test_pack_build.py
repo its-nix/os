@@ -87,16 +87,16 @@ class PackTests(unittest.TestCase):
             skill = core / 'grilling/SKILL.md'
             skill.parent.mkdir()
             skill.write_text('---\nname: grilling\n---\n')
-            native = home / 'skills/grilling/SKILL.md'
+            native = home / '.agents/skills/grilling/SKILL.md'
             native.parent.mkdir(parents=True)
             native.write_bytes(skill.read_bytes())
-            self.assertEqual(scanner.missing(home, core, 'hermes'), ['handoff'])
+            self.assertEqual(scanner.missing(home, core, 't3'), ['handoff'])
             native.write_text(skill.read_text() + 'changed')
             with self.assertRaisesRegex(ValueError, 'conflicts'):
-                scanner.missing(home, core, 'hermes')
+                scanner.missing(home, core, 't3')
             native.write_bytes(skill.read_bytes())
-            second = home / 'skills/category/other/SKILL.md'
+            second = home / '.agents/skills/category/other/SKILL.md'
             second.parent.mkdir(parents=True)
             second.write_bytes(skill.read_bytes())
             with self.assertRaisesRegex(ValueError, 'conflicts'):
-                scanner.missing(home, core, 'hermes')
+                scanner.missing(home, core, 't3')

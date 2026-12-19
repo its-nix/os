@@ -1,6 +1,8 @@
 # Nix OS deployment
 
-The Compose project is `nixos`, with containers `nixos-hermes` and `nixos-paperclip`. Official image repositories and digests are pinned in `versions.json`.
+The Compose project is `nixos`, with the containers `nixos-t3` and `nixos-hindsight`. Official image repositories and digests are pinned in `versions.json`.
+
+**Retired on 2026-12-19:** Hermes and the Twenty CRM are stopped. The deployment no longer starts, configures or checks them, and leaves `hermes/` and `twenty/` on disk; the nightly backup keeps them as plain files. Paperclip was retired earlier. The Hermes steps below are historical, kept until Hermes is deleted (plan gate A3).
 
 The target architecture is [Clean company OS](../docs/CLEAN-COMPANY-OS.md). This directory deploys fresh official images and native state. The previous OS manifest/installer is historical and is not used by this stack. Shared Codex login and Discord connectivity are verified. All controller agents remain paused and heartbeat-disabled until full delegated-work acceptance.
 
@@ -56,12 +58,6 @@ echo "T3_BUILD_TAG=\"$(sha256sum deploy/t3/Dockerfile | cut -c1-16)\"" >> /srv/n
 docker build -t "nixos-t3:$(sha256sum deploy/t3/Dockerfile | cut -c1-16)" deploy/t3
 ```
 
-Build the Hermes runtime used by the prepared environment. Deployment also builds this tag when missing.
-
-```bash
-docker build -t "nixos-hermes:$(sha256sum deploy/hermes/Dockerfile | cut -c1-16)" deploy/hermes
-```
-
 Start the native entrypoints:
 
 ```bash
@@ -69,7 +65,7 @@ docker compose --env-file /srv/nix-clean/deployment.env -f deploy/compose.yaml c
 docker compose --env-file /srv/nix-clean/deployment.env -f deploy/compose.yaml up -d --wait
 ```
 
-The official image performs native ownership/setup and supervision. No custom entrypoint, upstream patch, messaging bridge, Docker socket or old deployment bind is used. This Compose file targets a Linux VPS: host networking is intentional. Listeners must be exactly loopback on ports 18642, 19119 and 13100. Shared host networking is not a network sandbox; the pilot assumes one trusted operator and non-sensitive company content.
+No custom entrypoint, upstream patch, messaging bridge, Docker socket or old deployment bind is used. Listeners must be exactly loopback on ports 3773 (T3) and 18888 (Hindsight); the deployment checks both.
 
 Operator access:
 

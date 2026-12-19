@@ -21,12 +21,13 @@ fi
 root=/srv/nix-clean work=/var/lib/nixos-recovery
 readback="python3 -I /src/automation/recovery/readback.py"
 image() { sed -n "s|^    image: \($1@sha256:[0-9a-f]*\).*|\1|p" /src/deploy/compose.yaml | head -1; }
-postgres=$(image postgres) hindsight=$(image ghcr.io/vectorize-io/hindsight-api)
+hindsight=$(image ghcr.io/vectorize-io/hindsight-api)
+# The archived Twenty's database image, which the readback itself uses.
+postgres=$(sed -n "s|^TWENTY_DB_IMAGE = '\(postgres@sha256:[0-9a-f]*\)'.*|\1|p" /src/automation/recovery/full_create.py)
 test -n "$hindsight"
 test -n "$postgres"
-grep -qF "'$postgres'" /src/automation/recovery/full_create.py  # the Twenty image the readback itself uses
 
-mkdir -p "$work" /run/lock $root/{twenty/{db,redis},hindsight,hermes,t3/home/.t3/userdata}
+mkdir -p "$work" /run/lock $root/{twenty/{db,redis/appendonlydir},hindsight,hermes,t3/home/.t3/userdata}
 chown 999:999 $root/twenty/db
 chown 1000:1000 $root/hindsight
 docker run -d --name nixos-twenty-db -e POSTGRES_USER=twenty -e POSTGRES_PASSWORD=sample -e POSTGRES_DB=default \
@@ -49,9 +50,11 @@ done
 docker exec nixos-twenty-db psql -v ON_ERROR_STOP=1 -qU twenty -d default -c 'create schema core;
   create table core.workspace as select 1 id; create schema workspace_a;
   create table workspace_a.person as select generate_series(1, 25) id'
-for name in twenty/ENABLED twenty/db.env twenty/server.env twenty/redis/dump.rdb hermes/config.yaml; do
+for name in twenty/ENABLED twenty/db.env twenty/server.env twenty/redis/dump.rdb \
+            twenty/redis/appendonlydir/appendonly.aof.1.base.rdb hermes/config.yaml; do
   echo sample > "$root/$name"
 done
+docker stop nixos-twenty-db >/dev/null  # Twenty is archived: the capture and the readback copy its files
 mkdir $root/approvals  # makes the restore add its approval hold
 python3 - <<'PY'
 import sqlite3
@@ -73,8 +76,7 @@ create = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(create)
 state, root, work = create.state, pathlib.Path('/srv/nix-clean'), pathlib.Path('/tmp/capture')
 work.mkdir()
-copies = {data: create.pg_backup(container, root / data, work / container) for container, data in
-          (('nixos-hindsight', state.HINDSIGHT_DATA), ('nixos-twenty-db', state.TWENTY_DATA))}
+copies = {state.HINDSIGHT_DATA: create.pg_backup('nixos-hindsight', root / state.HINDSIGHT_DATA, work / 'nixos-hindsight')}
 payload = work / 'payload'
 payload.mkdir()
 files = state.snapshot(root, payload / 'snapshot.tar.gz', pg_copies=copies)

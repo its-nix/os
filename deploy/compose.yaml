@@ -1,53 +1,9 @@
 name: nixos
 services:
-  hermes:
-    container_name: nixos-hermes
-    image: ${HERMES_IMAGE:?Prepare the pinned deployment environment first}
-    pull_policy: never
-    network_mode: host
-    restart: unless-stopped
-    command: [gateway, run]
-    stop_grace_period: 60s
-    mem_limit: 2g
-    pids_limit: 1024
-    environment:
-      PYTHONDONTWRITEBYTECODE: "1"
-      HERMES_HOME: /opt/data
-      API_SERVER_ENABLED: 'true'
-      API_SERVER_HOST: 127.0.0.1
-      API_SERVER_PORT: '18642'
-      HERMES_DASHBOARD: '1'
-      HERMES_DASHBOARD_HOST: 127.0.0.1
-      HERMES_DASHBOARD_PORT: '19119'
-    volumes:
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/hermes
-        target: /opt/data
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/knowledge/company
-        target: /knowledge/company
-        read_only: true
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/approvals/outbox
-        target: /run/nix-approvals-outbox
-        bind: {create_host_path: false}
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/approvals/status
-        target: /run/nix-approvals-status
-        read_only: true
-        bind: {create_host_path: false}
-    healthcheck:
-      test: [CMD, /opt/hermes/.venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18642/health', timeout=3)"]
-      interval: 15s
-      timeout: 5s
-      start_period: 120s
-      retries: 4
   t3:
-    # Coding cockpit and Hermes coding delegate. Full-access agents run here, so it is
-    # isolated from the host-network runtime: own bridge network, loopback-only publish,
-    # no Docker socket, no Hermes/Paperclip state, no capabilities, non-root.
+    # Coding cockpit and the company's agent runtime. Full-access agents run here, so it is
+    # isolated: own bridge network, loopback-only publish, no Docker socket, no Hermes or
+    # Paperclip state, no capabilities, non-root.
     container_name: nixos-t3
     # Built by the deployment from deploy/t3 only when its tag (= Dockerfile hash) is missing, so an
     # unrelated deploy never produces a new image ID and never recreates T3 mid-thread.
@@ -102,19 +58,13 @@ services:
         read_only: true
         bind: {create_host_path: false}
   hindsight:
-    # Long-term memory server for Hermes (PRD 7.4); the Hindsight plugin talks to it in
-    # local_external mode, one bank per profile. Separate container, not the plugin's embedded
-    # daemon: that daemon would be fetched at runtime (uvx, torch stack) into Hermes's cgroup.
+    # Long-term memory server for T3 agents, over its MCP endpoint on the memory network. T3's settings
+    # point agents at the `company` bank. That is organizational, not confidential: the one API key
+    # opens every bank, including the banks of the retired Hermes profiles.
     # Extraction uses its OWN ChatGPT sign-in (hindsight/codex/auth.json, deploy/hindsight/README.md);
     # embeddings run locally (bge-small, baked into the image); reranking is rank fusion (no model).
-    # Threat model: banks separate Hermes profiles organizationally, NOT confidentially. All profiles
-    # run in nixos-hermes as one uid and can read each other's bank names and this server's API key,
-    # so any Hermes profile can address any bank, personal included; hard isolation needs a separate
-    # container and uid (out of scope). The API key keeps non-Hermes host processes out.
-    # T3 reaches the server over the memory network with the same key. Its settings point agents at the
-    # `company` bank only, which is organizational too: the key itself opens every bank.
-    # Secrets: the pinned Hermes scrubs every memory hand-off before the plugin sees it (the deploy
-    # proves it with deploy/hindsight/redaction_probe.py); the retain mission below is a second layer.
+    # Secrets: Memory Defense redacts sensitive data on every new bank, `company` included; the retain
+    # mission below is a second layer.
     container_name: nixos-hindsight
     image: ghcr.io/vectorize-io/hindsight-api@sha256:ef1a5ac515a7652fbff605277d44a39e7616e421503c61841189e63ef6db6705  # 1.2.0
     networks: [memory]
@@ -122,8 +72,8 @@ services:
       - 127.0.0.1:18888:8888
     restart: unless-stopped
     stop_grace_period: 60s
-    mem_limit: 1536m  # measured: ~710 MiB anonymous after retain+recall; leaves Hermes its own 2g
-    cpus: 1.0  # one of two vCPUs at most, so extraction bursts never starve Hermes
+    mem_limit: 1536m  # measured: ~710 MiB anonymous after retain+recall
+    cpus: 1.0  # one of two vCPUs at most, so extraction bursts never starve T3
     pids_limit: 512
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -143,7 +93,7 @@ services:
       HINDSIGHT_API_DEFAULT_BANK_TEMPLATE: >-
         {"version":"1","bank":{"memory_defense":{"enabled":true,"rules":[{"on":"sensitive_data","action":"redact"}]}}}
       HINDSIGHT_API_ENABLE_BANK_CONFIG_API: 'false'  # missions below are reviewed config, not agent-editable
-      # Every bank call needs the key (/health does not); the plugin sends it from each profile's config.
+      # Every bank call needs the key (/health does not); T3 sends it from hindsight.env.
       HINDSIGHT_API_TENANT_EXTENSION: hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension
       HINDSIGHT_API_ENABLE_BANK_LLM_HEALTH: 'true'  # the founder sign-in's one model check (off by default: 404)
       HINDSIGHT_API_LLM_PROVIDER: openai-codex
@@ -173,109 +123,8 @@ services:
       timeout: 5s
       start_period: 240s  # first start initializes Postgres and loads the embedding model on one CPU
       retries: 4
-  # Optional CRM (PRD 7.2): started only when $NIX_CLEAN_ROOT/twenty/ENABLED exists, i.e. when a
-  # venture actually needs one. One platform; ventures get their own workspaces.
-  twenty-db:
-    profiles: [crm]
-    container_name: nixos-twenty-db
-    image: postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175  # 16-bookworm
-    networks: [crm]
-    restart: unless-stopped
-    stop_grace_period: 60s
-    mem_limit: 512m
-    env_file:
-      - ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/db.env
-    volumes:
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/db
-        target: /var/lib/postgresql/data
-        bind: {create_host_path: false}
-    healthcheck:
-      test: [CMD-SHELL, pg_isready -U twenty -d default -h localhost]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-  twenty-redis:
-    profiles: [crm]
-    container_name: nixos-twenty-redis
-    image: redis@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90  # 7.4-bookworm
-    networks: [crm]
-    restart: unless-stopped
-    mem_limit: 128m
-    # Persist live BullMQ queues in AOF. Daily recovery captures the completed RDB dump.
-    command: [--maxmemory-policy, noeviction, --appendonly, 'yes', --appendfsync, everysec]
-    volumes:
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/redis
-        target: /data
-        bind: {create_host_path: false}
-    healthcheck:
-      test: [CMD, redis-cli, ping]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-  twenty-server:
-    profiles: [crm]
-    container_name: nixos-twenty-server
-    image: twentycrm/twenty@sha256:251d83ffa37c8916aaa7cd129ddb6829a941b2e2858747479579980d4e8f56a4  # v2.62.0
-    networks: [crm]
-    ports:
-      - 127.0.0.1:3020:3000
-    restart: unless-stopped
-    stop_grace_period: 120s
-    mem_limit: 1536m
-    env_file:
-      - ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/server.env
-    environment:
-      NODE_PORT: '3000'
-      SERVER_URL: http://127.0.0.1:3020
-      REDIS_URL: redis://twenty-redis:6379
-      STORAGE_TYPE: local
-    volumes:
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/storage
-        target: /app/packages/twenty-server/.local-storage
-        bind: {create_host_path: false}
-    depends_on:
-      twenty-db: {condition: service_healthy}
-      twenty-redis: {condition: service_healthy}
-    healthcheck:
-      test: [CMD-SHELL, curl --fail --silent http://localhost:3000/healthz]
-      interval: 15s
-      timeout: 5s
-      start_period: 180s
-      retries: 10
-  twenty-worker:
-    profiles: [crm]
-    container_name: nixos-twenty-worker
-    image: twentycrm/twenty@sha256:251d83ffa37c8916aaa7cd129ddb6829a941b2e2858747479579980d4e8f56a4  # v2.62.0
-    networks: [crm]
-    restart: unless-stopped
-    # Node sizes its heap from this limit: 768m gave a ~400 MB heap and the worker died at boot with
-    # 'heap out of memory' (128 restarts in an hour, 2026-11-25). Same limit as the server (~856 MB heap).
-    mem_limit: 1536m
-    # Forward SIGTERM to Nest and preserve Node's exit status instead of Yarn's 129.
-    init: true
-    command: [node, dist/queue-worker/queue-worker]
-    env_file:
-      - ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/server.env
-    environment:
-      SERVER_URL: http://127.0.0.1:3020
-      REDIS_URL: redis://twenty-redis:6379
-      STORAGE_TYPE: local
-      DISABLE_DB_MIGRATIONS: 'true'
-      DISABLE_CRON_JOBS_REGISTRATION: 'true'
-    volumes:
-      - type: bind
-        source: ${NIX_CLEAN_ROOT:?Prepare a fresh root first}/twenty/storage
-        target: /app/packages/twenty-server/.local-storage
-        bind: {create_host_path: false}
-    depends_on:
-      twenty-server: {condition: service_healthy}
 networks:
   coding:
     name: nixos-coding
   memory:
     name: nixos-memory
-  crm:
-    name: nixos-crm

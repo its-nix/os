@@ -48,7 +48,6 @@
     "UP022": 1
   },
   "automation/recovery/full_create.py": {
-    "C901": 1,
     "F841": 1,
     "TRY300": 2,
     "TRY301": 2,
@@ -64,17 +63,8 @@
   "automation/skill-scout/collect.py": {
     "C901": 2
   },
-  "deploy/hindsight/active_provider.py": {
-    "F401": 2
-  },
-  "deploy/hindsight/redaction_probe.py": {
-    "BLE001": 1
-  },
   "deploy/packs/mounts.py": {
     "C901": 1
-  },
-  "deploy/t3/hermes_token.py": {
-    "UP017": 2
   },
   "scripts/approval/worker.py": {
     "SIM105": 1,
@@ -82,12 +72,10 @@
     "UP017": 2
   },
   "scripts/deploy-os.py": {
-    "C901": 3,
-    "F401": 1,
-    "F841": 1,
-    "SIM105": 3,
-    "TRY301": 12,
-    "UP017": 6
+    "C901": 1,
+    "SIM105": 1,
+    "TRY301": 6,
+    "UP017": 4
   },
   "scripts/github-webhook-algua.py": {
     "TRY301": 1
@@ -205,10 +193,7 @@
     "UP017": 1
   },
   "tests/test_deployment.py": {
-    "B023": 12,
-    "C901": 1,
-    "SIM117": 3,
-    "UP017": 3
+    "UP017": 1
   },
   "tests/test_founder_approval.py": {
     "UP017": 1
@@ -218,19 +203,14 @@
   },
   "tests/test_full_recovery_publish.py": {
     "B023": 1,
-    "SIM117": 14
+    "SIM117": 13
   },
   "tests/test_github_webhook_adapter.py": {
     "B905": 1,
     "F841": 1
   },
   "tests/test_hindsight_memory.py": {
-    "B023": 2,
-    "F401": 1,
     "SIM117": 1
-  },
-  "tests/test_hindsight_runtime.py": {
-    "B023": 1
   },
   "tests/test_knowledge_activation.py": {
     "B023": 16,
@@ -284,10 +264,6 @@
   },
   "tests/test_t3_delegate.py": {
     "RUF059": 2,
-    "UP017": 1
-  },
-  "tests/test_t3_token.py": {
-    "F401": 1,
     "UP017": 1
   }
 }

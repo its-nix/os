@@ -16,5 +16,5 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/run/lock /srv/nix-clean/approvals/outbox /srv/nix-clean/approvals/status /srv/nix-clean/approvals/state /srv/nix-clean/hermes/nix -/srv/nix-clean/health
+ReadWritePaths=/run/lock /srv/nix-clean/approvals/outbox /srv/nix-clean/approvals/status /srv/nix-clean/approvals/state -/srv/nix-clean/health
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -18,7 +18,6 @@ import stat
 import sys
 import tarfile
 import tempfile
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -29,21 +28,15 @@ spec = importlib.util.spec_from_file_location('full_restore', HERE / 'full_resto
 state = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(state)
 Refusal = state.Refusal
-CONTAINERS = ['nixos-hermes', 'nixos-t3', 'nixos-hindsight']  # Paperclip retired: archived state only
+# Hermes and the Twenty CRM (both stopped 2026-12-19) and Paperclip are retired: their state is captured
+# as plain files only, and the capture needs none of their containers.
+CONTAINERS = ['nixos-t3', 'nixos-hindsight']
 CRM_CONTAINERS = ['nixos-twenty-worker', 'nixos-twenty-server', 'nixos-twenty-db', 'nixos-twenty-redis']
-# Probe image for a restored Twenty database, independent of whether the profile is active now
-# (a test keeps it equal to deploy/compose.yaml).
-CRM_SERVICES = ['twenty-db', 'twenty-redis', 'twenty-server', 'twenty-worker']
-TWENTY_DB_IMAGE = 'postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175'
-
-
-def crm_enabled(root=Path('/srv/nix-clean')):
-    flag = root / 'twenty' / 'ENABLED'
-    return flag.is_file() and not flag.is_symlink()
-
-
-def containers(root=Path('/srv/nix-clean')):
-    return CONTAINERS + (CRM_CONTAINERS if crm_enabled(root) else [])
+# Probe images for the archived Twenty database and Redis, the last images Twenty ran (v2.62.0).
+TWENTY_DB_IMAGE = 'postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175'  # 16-bookworm
+TWENTY_REDIS_IMAGE = 'redis@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90'  # 7.4-bookworm
+# Base of the recovery holder image. full_restore.py and recovery.py need only the standard library.
+HOLDER_IMAGE = 'python@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7'  # 3.13-slim-bookworm
 
 
 # The restored CRM database must open AND carry Twenty's migrated `core` schema: an empty or
@@ -177,7 +170,7 @@ def require_disk_headroom(work, extra=0):
 def compose_files(root, source):
     """The files the deployment itself layers (scripts/deploy-os.py): the release's compose.yaml plus the
     pinned NixKit mounts it generated into the state root. Every deployment since #100 requires the
-    override; without it Hermes/T3 would be described or recreated without their skill mounts, so a
+    override; without it T3 would be described or recreated without its skill mounts, so a
     missing override is a refusal, never a silent fallback to compose.yaml alone."""
     packs = Path(root) / 'packs.compose.json'
     if not packs.is_file() or packs.is_symlink():
@@ -200,42 +193,13 @@ def capture_lock(root, work, lock_path=None):
         require_disk_headroom(work)
         if running('nixos-paperclip') or os.path.lexists(root / PAPERCLIP_DATA / 'postmaster.pid'):
             raise Refusal('Archived Paperclip PostgreSQL must be stopped before capture')
-        if not crm_enabled(root) and any(running(name) for name in CRM_CONTAINERS):
-            raise Refusal('CRM containers run while CRM is disabled; reconcile with a deployment first')
-        statuses = [run(['docker', 'inspect', '--format', '{{.State.Status}}', name]) for name in containers(root)]
+        # Archived Twenty is copied as plain files, which is consistent only while all of it is stopped.
+        if any(running(name) for name in CRM_CONTAINERS) or os.path.lexists(root / state.TWENTY_DATA / 'postmaster.pid'):
+            raise Refusal('Archived Twenty CRM must be stopped before capture')
+        statuses = [run(['docker', 'inspect', '--format', '{{.State.Status}}', name]) for name in CONTAINERS]
         if any(status != 'running' for status in statuses):
             raise Refusal('All OS services must be running before capture')
-        if crm_enabled(root):
-            refresh_redis_dump()
-            # Fail early before staging PostgreSQL. LASTSAVE resets on restart, and a failing BGSAVE would
-            # otherwise keep shipping one old dump.rdb while every check passes.
-            dump = root / 'twenty/redis/dump.rdb'
-            if not dump.is_file() or time.time() - dump.stat().st_mtime > state.MAX_REDIS_DUMP_AGE:
-                raise Refusal('Redis dump.rdb is missing or has no fresh RDB save; check BGSAVE before relying on recovery')
         yield
-
-
-def refresh_redis_dump(wait_seconds=60):
-    """Ask Redis for a fresh RDB without restarting it; return the last save time, or None if unknown."""
-    def lastsave():
-        try:
-            return int(run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'LASTSAVE']).strip())
-        except (Refusal, ValueError, subprocess.SubprocessError, OSError):
-            return None
-    before = lastsave()
-    if before is None:
-        return None
-    try:
-        run(['docker', 'exec', 'nixos-twenty-redis', 'redis-cli', 'BGSAVE'])
-    except (Refusal, subprocess.SubprocessError, OSError):
-        return before
-    deadline = time.monotonic() + wait_seconds
-    while time.monotonic() < deadline:
-        current = lastsave()
-        if current is not None and current > before:
-            return current
-        time.sleep(1)
-    return before
 
 
 # Read pg0 credentials where they already live. Neither the password nor the login
@@ -341,15 +305,13 @@ def hindsight_db_check(image, restored):
 
 
 def deployment_model(root, versions, deployed_source):
-    env = dict(os.environ, NIX_CLEAN_ROOT=str(root), HERMES_IMAGE=versions['hermes']['image'],
+    env = dict(os.environ, NIX_CLEAN_ROOT=str(root),
                T3_BUILD_TAG=hashlib.sha256((deployed_source / 'deploy/t3/Dockerfile').read_bytes()).hexdigest()[:16])
     model = json.loads(run(['docker', 'compose', *compose_files(root, deployed_source),
-                            *(['--profile', 'crm'] if crm_enabled(root) else []),
                             'config', '--format', 'json'], env=env))
     # Every running OS service is cross-checked against the compose model: image pin, and exactly
     # the declared binds under the captured root (no anonymous volumes, nothing outside it).
-    checked = ['hermes', 't3', 'hindsight'] + (CRM_SERVICES if crm_enabled(root) else [])
-    for name in checked:
+    for name in ('t3', 'hindsight'):
         actual = json.loads(run(['docker', 'inspect', model['services'][name]['container_name']]))[0]
         expected = versions.get(name, {}).get('image') or model['services'][name]['image']  # t3: local build
         if actual['Config']['Image'] != expected:
@@ -427,24 +389,24 @@ def verify_payload(payload, work, versions, validated=None):
         services = json.loads((payload / 'deployment.json').read_text())['services']
         if (restored / 'state' / state.HINDSIGHT_DATA / 'PG_VERSION').is_file():
             hindsight_db_check(services['hindsight']['image'], restored / 'state')
-        if manifest.get('schema_version') == 2 and 'twenty/ENABLED' in manifest['files']:
+        if state.REDIS_DUMP in manifest['files']:
             run(['docker', 'run', '--rm', '--network', 'none', '--read-only', '--user', '999:999',
                  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
                  '--mount', f'type=bind,source={restored / "state" / state.REDIS_DATA},target=/data,readonly',
-                 '--entrypoint', 'redis-check-rdb', services['twenty-redis']['image'], '/data/dump.rdb'])
+                 '--entrypoint', 'redis-check-rdb', TWENTY_REDIS_IMAGE, '/data/dump.rdb'])
     return manifest
 
 
-def make_image(tag, payload, versions):
+def make_image(tag, payload):
     require_disk_headroom(payload, 2 * sum(path.stat().st_size for path in payload.iterdir()))
     holder = 'nixos-recovery-holder-' + uuid.uuid4().hex
     try:
-        run(['docker', 'create', '--name', holder, '--network', 'none', versions['hermes']['image']])
+        run(['docker', 'create', '--name', holder, '--network', 'none', HOLDER_IMAGE])
         # docker commit excludes mounted volumes: the archive is explicitly copied into a NEW
         # holder's unmounted writable layer, never committed from a live application container.
         run(['docker', 'cp', str(payload), holder + ':/opt/nix-recovery'])
         run(['docker', 'commit', '--change', 'USER root', '--change',
-             'ENTRYPOINT ["/opt/hermes/.venv/bin/python","/opt/nix-recovery/full_restore.py"]',
+             'ENTRYPOINT ["/usr/local/bin/python3","-I","/opt/nix-recovery/full_restore.py"]',
              '--change', 'CMD ["verify"]', '--change', 'LABEL org.its-nix.recovery=true', holder, tag])
     finally:
         run(['docker', 'rm', '-v', holder])
@@ -516,11 +478,8 @@ def build(args):
                 model = deployment_model(root, versions, deployed_source)
                 (payload / 'deployment.json').write_text(json.dumps(model))
                 with tempfile.TemporaryDirectory(prefix='pg-', dir=work) as pg_work:
-                    databases = {'nixos-hindsight': state.HINDSIGHT_DATA}
-                    if crm_enabled(root):
-                        databases['nixos-twenty-db'] = state.TWENTY_DATA
-                    copies = {name: pg_backup(container, root / name, Path(pg_work) / container)
-                              for container, name in databases.items()}
+                    copies = {state.HINDSIGHT_DATA: pg_backup('nixos-hindsight', root / state.HINDSIGHT_DATA,
+                                                              Path(pg_work) / 'nixos-hindsight')}
                     files = state.snapshot(root, payload / 'snapshot.tar.gz', pg_copies=copies,
                                            check_space=lambda extra: require_disk_headroom(work, extra))
             require_disk_headroom(work)
@@ -534,7 +493,7 @@ def build(args):
                 shutil.copyfile(HERE / name, payload / name)
             validated = args.status / 'paperclip-validated.json'
             verify_payload(payload, work, versions, validated)
-            make_image(tag, payload, versions)
+            make_image(tag, payload)
             verify_image(tag)
             if hub:
                 require_private(args.image, hub.request)

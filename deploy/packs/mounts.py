@@ -8,7 +8,6 @@ import sys
 from build import tree
 
 ROOTS = {
-    'hermes': ['skills'],
     't3': ['.agents/skills', '.codex/skills', '.claude/skills', '.config/opencode/skills',
            '.config/opencode/skill', '.gemini/antigravity-cli/skills'],
 }
@@ -52,13 +51,12 @@ def missing(home, core, service):
             if name in names:
                 if name in found or tree(directory) != tree(core / name):
                     raise ValueError(f'Existing skill conflicts with locked copy: {name}')
-                if service == 't3' and relative != '.agents/skills':
+                if relative != '.agents/skills':
                     raise ValueError(f'Existing skill at another harness destination: {name}')
                 found.add(name)
-    root = 'skills/nixkit' if service == 'hermes' else '.agents/skills'
     result = []
     for name in sorted(names - found):
-        path = home / root / name
+        path = home / '.agents/skills' / name
         check_dir(home, path)
         # Docker leaves an empty mountpoint in the underlying home after detach.
         if path.exists() and any(path.iterdir()):
