@@ -61,14 +61,17 @@ Done by hand on 2026-12-19:
 - **Mac gateway (H36):** removed.
 - **Credentials:** the Hermes T3 sessions are revoked.
 - **Container and images:** deleted.
-- **Hermes state:** deleted from the host right after this change deploys. Its final copies are in the backups of 2026-12-17 and 2026-12-19.
+- **Hermes state:** deleted from the host at about 21:30 UTC, after #216 deployed healthy at `e297430`. That covered the `hermes/` state folder (927 MB), the old `hermes-versions` file and the legacy Docker volume (209 MB). Its final copies are in the backups of 2026-12-17 and 2026-12-19.
+- **Hindsight banks:** the Hermes banks `lnx` and `venture-demo` are deleted on the founder's word ("they learned nothing"). Only `company` remains.
+- **Disk:** the old T3 v0.1.11 image and two local backup images are deleted with the founder's approval. The disk went from 81% to 75%, then 74% after the Hermes deletion.
+- **Backup:** after #215, the 2026-12-19 backup published `liornis/nixos-recovery:20261219T160907046297Z` with 68,856 entries.
 
 Left in M3:
 
-- **After merge:** the first deploy and the next nightly backup succeed, then the founder deletes `hermes/` on the host. One restore of the next image is verified (plan N3).
+- **After merge:** the first deploy succeeded. Still to check: the next nightly backup publishes without `hermes/`, and one restore of that image is verified (plan N3).
 - **Founder, by hand:** reset the Hermes Discord bot token, delete the Google "Nix Hermes" app grant, and possibly a Copilot authorization that Hermes used.
 - **Input files:** remove `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/` in one change that also drops them from `native_inputs()`. An operator then records the new `native_inputs()` in `/srv/nix-clean/installed-inputs.json` before that change deploys. After that, `hermes` can leave `RUNTIMES`.
-- **Old Hermes data outside the state root:** the legacy Docker volume named in `deploy/hetzner/inventory.json`, and the old Hermes profile banks in Hindsight. Both wait for a founder decision.
+- **Deploy SSH timeouts:** GitHub runners sometimes time out when connecting to the server's SSH port. This happened three times on 2026-12-19, and a re-run worked each time. Find the cause, or add a retry.
 - **Venture doctrine:** the audit keeps the business doctrine of `skills/venture-lead/DOCTRINE.md`, but its verbs are Hermes Kanban. It is removed with Hermes and can be rewritten for T3 from Git at `ef32819`.
 - **Twenty:** waits for the founder's CRM decision (see [Open questions](#open-questions)).
 
