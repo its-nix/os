@@ -120,13 +120,25 @@ const Standing = Schema.Struct({
   at: Schema.Literals(["merged", "closed", "failing", "rejected", "approval", "updated", "pending"]),
   detail: Schema.String,
 });
+type Check = { name?: string; context?: string; workflowName?: string; status?: string; state?: string; conclusion?: string; detailsUrl?: string };
+// GitHub lists checks from every CI run of the head, so a failure that a later run replaced is
+// still listed, and a later run may not have created that job yet. Keep, for each workflow, only
+// the checks of its newest run. Checks with no Actions run or no workflow name are all kept.
+const isFailure = (c: Check) => /^(FAILURE|ERROR|TIMED_OUT|STARTUP_FAILURE|ACTION_REQUIRED)$/.test(c.conclusion || c.state || "");
+const newest = (all: Check[]) => {
+  const runOf = (c: Check) => (c.workflowName ? Number(c.detailsUrl?.match(/\/actions\/runs\/(\d+)/)?.[1] ?? 0) : 0);
+  const top = new Map<string, number>();
+  for (const c of all) top.set(c.workflowName ?? "", Math.max(top.get(c.workflowName ?? "") ?? 0, runOf(c)));
+  return all.filter((c) => runOf(c) === 0 || runOf(c) === top.get(c.workflowName ?? ""));
+};
 const standing = async (url: string) => {
   const pr = JSON.parse(await run(["pr", "view", url, "--json", "state,mergeStateStatus,statusCheckRollup"]));
   if (pr.state === "MERGED") return { at: "merged" as const, detail: "" };
   if (pr.state === "CLOSED") return { at: "closed" as const, detail: "" };
-  const checks: { name?: string; context?: string; status?: string; state?: string; conclusion?: string; detailsUrl?: string }[] = pr.statusCheckRollup;
-  const failed = checks.filter((c) => /^(FAILURE|ERROR|TIMED_OUT|STARTUP_FAILURE|ACTION_REQUIRED)$/.test(c.conclusion || c.state || ""));
-  for (const id of new Set(failed.map((c) => c.detailsUrl?.match(/\/runs\/(\d+)/)?.[1]).filter(Boolean))) {
+  const checks = newest(pr.statusCheckRollup);
+  const failed = checks.filter(isFailure);
+  // A founder rejection counts in any run, newest or not, so a later run never hides it.
+  for (const id of new Set(pr.statusCheckRollup.filter(isFailure).map((c: Check) => c.detailsUrl?.match(/\/runs\/(\d+)/)?.[1]).filter(Boolean))) {
     const reviews = JSON.parse(await run(["api", `repos/${url.split("/").slice(3, 5).join("/")}/actions/runs/${id}/approvals`]));
     if (reviews.some((review: { state: string }) => review.state === "rejected")) return { at: "rejected" as const, detail: "" };
   }
