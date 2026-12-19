@@ -6,7 +6,7 @@ walls of agent text. Output is deterministic: same input, same bytes. Nothing he
 
 | Report | Entry point | Input |
 | --- | --- | --- |
-| Daily digest page | `python3 -m automation.reports digest --report R.json --out D.html`, or `digest.py --html` | `nix.show-me.digest/v1` JSON |
+| Daily digest page | `python3 -m automation.reports digest --report R.json --out D.html` | `nix.show-me.digest/v1` JSON |
 | PR change map | `python3 -m automation.reports pr --compare C.json --checks K.json [--pr P.json] [--risk TIER] --out M.html` | raw `gh api` JSON |
 
 `--out -` prints to stdout. Library use: `render_digest(report)` and `build_change_map(compare, checks, pr)`
@@ -20,9 +20,8 @@ are pure functions returning one HTML string.
 * Links are emitted only for `https://github.com/...` URLs; anything else is inert text.
 * A `Content-Security-Policy` meta (`default-src 'none'; style-src 'unsafe-inline'; img-src data:`) and
   `noindex` ship in every page, so even a missed escape could not run script or load a resource.
-* Report files are written atomically with private (0600) permissions; `digest.py --html` refuses stdout, its own
-  snapshot and lock, and any existing file that is not a Show Me page.
-* Reports contain only facts the digest already prints (counts, venture ids, task ids). No tokens, no hosts.
+* Report files are written atomically with private (0600) permissions.
+* Reports contain only counts, venture ids and task ids. No tokens, no hosts.
 
 ## Digest contract: `nix.show-me.digest/v1`
 
@@ -50,7 +49,7 @@ Fixture: `tests/fixtures/reports/digest-report.json`.
 }
 ```
 
-`digest.py` fills everything except `factory`. Attention rules: any positive `blocked`, `stalled`, `declined`
+The retired Hermes `digest.py` filled everything except `factory`; nothing produces this report today. Attention rules: any positive `blocked`, `stalled`, `declined`
 is a warning, `incidents` > 0 is action-needed, `oldest_hours` > 24 is a warning, a revenue-blocking decision
 or a health flag is action-needed. Chips always carry a glyph and a word, never colour alone.
 
@@ -81,5 +80,5 @@ gh api repos/OWNER/REPO/pulls/NUMBER                                     > pull.
 ## Tests
 
 `tests/test_reports.py` holds snapshot tests (`tests/fixtures/reports/*.expected.html`), a malicious-title escaping
-test, a tag/attribute allowlist audit of every rendered page, and the `digest.py --html` wiring. After an intended
+test, and a tag/attribute allowlist audit of every rendered page. After an intended
 visual change run `UPDATE_SNAPSHOTS=1 python3 -m unittest tests.test_reports` and review the fixture diff.

@@ -16,8 +16,8 @@ unknown or malformed values render as "unavailable" rather than failing):
     factory       optional "how is the factory doing" block (the ledger report maps onto it):
                   title, window, series[] {label, values[], unit}, bars[] {label, value, unit}
 
-skills/company-ops/scripts/digest.py emits everything except `factory`; the session/outcome
-ledger report is adapted into `factory` by whoever calls the renderer (see automation/reports/README.md).
+The retired Hermes digest filled everything except `factory`; the session/outcome ledger report
+is adapted into `factory` by whoever calls the renderer (see automation/reports/README.md).
 """
 
 from .common import chip, clip, esc, fmt, hbar, is_num, page, pair_bar, signed, sparkline, when, worst

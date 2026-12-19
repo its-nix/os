@@ -62,7 +62,7 @@ Bases is an optional Obsidian core-plugin view over canonical Markdown propertie
 
 ## Upstream assessment and reuse boundary
 
-Reviewed upstream: [kepano/obsidian-skills at 3ccff5338ea700537839b21900aa5358a0402c98](https://github.com/kepano/obsidian-skills/tree/3ccff5338ea700537839b21900aa5358a0402c98). The assessed `obsidian-markdown` and `obsidian-bases` instruction closures contain six documentation files, no packaged executables. Static Agent Skills format compatibility is not an installed Hermes safety or rendering test. Upstream commit signature was not independently verified because its signing key was unavailable.
+Reviewed upstream: [kepano/obsidian-skills at 3ccff5338ea700537839b21900aa5358a0402c98](https://github.com/kepano/obsidian-skills/tree/3ccff5338ea700537839b21900aa5358a0402c98). The assessed `obsidian-markdown` and `obsidian-bases` instruction closures contain six documentation files, no packaged executables. Static Agent Skills format compatibility is not an installed agent safety or rendering test. Upstream commit signature was not independently verified because its signing key was unavailable.
 
 [The pinned MIT license](https://github.com/kepano/obsidian-skills/blob/3ccff5338ea700537839b21900aa5358a0402c98/LICENSE) permits adaptation/commercial reuse with notice preservation: `Copyright (c) 2026 Steph Ango (@kepano)`. If substantial upstream text is later copied, include the complete copyright, permission, and warranty notice inside the distributed payload, plus per-file provenance and a new immutable digest. A source link alone is not that notice. No substantial upstream text is included here.
 

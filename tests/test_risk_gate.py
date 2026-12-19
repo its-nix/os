@@ -1,6 +1,5 @@
-"""Risk-tiered change gate: classifier, PR body checker, CLI and post-merge sampling."""
+"""Risk-tiered change gate: classifier, PR body checker and CLI."""
 
-from datetime import UTC, datetime, timedelta
 import importlib.util
 import json
 import os
@@ -9,12 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 RISK = ROOT / 'automation/risk'
 FIXTURES = json.loads((ROOT / 'tests/fixtures/risk/cases.json').read_text(encoding='utf-8'))
-SCRIPTS = ROOT / 'skills/company-ops/scripts'
 
 
 def load(name, path):
@@ -359,74 +356,6 @@ class WorkflowStepTests(unittest.TestCase):
         self.assertEqual(classify.GATE_FAILED, run.returncode, run.stdout + run.stderr)
         self.assertIn('`deploy-recovery` (high)', summary)
         self.assertEqual('tier=high\n', output)
-
-
-class SamplingTests(unittest.TestCase):
-    NOW = datetime(2026, 11, 30, 8, tzinfo=UTC)
-
-    @classmethod
-    def setUpClass(cls):
-        health = load('health', SCRIPTS / 'health.py')
-        with patch.dict(sys.modules, {'health': health}):
-            cls.digest = load('digest', SCRIPTS / 'digest.py')
-
-    def row(self, number, hours, high=None, **extra):
-        rollup = [{'__typename': 'CheckRun', 'name': 'verify', 'conclusion': 'SUCCESS'},
-                  {'__typename': 'StatusContext', 'context': 'other', 'state': 'SUCCESS'}]
-        if high is not None:
-            rollup.append({'__typename': 'CheckRun', 'name': 'high-stakes', 'conclusion': 'SUCCESS' if high else 'SKIPPED'})
-        return {'number': number, 'mergedAt': (self.NOW - timedelta(hours=hours)).isoformat(),
-                'statusCheckRollup': rollup, **extra}
-
-    def test_lists_high_tier_merges_in_window_oldest_first(self):
-        since = self.NOW - timedelta(days=1)
-        rows = [self.row(9, 1, high=True), self.row(7, 20, high=True), self.row(8, 2, high=False),
-                self.row(6, 30, high=True), self.row(5, 3), self.row(4, 4, risk_tier='high', statusCheckRollup=None)]
-        self.assertEqual([7, 4, 9], self.digest.high_stakes_merges(rows, since, self.NOW))
-        self.assertEqual('High-stakes merges to sample · #7, #4, #9',
-                         self.digest.high_stakes_line(self.digest.high_stakes_merges(rows, since, self.NOW)))
-
-    def test_unavailable_or_empty_data_adds_no_line(self):
-        since = self.NOW - timedelta(days=1)
-        for rows in (None, {}, [{'number': 'x', 'mergedAt': self.NOW.isoformat()}], [{'number': 1}]):
-            self.assertIsNone(self.digest.high_stakes_merges(rows, since, self.NOW))
-        self.assertEqual([], self.digest.high_stakes_merges([self.row(1, 1, high=False)], since, self.NOW))
-        self.assertIsNone(self.digest.high_stakes_line(None))
-        self.assertIsNone(self.digest.high_stakes_line([]))
-        with patch.object(self.digest, 'command_json', return_value=[self.row(n, 1, high=True) for n in range(100)]):
-            self.assertIsNone(self.digest.high_stakes_prs('its-nix/os', since, self.NOW))  # truncated: unknown
-        self.assertIsNone(self.digest.high_stakes_prs('not a repo', since, self.NOW))
-
-
-class DigestWiringTests(unittest.TestCase):
-    NOW = datetime(2026, 11, 24, 8, tzinfo=UTC)
-
-    def run_digest(self, gh_rows):
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            manifest = home / 'ventures/demo/manifest.json'
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(json.dumps({'id': 'demo', 'board': 'demo', 'lifecycle': 'operating',
-                                            'integrations': {'crm': {'enabled': False}, 'github_repo': 'fixture/sample'}}))
-            gh = home / 'gh'
-            gh.write_text(f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(gh_rows)}'\n")
-            gh.chmod(0o755)
-            env = {**os.environ, 'HERMES_HOME': str(home), 'HERMES_BIN': '/missing-hermes',
-                   'PATH': f'{home}{os.pathsep}{os.environ["PATH"]}'}
-            run = subprocess.run([sys.executable, str(SCRIPTS / 'digest.py'), '--at', self.NOW.isoformat(), '--preview'],
-                                 env=env, capture_output=True, text=True)
-            self.assertEqual(0, run.returncode, run.stderr)
-            return run.stdout
-
-    def test_digest_names_high_stakes_merges_only_when_known(self):
-        merged = (self.NOW - timedelta(hours=1)).isoformat()
-        marker = [{'name': 'high-stakes', 'conclusion': 'SUCCESS'}]
-        text = self.run_digest([{'number': 12, 'mergedAt': merged, 'statusCheckRollup': marker},
-                                {'number': 13, 'mergedAt': merged, 'statusCheckRollup': []}])
-        self.assertIn('High-stakes merges to sample · #12\n', text)
-        plain = self.run_digest([{'number': 12, 'mergedAt': merged}])
-        self.assertNotIn('High-stakes', plain)
-        self.assertIn('| Merged PRs | 1 |', plain)
 
 
 if __name__ == '__main__':

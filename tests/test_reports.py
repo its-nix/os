@@ -1,8 +1,7 @@
-"""Show Me reports: snapshot, escaping, determinism and digest wiring tests (stdlib only)."""
+"""Show Me reports: snapshot, escaping and determinism tests (stdlib only)."""
 
 import copy
 from html.parser import HTMLParser
-from datetime import datetime, timedelta, UTC
 import json
 import os
 from pathlib import Path
@@ -17,8 +16,6 @@ from automation.reports import change_map, common, digest_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/fixtures/reports'
-DIGEST_SCRIPT = ROOT / 'skills/company-ops/scripts/digest.py'
-NOW = datetime(2026, 11, 24, 8, tzinfo=UTC)
 EVIL = '<script>alert(1)</script><img src=x onerror=alert(2)>"\'&'
 
 
@@ -380,126 +377,6 @@ class CommandLineTests(unittest.TestCase):
             self.assertFalse((Path(directory) / 'o.html').exists())
             missing = self.run_cli('digest', '--report', str(Path(directory) / 'none.json'), '--out', '-')
             self.assertEqual(2, missing.returncode)
-
-
-class DigestHtmlWiringTests(SafetyMixin, unittest.TestCase):
-    def setUp(self):
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        self.home = Path(td.name)
-        self.write('ventures/demo/manifest.json', {
-            'id': 'demo', 'board': 'demo', 'lifecycle': 'operating',
-            'integrations': {'crm': {'enabled': False}}, 'outcome_metrics': {'revenue': 12}})
-        self.write('ventures/demo/actions/sale.json', {
-            'action_id': 'sale', 'status': 'awaiting-founder', 'revenue_blocking': True,
-            'requested_at': (NOW - timedelta(hours=5)).isoformat()})
-        self.write('nix/health.json', {'backup_last_success': (NOW - timedelta(hours=100)).isoformat(),
-                                       'deployed_at': NOW.isoformat(), 'deployed_revision': 'a' * 40})
-        self.write('founder-digest.json', {'at': (NOW - timedelta(days=1)).isoformat(),
-                                           'ventures': {'demo': {'revenue': 2}}, 'health': {'incidents': 0}})
-
-    def write(self, relative, data):
-        path = self.home / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data))
-
-    def digest(self, *args, script=DIGEST_SCRIPT):
-        env = dict(os.environ, HERMES_HOME=str(self.home), HERMES_BIN='/missing-hermes', TWENTY_API_KEY='unused')
-        return subprocess.run([sys.executable, str(script), '--at', NOW.isoformat(), *args], env=env,
-                              capture_output=True, text=True)
-
-    def test_html_is_optional_and_discord_text_is_unchanged(self):
-        plain = self.digest('--preview')
-        out = self.home / 'out/digest.html'
-        with_html = self.digest('--preview', '--html', str(out))
-        self.assertEqual(0, with_html.returncode, with_html.stderr)
-        self.assertEqual(plain.stdout, with_html.stdout)
-        html = out.read_text()
-        self.assert_self_contained(html)
-        for expected in ('demo', 'Revenue', 'Revenue blocker', 'Recovery backup stale', 'aaaaaaaaaaaa', '+10'):
-            self.assertIn(expected, html)
-        self.assertFalse((self.home / 'out/.report-').exists())
-        self.assertEqual(plain.stdout, self.digest('--preview').stdout)
-
-    def test_html_refuses_to_clobber_state_lock_stdout_or_other_files(self):
-        state = self.home / 'founder-digest.json'
-        lock = self.home / 'founder-digest.lock'
-        lock.write_text('lock')
-        other = self.home / 'nix/health.json'
-        link = self.home / 'link.html'
-        link.symlink_to(state)
-        before = {path: path.read_bytes() for path in (state, lock, other)}
-        plain = self.digest('--preview')
-        for target in (state, lock, other, link, self.home / 'nix', '-'):
-            for flags in (('--preview',), ()):
-                result = self.digest(*flags, '--html', str(target))
-                self.assertEqual(2, result.returncode, (target, result.stderr))
-                self.assertIn('--html', result.stderr)
-                self.assertEqual('', result.stdout)  # refused before anything ran or printed
-        self.assertEqual(before, {path: path.read_bytes() for path in before})
-        self.assertEqual(plain.stdout, self.digest('--preview').stdout)
-        unrelated = self.home / 'unrelated.html'
-        unrelated.write_text('<!DOCTYPE html><html><body>nix-show-me-report</body></html>')
-        result = self.digest('--preview', '--html', str(unrelated))
-        self.assertEqual((2, '<!DOCTYPE html><html><body>nix-show-me-report</body></html>'),
-                         (result.returncode, unrelated.read_text()))
-        if hasattr(os, 'mkfifo'):  # must be refused without ever opening (and blocking on) it
-            fifo = self.home / 'pipe.html'
-            os.mkfifo(fifo)
-            result = subprocess.run([sys.executable, str(DIGEST_SCRIPT), '--at', NOW.isoformat(), '--preview',
-                                     '--html', str(fifo)], env=dict(os.environ, HERMES_HOME=str(self.home)),
-                                    capture_output=True, text=True, timeout=20)
-            self.assertEqual(2, result.returncode)
-            self.assertIn('regular file', result.stderr)
-        # an earlier report may be replaced; the page never lands on stdout
-        report = self.home / 'out.html'
-        self.assertEqual(0, self.digest('--preview', '--html', str(report)).returncode)
-        again = self.digest('--preview', '--html', str(report))
-        self.assertEqual((0, plain.stdout), (again.returncode, again.stdout))
-        self.assertNotIn('<!doctype', again.stdout)
-
-    def test_new_destination_appearing_during_collection_survives(self):
-        module = load_digest_module()
-        target = self.home / 'later.html'
-        expected = module.html_target(str(target), self.home / 'founder-digest.json')
-        target.write_text('another writer')
-        with self.assertRaises(FileExistsError):
-            module.write_html({'schema': digest_report.SCHEMA}, target, expected)
-        self.assertEqual('another writer', target.read_text())
-
-    def test_report_matches_renderer_contract(self):
-        self.assertEqual(digest_report.SCHEMA, load_digest_module().REPORT_SCHEMA)
-
-    def test_without_html_flag_nothing_is_written_and_state_still_advances(self):
-        before = (self.home / 'founder-digest.json').read_text()
-        result = self.digest()
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNotEqual(before, (self.home / 'founder-digest.json').read_text())
-        self.assertEqual([], list(self.home.glob('**/*.html')))
-
-    def test_installed_copy_reports_missing_renderer_but_keeps_text(self):
-        installed = self.home / 'scripts/nix-os'
-        installed.mkdir(parents=True)
-        for name in ('digest.py', 'health.py'):
-            (installed / name).write_text((ROOT / 'skills/company-ops/scripts' / name).read_text())
-        plain = self.digest('--preview', script=installed / 'digest.py')
-        result = self.digest('--preview', '--html', str(self.home / 'x.html'), script=installed / 'digest.py')
-        self.assertEqual(1, result.returncode)
-        self.assertEqual(plain.stdout, result.stdout)
-        self.assertIn('HTML report not written', result.stderr)
-        self.assertFalse((self.home / 'x.html').exists())
-
-
-def load_digest_module():
-    import importlib.util
-    sys.path.insert(0, str(ROOT / 'skills/company-ops/scripts'))
-    try:
-        spec = importlib.util.spec_from_file_location('digest_for_reports', DIGEST_SCRIPT)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(ROOT / 'skills/company-ops/scripts'))
-    return module
 
 
 if __name__ == '__main__':

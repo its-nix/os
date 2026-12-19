@@ -9,7 +9,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 - **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/knowledgebase` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. On 2026-12-19 the founder stopped Hermes and the Twenty CRM by hand, with their restart policy set to `no`. T3 and Hindsight keep running. See [M3 progress](#m3-progress).
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. On 2026-12-19 the founder stopped Hermes and the Twenty CRM by hand, with their restart policy set to `no`. T3 and Hindsight keep running. See [M3 progress](#m3-progress). The same day the founder ordered Hermes removed completely: its container and images are deleted, and its code is removed by the change in [M3 progress](#m3-progress).
 
 ## Done
 
@@ -44,20 +44,32 @@ Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions
 
 ## M3 progress
 
-The founder stopped Hermes on 2026-12-19, ahead of the 7 clean days in gate A3, and stopped Twenty the same day.
+The founder stopped Hermes on 2026-12-19, ahead of the 7 clean days in gate A3, and stopped Twenty the same day. Later that day the founder ordered everything related to Hermes removed now.
 
-Done in the branch `refactor/m3-remove-hermes-deploy` (not merged yet):
+Merged in #215 (`ef32819`): the deploy no longer starts, configures, checks or writes to Hermes or Twenty. It still stops a running Twenty or Paperclip container, never removes one, and leaves `twenty/` on disk. The nightly backup needs only T3 and Hindsight, and its holder image is the official Python image, pinned by digest.
 
-- The deploy no longer starts, configures, checks or writes to Hermes or Twenty. Their Compose services, the Hermes-to-T3 token (`deploy/t3/hermes_token.py`), the Hermes Hindsight plugin setup, the redaction probe, the personal profile, the skill and gate copies and the KB test in Hermes are gone, with their tests. It still stops a running Twenty or Paperclip container, never removes one, and leaves `hermes/` and `twenty/` on disk untouched.
-- The nightly backup needs only T3 and Hindsight. Its holder image is the official Python image, pinned by digest. Hermes and Twenty state is captured as plain files, and every capture still requires the Hermes state until A3.
+Done in the branch `refactor/m3-remove-hermes-code` (not merged yet):
+
+- Hermes code, config, tests and docs are removed: `deploy/hermes/`, the Hermes pin, `deploy/events/`, `profiles/`, `config/`, `nix-os.yaml`, `bootstrap.sh`, the scout, monitoring, control-plane and Hermes recovery code, the Hermes-only skills and their tests, the Hermes CI steps and the Hermes-only docs. Old docs and skills stay readable in Git at `ef32819`.
+- The nightly backup no longer captures `hermes/` and no longer requires `hermes/config.yaml`. It requires T3's home instead. The readback no longer counts Hermes rows.
+- Older backup images still restore: each runs its own embedded restore code. The restore steps in [DOCKERHUB-RECOVERY](../DOCKERHUB-RECOVERY.md) now remove an old image's Hermes service before `compose up`.
+- `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/{lead,engineer,reviewer}.md` stay unchanged, although nothing reads them except the input hash. `native_inputs()` in `scripts/deploy-os.py` hashes them, and the host's `installed-inputs.json` holds the old hash, so any change makes every deploy refuse. `hermes` also stays in `RUNTIMES`, because the host's `versions.json` keeps its `hermes` key until the first healthy deploy rewrites it.
+
+Done by hand on 2026-12-19:
+
+- **E4 export:** count check on 2026-12-19: 0 open Kanban cards — only 4 done cards on the demo and test boards; the venture registry held only the test ventures demo and acmetest20261126, so nothing was exported.
+- **Mac gateway (H36):** removed.
+- **Credentials:** the Hermes T3 sessions are revoked.
+- **Container and images:** deleted.
+- **Hermes state:** deleted from the host right after this change deploys. Its final copies are in the backups of 2026-12-17 and 2026-12-19.
 
 Left in M3:
 
-- **After merge:** the first deploy and the next nightly backup succeed, and one restore of the rebased image is verified (plan N3). Until the merge, the backup refuses, because it expects Hermes and Twenty to run.
-- **E4 export:** open Hermes Kanban cards to issues, and the venture registry, with a count check. It reads the stopped Hermes state directly or from a restore.
-- **Credentials:** revoke every Hermes-held credential, from the inventory in the private register, including the T3 bearers the deploy minted for Hermes. They expire 30 days after each was minted.
-- **Mac gateway (H36):** stop the idle Hermes gateway on the founder's Mac.
-- **Delete Hermes state** after a verified restore of its final backup (A3). In the same change, remove the Hermes check in `require_state` (`automation/recovery/full_restore.py`), the Hermes pin in `deploy/versions.json`, `deploy/hermes/` and the Hermes-only docs, runbooks and skills. `scripts/prepare-clean-os.py` still prepares Hermes; it is a hashed native input, so changing it needs a host input refresh.
+- **After merge:** the first deploy and the next nightly backup succeed, then the founder deletes `hermes/` on the host. One restore of the next image is verified (plan N3).
+- **Founder, by hand:** reset the Hermes Discord bot token, delete the Google "Nix Hermes" app grant, and possibly a Copilot authorization that Hermes used.
+- **Input files:** remove `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/` in one change that also drops them from `native_inputs()`. An operator then records the new `native_inputs()` in `/srv/nix-clean/installed-inputs.json` before that change deploys. After that, `hermes` can leave `RUNTIMES`.
+- **Old Hermes data outside the state root:** the legacy Docker volume named in `deploy/hetzner/inventory.json`, and the old Hermes profile banks in Hindsight. Both wait for a founder decision.
+- **Venture doctrine:** the audit keeps the business doctrine of `skills/venture-lead/DOCTRINE.md`, but its verbs are Hermes Kanban. It is removed with Hermes and can be rewritten for T3 from Git at `ef32819`.
 - **Twenty:** waits for the founder's CRM decision (see [Open questions](#open-questions)).
 
 ## M1 slice results
@@ -137,6 +149,7 @@ Engineering calls made without escalation.
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-19 | **Founder:** remove everything related to Hermes now | Supersedes the A3 wait below. The code, config, tests and docs go in one change. The state is deleted after that change deploys; its final copies are in the backups of 2026-12-17 and 2026-12-19, which restore with their own embedded code |
 | 2026-12-19 | **Founder:** stop Hermes now, ahead of the 7 clean days in A3 | The founder chose to remove Hermes now. The container was stopped by hand with restart policy `no`. Its state stays on disk and in backups until a verified restore of its final backup (A3) |
 | 2026-12-19 | **Founder:** stop Twenty too, and the deploy no longer starts it. Its state stays on disk | Whether and where a CRM belongs in the new Nix OS is decided later. Keeping the files keeps that choice open |
 | 2026-12-19 | Hermes and Twenty state is captured as plain files, without their containers | Both are stopped, so a file copy is consistent. The final Hermes state stays in every backup until A3, and the capture refuses while Twenty runs |

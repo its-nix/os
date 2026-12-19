@@ -29,7 +29,7 @@ cookies.txt
 *.crt
 *.cer
 
-# Hermes runtime and personal state
+# Runtime and personal state
 profile.yaml
 **/profile.yaml
 state.db
@@ -56,8 +56,6 @@ checkpoints/
 **/checkpoints/
 backups/
 **/backups/
-hermes-scouts/
-**/hermes-scouts/
 cron/
 **/cron/
 kanban.db

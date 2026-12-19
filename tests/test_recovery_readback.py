@@ -107,7 +107,7 @@ class ReadbackTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.root = self.tmp / 'live'
-        for name, text in {'hermes/config.yaml': 'x', 'twenty/ENABLED': '', 'twenty/db.env': 'x', 'twenty/server.env': 'x',
+        for name, text in {'notes/config.yaml': 'x', 'twenty/ENABLED': '', 'twenty/db.env': 'x', 'twenty/server.env': 'x',
                            'twenty/db/PG_VERSION': '16', 'twenty/redis/dump.rdb': 'REDIS',
                            'twenty/redis/appendonlydir/appendonly.aof.1.base.rdb': 'REDIS',
                            'hindsight/.pg0/instances/hindsight/data/PG_VERSION': '18',
@@ -115,7 +115,7 @@ class ReadbackTests(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(text)
         database(self.root / 't3/home/.t3/userdata/statev2.sqlite', 'orchestration_v2_projection_threads', 3)
-        database(self.root / 'hermes/sessions', 'messages', 100)  # no .db suffix: found by its header
+        database(self.root / 'notes/sessions', 'messages', 100)  # no .db suffix: found by its header
         self.work = self.tmp / 'work'
         self.work.mkdir()
         for target, replacement in ((readback, {'postgres_rows': fake_postgres}),
@@ -129,9 +129,9 @@ class ReadbackTests(unittest.TestCase):
 
     def test_counts_rows_by_header_and_only_what_capture_keeps(self):
         report = self.count()
-        self.assertEqual(report['databases']['hermes/sessions'], {'messages': 100})
+        self.assertEqual(report['databases']['notes/sessions'], {'messages': 100})
         self.assertEqual(report['databases']['postgres:twenty']['workspace_a.person'], 7)
-        self.assertEqual(report['files']['hermes'], 2)  # config.yaml and the database, no -wal or -shm
+        self.assertEqual(report['files']['notes'], 2)  # config.yaml and the database, no -wal or -shm
         self.assertNotIn('todoist', report['files'])
         self.assertEqual(report['files']['t3'], 1)  # the work clone is rebuildable
         self.assertEqual(report['files']['twenty'], 5)  # PostgreSQL's own files are counted as rows instead
@@ -156,11 +156,11 @@ class ReadbackTests(unittest.TestCase):
         self.assertTrue((restored / 'twenty/redis/appendonlydir').is_dir())
         before, after = self.count(), self.count(restored)
         self.assertEqual(readback.compare(before, after), [])
-        with closing(sqlite3.connect(restored / 'hermes/sessions')) as conn:
+        with closing(sqlite3.connect(restored / 'notes/sessions')) as conn:
             conn.execute('DELETE FROM messages WHERE id = 0')
             conn.commit()
         self.assertEqual(readback.compare(before, self.count(restored)),
-                         ['hermes/sessions: messages has 99 rows, expected 100'])
+                         ['notes/sessions: messages has 99 rows, expected 100'])
 
     def test_compare_reports_every_kind_of_loss(self):
         good = self.count()
@@ -170,11 +170,11 @@ class ReadbackTests(unittest.TestCase):
             edit(report)
             return readback.compare(good, report)
         for edit, message in (
-                (lambda r: r['databases'].pop('hermes/sessions'), 'hermes/sessions: database is missing'),
-                (lambda r: r['databases']['hermes/sessions'].pop('messages'), 'messages is missing'),
-                (lambda r: r['databases']['hermes/sessions'].update(extra=1), 'extra is unexpected'),
+                (lambda r: r['databases'].pop('notes/sessions'), 'notes/sessions: database is missing'),
+                (lambda r: r['databases']['notes/sessions'].pop('messages'), 'messages is missing'),
+                (lambda r: r['databases']['notes/sessions'].update(extra=1), 'extra is unexpected'),
                 (lambda r: r['databases'].update(other={}), 'other: database is unexpected'),
-                (lambda r: r['files'].pop('hermes'), 'files in hermes: 0, expected 2'),
+                (lambda r: r['files'].pop('notes'), 'files in notes: 0, expected 2'),
                 (lambda r: r['databases']['postgres:twenty'].update({'core.workspace': 0}), 'Twenty workspaces'),
                 (lambda r: r['databases'].pop('postgres:hindsight'), 'Hindsight banks'),
                 (lambda r: r['databases'].pop('t3/home/.t3/userdata/statev2.sqlite'), 'T3 threads'),
@@ -193,7 +193,7 @@ class ReadbackTests(unittest.TestCase):
         t3 = 't3/home/.t3/userdata/statev2.sqlite'
         for database, table, name in ((t3, 'projection_threads', 'T3 threads'),
                                       (t3, 'orchestration_v2_projection_threads', 'T3 threads'),
-                                      (t3, 'x_projection_threads', None), ('hermes/state.db', 'projection_threads', None),
+                                      (t3, 'x_projection_threads', None), ('notes/state.db', 'projection_threads', None),
                                       ('postgres:hindsight', 'public.banks', 'Hindsight banks'),
                                       ('postgres:twenty', 'public.banks', None),
                                       ('postgres:twenty', 'core.workspace', 'Twenty workspaces'),
@@ -205,26 +205,26 @@ class ReadbackTests(unittest.TestCase):
         older, live = self.count(), dict(self.count(), live=True)
         with self.assertRaisesRegex(Refusal, 'live report first'):
             readback.compare(older, live, drift=10)
-        live['databases']['hermes/sessions'].update(messages=104, new=1)
-        self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: new is missing'])
-        del live['databases']['hermes/sessions']['new']
+        live['databases']['notes/sessions'].update(messages=104, new=1)
+        self.assertEqual(readback.compare(live, older, drift=10), ['notes/sessions: new is missing'])
+        del live['databases']['notes/sessions']['new']
         self.assertEqual(readback.compare(live, older, drift=10), [])
-        live['databases']['hermes/sessions'].update(messages=10)  # rows deleted on the source since the capture
+        live['databases']['notes/sessions'].update(messages=10)  # rows deleted on the source since the capture
         self.assertEqual(readback.compare(live, older, drift=10), [])
         # A large table cannot hide a loss in a smaller one.
-        live['databases']['hermes/sessions'].update(messages=100000, notes=300)
-        older['databases']['hermes/sessions'].update(messages=99000, notes=200)
-        self.assertEqual(readback.compare(live, older, drift=10), ['hermes/sessions: notes has 200 rows, expected 300'])
+        live['databases']['notes/sessions'].update(messages=100000, notes=300)
+        older['databases']['notes/sessions'].update(messages=99000, notes=200)
+        self.assertEqual(readback.compare(live, older, drift=10), ['notes/sessions: notes has 200 rows, expected 300'])
         # A few rows may lag, but not in the tables where a few rows are everything.
-        live['databases']['hermes/sessions'].update(notes=5)
-        older['databases']['hermes/sessions'].update(notes=1)
+        live['databases']['notes/sessions'].update(notes=5)
+        older['databases']['notes/sessions'].update(notes=1)
         self.assertEqual(readback.compare(live, older, drift=10), [])
         older['databases']['postgres:hindsight']['public.banks'] = 1
         self.assertEqual(readback.compare(live, older, drift=10), ['postgres:hindsight: public.banks has 1 rows, expected 2'])
         older['databases']['postgres:hindsight']['public.memory_units'] = 0
         self.assertIn('memory_units has 0 rows, expected 40', '\n'.join(readback.compare(live, older, drift=50)))
-        older['files']['hermes'] = 1
-        self.assertIn('files in hermes: 1, expected 2', '\n'.join(readback.compare(live, older, drift=10)))
+        older['files']['notes'] = 1
+        self.assertIn('files in notes: 1, expected 2', '\n'.join(readback.compare(live, older, drift=10)))
         for value in ('-1', '51', 'x'):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 readback.main(['compare', 'a', 'b', '--drift-percent', value])
@@ -255,7 +255,7 @@ class ReadbackTests(unittest.TestCase):
             return fake_postgres(name)
         (self.root / readback.state.HINDSIGHT_DATA / 'postmaster.pid').write_text('1')
         paths = readback.state.durable_paths
-        vanishing = lambda *args, **kwargs: [*paths(*args, **kwargs), self.root / 'hermes/gone.tmp']
+        vanishing = lambda *args, **kwargs: [*paths(*args, **kwargs), self.root / 'notes/gone.tmp']
         with patch.object(readback.create, 'DEPLOY_LOCK', lock), patch.object(readback, 'postgres_rows', postgres), \
                 patch.object(readback.state, 'durable_paths', vanishing):
             report = self.count(live=True)
@@ -264,7 +264,7 @@ class ReadbackTests(unittest.TestCase):
                 self.count()
         self.assertEqual(held, [('hindsight', True), ('twenty', True)])
         self.assertTrue(report['live'])
-        self.assertEqual(report['files']['hermes'], 2)
+        self.assertEqual(report['files']['notes'], 2)
         (self.root / 'twenty/db/postmaster.pid').write_text('1')  # a Twenty started by hand
         with patch.object(readback.create, 'DEPLOY_LOCK', lock), \
                 self.assertRaisesRegex(Refusal, 'Twenty CRM must be stopped'):
@@ -276,7 +276,7 @@ class ReadbackTests(unittest.TestCase):
 
     def test_a_failed_database_copy_is_never_skipped(self):
         for failure, message in ((Refusal('no headroom'), 'no headroom'),
-                                 (PermissionError(), 'cannot read hermes/sessions: PermissionError'),
+                                 (PermissionError(), 'cannot read notes/sessions: PermissionError'),
                                  (FileNotFoundError(), 'scratch copy disappeared')):
             for live in (False, True):
                 with self.subTest(message, live=live), patch.object(readback.create, 'DEPLOY_LOCK', self.tmp / 'deploy.lock'), \
@@ -288,7 +288,7 @@ class ReadbackTests(unittest.TestCase):
         def tree():
             return {path: (path.lstat().st_mtime_ns, path.lstat().st_mode, path.is_file() and path.read_bytes())
                     for path in self.root.rglob('*')}
-        database = self.root / 'hermes/sessions'
+        database = self.root / 'notes/sessions'
         # The capture stores databases in DELETE mode. A cold capture can also hold a closed WAL database.
         for mode, header in (('WAL', b'\x02\x02'), ('DELETE', b'\x01\x01')):
             with self.subTest(mode):
@@ -300,8 +300,8 @@ class ReadbackTests(unittest.TestCase):
                 self.assertEqual(tree(), before)
 
     def test_an_unreadable_database_stops_the_count(self):
-        (self.root / 'hermes/bad.db').write_bytes(b'SQLite format 3\x00' + b'\xff' * 200)
-        with patch.object(readback.state.time, 'sleep'), self.assertRaisesRegex(Refusal, 'hermes/bad.db'):
+        (self.root / 'notes/bad.db').write_bytes(b'SQLite format 3\x00' + b'\xff' * 200)
+        with patch.object(readback.state.time, 'sleep'), self.assertRaisesRegex(Refusal, 'notes/bad.db'):
             self.count()
 
     def test_a_terminated_count_removes_its_copies_and_report(self):
@@ -332,12 +332,11 @@ class ReadbackTests(unittest.TestCase):
                 self.assertEqual(run('count', '--root', self.root, '--work', self.work, '--out', failed), 1)
             self.assertFalse(failed.exists())
             report = json.loads(b.read_text())
-            report['databases']['hermes/sessions']['messages'] = 1
+            report['databases']['notes/sessions']['messages'] = 1
             b.write_text(json.dumps(report))
             self.assertEqual(run('compare', a, b), 1)
         self.assertIn('messages has 1 rows, expected 100', err.getvalue())
         self.assertIn('T3 threads: expected 3, restored 3', printed.getvalue())
-        self.assertIn('Hermes rows: expected 100, restored 1', printed.getvalue())
 
 
 if __name__ == '__main__':

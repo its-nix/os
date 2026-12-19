@@ -151,7 +151,7 @@ class HetznerPolicyTest(unittest.TestCase):
             self.assertIn(item['disposition'], allowed, item['name'])
             self.assertTrue(item['verify'], item['name'])
         names = ' '.join(w['name'] for w in inventory['workloads'])
-        for needle in ('hermes', 'twenty', 'nixos-recovery', 'nixos-approval', 'Algua', 'nixvert', 'T3 repositories',
+        for needle in ('t3', 'twenty', 'nixos-recovery', 'nixos-approval', 'Algua', 'nixvert', 'T3 repositories',
                        'nixos-reviewer', 'Unleash'):
             self.assertIn(needle, names)
         deps = ' '.join(d['name'] for d in inventory['external_dependencies'])
@@ -161,7 +161,7 @@ class HetznerPolicyTest(unittest.TestCase):
             self.assertIn(credential['disposition'], allowed, credential['what'])
             self.assertTrue(credential['where'] and credential['moves'] and credential['verify'])
         credentials = ' '.join(c['what'] for c in inventory['credentials_by_reference'])
-        for required in ('DISCORD_BOT_TOKEN', 'Founder GitHub token', 'MCP_T3_API_KEY', 'TWENTY_API_KEY'):
+        for required in ('Founder GitHub token', 'Hindsight API key', 'CRM database and agent API key'):
             self.assertIn(required, credentials)
 
 

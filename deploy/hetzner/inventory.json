@@ -11,8 +11,8 @@
     "unchanged": "An external service the move does not touch; only re-verified from the new host"
   },
   "workloads": [
-    {"name": "nixos compose: hermes, t3, hindsight", "kind": "docker", "state": "/srv/nix-clean/{hermes,t3,hindsight} except the T3 paths below", "disposition": "move-recovery",
-     "verify": "healthy deploy, and the rehearsal readback (profiles, cron jobs, Kanban, T3 sessions, Hindsight banks) matches"},
+    {"name": "nixos compose: t3, hindsight", "kind": "docker", "state": "/srv/nix-clean/{t3,hindsight} except the T3 paths below", "disposition": "move-recovery",
+     "verify": "healthy deploy, and the rehearsal readback (T3 threads, Hindsight banks) matches"},
     {"name": "T3 repositories and worktrees", "kind": "state", "state": "/srv/nix-clean/t3/work, /srv/nix-clean/t3/home/.t3/worktrees (excluded from recovery images)", "disposition": "move-host",
      "verify": "before the final capture, every worktree is clean or its work is pushed to a branch; repositories re-clone from GitHub on the new host"},
     {"name": "Retired nixos-reviewer (GitHub App key, webhook secret, Funnel :10000)", "kind": "retired", "state": "container, /srv/nix-clean/reviewer and the Funnel route were absent on 2026-12-05", "disposition": "retired",
@@ -41,17 +41,10 @@
     {"name": "Legacy docker volumes nix-os_* (hermes_data, paperclip_data, postgres_data, specialist_workspaces)", "kind": "docker", "state": "pre-clean-OS volumes", "disposition": "stay",
      "verify": "not referenced by the clean stack; left on Hostinger"},
     {"name": "nix-landing-benchmark units", "kind": "systemd", "state": "/opt/nix-landing-benchmark", "disposition": "stay", "verify": "already disabled"},
-    {"name": "Ledger, control plane, events router, bookings, Unleash flags and monitoring watchdog", "kind": "systemd", "state": "none installed on 2026-12-05 (shipped disabled or opt-in)", "disposition": "reinstall",
+    {"name": "Ledger, bookings and Unleash flags", "kind": "systemd", "state": "none installed on 2026-12-05 (shipped disabled or opt-in)", "disposition": "reinstall",
      "verify": "install on Hetzner only when enabled"}
   ],
   "credentials_by_reference": [
-    {
-      "where": "Shared Hermes .env under /srv/nix-clean/hermes",
-      "what": "DISCORD_BOT_TOKEN",
-      "moves": "Private recovery image. Keep the restored gateway stopped until the source disconnects, then verify exactly one gateway and receipt of a controlled inbound event.",
-      "disposition": "move-recovery",
-      "verify": "Confirm one live gateway after source shutdown."
-    },
     {
       "where": "T3 home .config/gh/hosts.yml",
       "what": "Founder GitHub token used by signed-in T3 agents",
@@ -65,27 +58,6 @@
       "moves": "Retain on the operator machine.",
       "disposition": "unchanged",
       "verify": "Confirm expected gh api user on the operator machine."
-    },
-    {
-      "where": "Shared Hermes .env and configured profile .env files, with server-side session state under T3 home",
-      "what": "MCP_T3_API_KEY",
-      "moves": "Restore both stores together. Verify an authenticated MCP tools/list from a configured lead and use the provider-auth recovery runbook if the session expired.",
-      "disposition": "move-recovery",
-      "verify": "List MCP tools from the restored lead."
-    },
-    {
-      "where": "/srv/nix-clean/hermes/profiles/<profile>/.env",
-      "what": "Per-profile API keys including TWENTY_API_KEY",
-      "moves": "Private recovery image. Confirm private file permissions and perform a read-only CRM query as each configured lead before resuming writes.",
-      "disposition": "move-recovery",
-      "verify": "Read a CRM record as each configured lead."
-    },
-    {
-      "where": "/srv/nix-clean/hermes/auth.json and profile homes",
-      "what": "model provider logins, gws Drive grant",
-      "moves": "recovery image; providers may require a fresh login",
-      "disposition": "move-recovery",
-      "verify": "Confirm a model reply and a read-only gws file listing."
     },
     {
       "where": "/srv/nix-clean/t3/home",
@@ -103,10 +75,10 @@
     },
     {
       "where": "/srv/nix-clean/hindsight.env",
-      "what": "Hindsight API key shared with Hermes",
+      "what": "Hindsight API key, also in T3's environment",
       "moves": "recovery image",
       "disposition": "move-recovery",
-      "verify": "Read a known bank through Hermes."
+      "verify": "Recall from the company bank through T3's company-memory MCP."
     },
     {
       "where": "/srv/nix-clean/hindsight (Codex home)",
@@ -148,10 +120,10 @@
     {"name": "GitHub (its-nix org)", "disposition": "unchanged", "verify": "deploy fetch and T3 pushes work from the new host"},
     {"name": "Docker Hub private recovery repository", "disposition": "ceo", "verify": "founder signs in on the new host; one capture publishes"},
     {"name": "Tailscale tailnet", "disposition": "ceo", "verify": "host joins with a founder-issued auth key; pop reachable"},
-    {"name": "Discord bot", "disposition": "unchanged", "verify": "exactly one gateway connected after cutover"},
+    {"name": "Discord webhook for workflow questions", "disposition": "unchanged", "verify": "one workflow question reaches the company channel"},
     {"name": "Todoist", "disposition": "move-host", "verify": "approval worker runs with the copied token"},
-    {"name": "Google Drive (gws)", "disposition": "move-recovery", "verify": "gws drive files list succeeds from Hermes"},
-    {"name": "Model provider subscriptions", "disposition": "move-recovery", "verify": "each Hermes and T3 provider answers one request; re-login where asked"},
+    {"name": "Google Drive", "disposition": "unchanged", "verify": "nothing to move: no service holds a Drive grant since 2026-12-19"},
+    {"name": "Model provider subscriptions", "disposition": "move-recovery", "verify": "each T3 provider answers one request; re-login where asked"},
     {"name": "itsnix.cloud DNS and Let's Encrypt", "disposition": "ceo", "verify": "only with the Algua decision: A records moved, certificates renew"}
   ]
 }

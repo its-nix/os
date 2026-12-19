@@ -6,9 +6,6 @@ Operator runbook for expired or revoked logins. Per section: symptom, how to con
 | --- | --- | --- |
 | Claude Code, Codex, OpenCode, Antigravity (`agy`), Grok | `t3/home` in the T3 container | T3 coding agents |
 | Extraction login (`openai-codex`) | `hindsight/codex` in Hindsight state | memory extraction |
-| Shared model login | Hermes native store | all Hermes profiles |
-| Hermes→T3 bearer (`MCP_T3_API_KEY`) | Hermes' private `.env` | venture leads delegating to T3 |
-| Google Drive (gws) | `/opt/data/.config/gws` in the Hermes home | Hermes, directly (D17) |
 
 Ground rules:
 
@@ -32,23 +29,11 @@ Logins persist in `t3/home`. Verify with another one-line task in the cockpit: a
 
 Use the development host’s Claude Code subscription. Confirm the login with `claude auth status` as the implementation user and retry the NixKit pre-push review. The gate requires a fresh context and a different eligible model.
 
-## Hermes shared model login
-
-Symptom: model turns fail on every profile at once — the profiles share one fallback credential. Re-login through the native interactive setup, once:
-
-```bash
-ssh -t -l nixos vps 'docker exec -it -u 10000 nixos-hermes hermes model'
-```
-
-Complete the device authorization for OpenAI Codex. Named profiles use the shared global-root credential when they have no profile-specific override; never copy refresh-token files between profiles.
-
-Verify: open the Hermes dashboard (`ssh -N -l nixos -L 19119:127.0.0.1:19119 vps`, then `http://127.0.0.1:19119`) and send a short message; a live model reply confirms it. Do not print keys or response traces into logs.
-
 ## Hindsight extraction login
 
 Symptom: recall still works but new turns are not extracted; the server logs report the LLM as unavailable (`deploy/hindsight/README.md`). Confirm with `docker logs nixos-hindsight` while `curl -s http://127.0.0.1:18888/health` still answers — the server is up, only its model login is dead.
 
-Hindsight has its **own** ChatGPT device login, never a copy of Hermes's or T3's. The deploy installs the one-time sign-in script:
+Hindsight has its **own** ChatGPT device login, never a copy of T3's. The deploy installs the one-time sign-in script:
 
 ```bash
 ssh -t -l nixos vps nix-hindsight-login
@@ -56,57 +41,8 @@ ssh -t -l nixos vps nix-hindsight-login
 
 Approve the device code it prints. The script takes the deploy/recovery lock, stores `auth.json` under the server's state, restarts `nixos-hindsight` (it loads the login only at start) and makes one test call to the extraction model. From then on Hindsight refreshes its own tokens.
 
-Verify: the script prints `Hindsight is signed in and its model answered.` Then the standing checks:
+Verify: the script prints `Hindsight is signed in and its model answered.` Then the standing check:
 
 ```bash
-docker exec -u 10000 nixos-hermes hermes -p engineer config get memory.provider   # hindsight
 curl -s http://127.0.0.1:18888/health
 ```
-
-## Hermes→T3 token
-
-Symptom: a venture lead's delegation to T3 fails; `hermes mcp test t3` does not connect. This is the 30-day OAuth bearer the root deploy mints via T3's own pairing approval ([REFACTOR D7](../REFACTOR.md)); it has no refresh. A deployment mints a new one only when fewer than 7 days remain on the recorded expiry, or when the stored token is missing or rejected by T3, or when the non-secret sidecar `t3-mcp.json` is missing (`RENEW_DAYS = 7`, `ensure()` in [deploy/t3/hermes_token.py](../../deploy/t3/hermes_token.py)); with a current, accepted token and its sidecar present, a deployment leaves the token unchanged.
-
-Confirm:
-
-```bash
-docker exec -u 10000 nixos-hermes hermes -p <profile> mcp test t3
-sudo cat /srv/nix-clean/hermes/nix/t3-mcp.json     # non-secret sidecar: expires_at, renewed_at
-```
-
-The sidecar date alone proves nothing: a token can be rejected while still unexpired. Trust `mcp test t3`.
-
-Renew — preferred, because it also restarts Hermes when the credential changed, records the loaded fingerprint, and shares the token with every venture lead's private `.env`:
-
-```bash
-sudo -n /usr/local/sbin/nix-os-deploy <current main sha>
-```
-
-This is also the recovery path for a rejected-but-unexpired token: the deploy probes the stored token against T3 first and mints a fresh one when the probe fails, whatever the sidecar date says (`ensure()` in [deploy/t3/hermes_token.py](../../deploy/t3/hermes_token.py)).
-
-Manual, when a deploy is not wanted right now — same probe-then-mint logic, and the gateway loads the key only at start:
-
-```bash
-sudo python3 /opt/nix-clean-source/deploy/t3/hermes_token.py     # probes, mints and writes MCP_T3_API_KEY
-docker restart --timeout 60 nixos-hermes
-```
-
-The standalone script writes Hermes' own private `.env` only; it does not touch the venture leads' `.env` files — the next deploy propagates the token to them and completes the bookkeeping (`share_with_leads` in [scripts/deploy-os.py](../../scripts/deploy-os.py)). It never prints the token.
-
-Verify:
-
-```bash
-docker exec -u 10000 nixos-hermes hermes -p <profile> mcp test t3
-```
-
-`Connected` with discovered tools confirms the credential end to end. Substitute the profile name; registered leads are the venture profiles.
-
-## Google Drive (gws, D17)
-
-Hermes reaches the founder's Drive directly through the pinned `gws` CLI in the Hermes image; the OAuth grant lives in the Hermes home at `/opt/data/.config/gws` (`skills/google-drive`, [KNOWLEDGE-VAULT](../KNOWLEDGE-VAULT.md)). Symptom: Drive calls from Hermes fail with an auth error. A Google Cloud app left in **Testing** gets a refresh token that expires after seven days, so a weekly failure means the consent screen is not published to In production. Confirm with a read-only call that returns no file names:
-
-```bash
-ssh -l nixos vps 'docker exec -u 10000 nixos-hermes gws drive files list --params "{\"pageSize\":1,\"fields\":\"kind\"}"'
-```
-
-To recover, repeat the founder sign-in in [KNOWLEDGE-VAULT](../KNOWLEDGE-VAULT.md#founder-sign-in): run `gws auth login --scopes https://www.googleapis.com/auth/drive` inside `nixos-hermes`, read the port from the printed `redirect_uri`, open a tunnel `ssh -N -o ExitOnForwardFailure=yes -L PORT:127.0.0.1:PORT -l nixos vps`, and approve in the browser on the same device. Re-send the OAuth client JSON first only if it was removed. Verify with the read-only call above.

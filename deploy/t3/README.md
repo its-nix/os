@@ -8,7 +8,7 @@ Full-access coding agents run here, so the container is the boundary:
 
 - runs as non-root `t3` (uid 10010)
 - has no capabilities and `no-new-privileges`
-- has no Docker socket and no Hermes or Paperclip state
+- has no Docker socket and no state of retired services
 - sits on the bridge networks `nixos-coding` and `nixos-memory` (not host networking), so services on host loopback are unreachable. The only service it shares a network with is Hindsight
 - is published on host `127.0.0.1:3773` only
 
@@ -53,10 +53,6 @@ docker exec -it nixos-t3 t3 connect --headless
 ```
 
 **Stop everything the workflows do:** turn Workflows off in the T3 settings. Runs pause where they are and continue when it is turned on again.
-
-## Hermes is retired
-
-Hermes was stopped on 2026-12-19. The deployment no longer mints or renews its T3 credential: `hermes_token.py` and its T3 registration are gone. Bearers it minted stay valid in T3 until they expire, 30 days after each was minted, unless they are revoked first (plan gate A3).
 
 ## Operator cockpit and provider logins
 

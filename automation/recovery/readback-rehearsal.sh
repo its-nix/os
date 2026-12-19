@@ -27,7 +27,7 @@ postgres=$(sed -n "s|^TWENTY_DB_IMAGE = '\(postgres@sha256:[0-9a-f]*\)'.*|\1|p" 
 test -n "$hindsight"
 test -n "$postgres"
 
-mkdir -p "$work" /run/lock $root/{twenty/{db,redis/appendonlydir},hindsight,hermes,t3/home/.t3/userdata}
+mkdir -p "$work" /run/lock $root/{twenty/{db,redis/appendonlydir},hindsight,t3/home/.t3/userdata}
 chown 999:999 $root/twenty/db
 chown 1000:1000 $root/hindsight
 docker run -d --name nixos-twenty-db -e POSTGRES_USER=twenty -e POSTGRES_PASSWORD=sample -e POSTGRES_DB=default \
@@ -37,7 +37,7 @@ docker run -d --name nixos-hindsight -e HINDSIGHT_ENABLE_CP=false -e HINDSIGHT_A
   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -v $root/hindsight:/var/lib/hindsight "$hindsight" \
   sh -c 'HF_HOME="$HOME/.cache/huggingface" HOME=/var/lib/hindsight exec /app/start-all.sh' >/dev/null
 
-# Sample data: two banks, one workspace with 25 people, two threads and three messages.
+# Sample data: two banks, one workspace with 25 people and two threads.
 banks='import urllib.request
 for bank in ("lnx", "engineer"):
     urllib.request.urlopen(urllib.request.Request("http://localhost:8888/v1/default/banks/" + bank, method="PUT",
@@ -51,15 +51,14 @@ docker exec nixos-twenty-db psql -v ON_ERROR_STOP=1 -qU twenty -d default -c 'cr
   create table core.workspace as select 1 id; create schema workspace_a;
   create table workspace_a.person as select generate_series(1, 25) id'
 for name in twenty/ENABLED twenty/db.env twenty/server.env twenty/redis/dump.rdb \
-            twenty/redis/appendonlydir/appendonly.aof.1.base.rdb hermes/config.yaml; do
+            twenty/redis/appendonlydir/appendonly.aof.1.base.rdb t3/home/settings.json; do
   echo sample > "$root/$name"
 done
 docker stop nixos-twenty-db >/dev/null  # Twenty is archived: the capture and the readback copy its files
 mkdir $root/approvals  # makes the restore add its approval hold
 python3 - <<'PY'
 import sqlite3
-for path, table, rows in (('t3/home/.t3/userdata/statev2.sqlite', 'orchestration_v2_projection_threads', 2),
-                          ('hermes/state.db', 'messages', 3)):
+for path, table, rows in (('t3/home/.t3/userdata/statev2.sqlite', 'orchestration_v2_projection_threads', 2),):
     conn = sqlite3.connect('/srv/nix-clean/' + path)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.execute(f'CREATE TABLE {table} (id)')
@@ -108,9 +107,9 @@ fails_with 'live report first' $readback compare --drift-percent 10 /tmp/restore
 loses workspace_a.person 25 24
 loses public.banks 2 1
 loses orchestration_v2_projection_threads 2 1
-rm /tmp/restored/state/hermes/config.yaml
+rm /tmp/restored/state/t3/home/settings.json
 $readback count --root /tmp/restored/state --out /tmp/fewer-files.json
-fails_with 'files in hermes' $readback compare /tmp/live.json /tmp/fewer-files.json
+fails_with 'files in t3' $readback compare /tmp/live.json /tmp/fewer-files.json
 fails_with 'pass --live' $readback count --root $root --out /tmp/unused.json  # PostgreSQL is running
 test -z "$(ls -A "$work")"
 echo "readback rehearsal PASSED"

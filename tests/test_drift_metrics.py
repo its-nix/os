@@ -1,18 +1,9 @@
-import json
-import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
 from automation.quality import metrics
-
-
-def sample(commit, p90, complex_pct, repo='its-nix/os'):
-    return {commit * 40: {
-        'repo': repo, 'p90_complexity': p90, 'complex_functions_pct': complex_pct,
-    }}
 
 
 class MetricsTests(unittest.TestCase):
@@ -87,45 +78,3 @@ function outer(x: number): number {
         self.assertEqual(2, result['lines_per_symbol'])
         self.assertEqual(9.0909, result['complex_functions_pct'])
         self.assertEqual('11', result['largest_functions'][0]['name'])
-
-
-class HistoryTests(unittest.TestCase):
-    def test_append_and_detect_same_repo_regression(self):
-        before, middle, latest = sample('a', 4, 0), sample('b', 5, 0), sample('c', 6, 2)
-        history = ''
-        for entry in (before, sample('d', 100, 100, 'test/other'), middle, latest):
-            history = metrics.append_snapshot(history, entry)
-        self.assertEqual(history, metrics.append_snapshot(history, latest))
-        self.assertEqual('code drift: its-nix/os p90 cx 5→6, complex% 0→2',
-                         metrics.digest_line(history, 'its-nix/os'))
-        proposal = metrics.regression_request(history, 'its-nix/os', 'os', 'lnx', window=3, percent=20)
-        self.assertEqual(('os', 'lnx', False),
-                         (proposal['board'], proposal['assignee'], proposal['requires_human_approval']))
-        self.assertIn('4 → 6', proposal['body'])
-        self.assertEqual(proposal,
-                         metrics.regression_request(history, 'its-nix/os', 'os', 'lnx', window=3, percent=20))
-        self.assertIsNone(metrics.regression_request(history, 'its-nix/os', 'os', 'lnx', window=4, percent=20))
-
-    def test_threshold_is_strict(self):
-        history = metrics.append_snapshot('', sample('a', 5, 10))
-        history = metrics.append_snapshot(history, sample('b', 6, 12))
-        self.assertIsNone(metrics.regression_request(history, 'its-nix/os', 'os', 'lnx', window=2, percent=20))
-
-    def test_host_collection_is_opt_in_and_repeat_is_idempotent(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'drift.jsonl'
-            env = {**os.environ, 'NIX_DRIFT_HISTORY': str(path), 'NIX_DRIFT_ENABLED': '0'}
-            cmd = [sys.executable, '-I', str(Path(metrics.__file__).resolve()), 'collect',
-                   '--repo', 'its-nix/os', '--board', 'os', '--assignee', 'lnx']
-            result = subprocess.run(cmd, env=env, check=True, capture_output=True, text=True, timeout=15)
-            self.assertEqual({'result': 'disabled'}, json.loads(result.stdout))
-            self.assertFalse(path.exists())
-            env['NIX_DRIFT_ENABLED'] = '1'
-            subprocess.run(cmd, env=env, check=True, capture_output=True, timeout=15)
-            subprocess.run(cmd, env=env, check=True, capture_output=True, timeout=15)
-            self.assertEqual(1, len(path.read_text().splitlines()))
-
-    def test_truncated_history_does_not_get_overwritten(self):
-        with self.assertRaises(ValueError):
-            metrics.append_snapshot('{"incomplete"', sample('a', 1, 0))
-        self.assertIsNone(metrics.digest_line('{"incomplete"', 'its-nix/os'))

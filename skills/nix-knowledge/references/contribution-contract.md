@@ -22,7 +22,7 @@ This is original first-party guidance. Repository `AGENTS.md`, `_meta/`, and tem
 
 LNX curates portfolio-level context and escalates cross-project decisions. A Project Lead retrieves authorized company context, owns project technical truth, and proposes reusable cross-venture learning. Specialists receive only relevant authorized context from their Lead and route company proposals back through that Lead; no role gains new privileges here.
 
-A durable handoff includes objective and source owner; canonical note/project links; precise proposed change; evidence and immutable revisions; inference and contradiction disposition; actual tests/results; acceptance gaps; publication/merge approvals needed; and next owner. Do not attach restricted source content to prove a link exists. Execution and dependencies stay in Hermes Kanban; only Lior's commitments belong in Todoist.
+A durable handoff includes objective and source owner; canonical note/project links; precise proposed change; evidence and immutable revisions; inference and contradiction disposition; actual tests/results; acceptance gaps; publication/merge approvals needed; and next owner. Do not attach restricted source content to prove a link exists. Execution and dependencies stay in GitHub issues, which replaced the Kanban board; only Lior's commitments belong in Todoist.
 
 ## Concurrency and curation
 
