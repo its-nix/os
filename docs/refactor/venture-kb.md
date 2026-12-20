@@ -16,7 +16,7 @@ Algua (`algua-kb/`), MeaBeclick (`mea-beclick-kb/`) and Pulse (`pulse-kb/`) alre
 
 ## Check it
 
-The notes use the front matter of the company knowledgebase, so its validator works unchanged. From a checkout of `its-nix/knowledgebase`:
+The notes use the front matter of the company brain, so its validator works unchanged. From a checkout of `its-nix/brain`:
 
 ```sh
 python scripts/validate.py --root /path/to/venture/kb
@@ -28,4 +28,4 @@ python scripts/validate.py --root /path/to/venture/kb
 
 ## Sensitive notes
 
-Until a venture repository is private, `kb/` holds only public-safe text. Its sensitive notes go in the private company knowledgebase under `ventures/<name>/`, in the same layout. People with access to that repository can read every venture's notes there, so this is a temporary place, and secrets and customer records stay out of it too. The route needs the matching change to `_meta/project-kb-boundary.md` in that repository, which is in its PR #7. Do not use it before that PR merges. The notes move into `kb/` when the venture goes private.
+Until a venture repository is private, `kb/` holds only public-safe text. Its sensitive notes go in the private company brain (`its-nix/brain`), added with `brain add`. People with access to that repository can read every venture's notes there, so this is a temporary place, and secrets and customer records stay out of it too. Everyone in the organization can read the brain. The notes move into `kb/` when the venture goes private.

@@ -20,7 +20,7 @@ A failed deploy leaves the previous healthy receipt and a failed attempt. There 
 
 ## Native inputs
 
-`native_inputs()` hashes the dependency pins in `versions.json` and five files: `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/{lead,engineer,reviewer}.md`. These five files are from the Paperclip and Hermes pilot, and nothing else reads them now. They stay byte-identical, because a change makes every deploy refuse until an operator records the new `native_inputs()` in `installed-inputs.json` on the host. Removing them is a separate change with that host step.
+`native_inputs()` hashes the dependency pins in `versions.json` and five files: `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/{lead,engineer,reviewer}.md`. These five files are from the Paperclip and Hermes pilot, and nothing else reads them now. They stay byte-identical, because a change makes every deploy refuse until an operator records the new `native_inputs()` in `installed-inputs.json` on the host. Removing them is a separate change with that host step. The `knowledgebase` pin in `versions.json` and `prepare-clean-os.py` keep the old repository name for the same reason: the company brain was renamed `its-nix/brain`, and GitHub redirects the old name.
 
 ## Prepare a host by hand
 

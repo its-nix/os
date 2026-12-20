@@ -7,12 +7,14 @@ The target is the smallest system that turns business objectives into verified o
 - Hindsight, reached over MCP, holds experiential memory.
 - Durable T3 workflows connect these pieces. A workflow is a TypeScript file kept in Git; it is not a service.
 
+The company brain was renamed from `its-nix/knowledgebase` to `its-nix/brain` on 2026-12-19; GitHub redirects the old name.
+
 The first milestone is one working loop from a GitHub issue to a merged result. After that, Hermes is removed and the factory grows one validated increment at a time.
 
 - **Status:** approved at gate A1 on 2026-12-15, and O3 and O6 settled the same day. O8 is open and blocks nothing before milestone M4. Nothing in it is applied to production yet.
 - **Inputs:** [audit](audit.md) and [capabilities register](capabilities.md). Capability IDs such as `T17` refer to the register.
 - **Rule:** a step that depends on a row marked **unclear** first runs the test named for it. If the test fails, the step uses the fallback named here.
-- **Security detail** (findings, exposure and enforcement analysis) is in the private knowledgebase, `its-nix/knowledgebase`, at `company/os-refactor-risk-register.md`. This public plan describes the design only.
+- **Security detail** (findings, exposure and enforcement analysis) is in the private company brain, `its-nix/brain`, at `company/os-refactor-risk-register.md`. This public plan describes the design only.
 
 ## Contents
 
@@ -33,7 +35,7 @@ The first milestone is one working loop from a GitHub issue to a merged result. 
 
 Recorded 2026-12-15 on the tracking issue thread:
 
-1. Security findings and infrastructure detail go to the private knowledgebase. Public docs stay sanitized (was Q9).
+1. Security findings and infrastructure detail go to the private company brain. Public docs stay sanitized (was Q9).
 2. Agents keep using the founder's GitHub account. Governance comes from scoped credentials, protected workflows and explicit approvals, not from a second identity. A GitHub actor never proves who acted.
 3. Webhooks first. Polling only if webhooks prove impractical. No extra orchestration service.
 4. The master agent creates, prioritizes, delegates and runs routine tasks by itself. No founder label is needed to release work.
@@ -144,9 +146,9 @@ One store per information type. A copy elsewhere is a link, never a second recor
 | --- | --- | --- | --- |
 | Instructions | `AGENTS.md` files in Git | Same as the repo | `CLAUDE.md`, harness config, Hindsight |
 | Skills | `.agents/skills/<name>/SKILL.md` in Git | Same as the repo | Copies per harness |
-| Company facts, decisions, specs | `its-nix/knowledgebase` (private) and this repo's docs | Public repo for what may be public; private knowledgebase for the rest | Hindsight, Todoist, chat |
-| Venture knowledge: facts, decisions, lessons | `kb/` in the venture's own repository, from [one template](venture-kb.md) (O6). GitHub repository access is the isolation boundary | Same as the repo. While a venture repo is public, its sensitive notes go in the private knowledgebase under `ventures/<name>/` | Other ventures' repos, shared Hindsight banks |
-| Sensitive company content: security findings, infrastructure detail | `its-nix/knowledgebase` (private) | Private | Public repos and issues |
+| Company facts, decisions, specs | `its-nix/brain` (private) and this repo's docs | Public repo for what may be public; the private brain for the rest | Hindsight, Todoist, chat |
+| Venture knowledge: facts, decisions, lessons | `kb/` in the venture's own repository, from [one template](venture-kb.md) (O6). GitHub repository access is the isolation boundary | Same as the repo. While a venture repo is public, its sensitive notes go in the private company brain (`its-nix/brain`), added with `brain add` | Other ventures' repos, shared Hindsight banks |
+| Sensitive company content: security findings, infrastructure detail | `its-nix/brain` (private) | Private | Public repos and issues |
 | Agent work and its status | GitHub issues and labels; an org Project as the view | Same as the repo; public issue text is sanitized | Todoist, Hindsight, T3 threads |
 | Workflow and schedule definitions | Git, `deploy/t3/workflows/` | Public | Hand-made tasks in the T3 app, Hermes cron |
 | Execution history | T3 workflow runs and threads, linked from the issue | Private | – |
@@ -402,6 +404,6 @@ Decided on 2026-12-15: O1 to O5 and O7 as recommended, and O6 as changed by the 
 | O3 (decided) | Where you answer workflow decisions, and where you approve a high-risk merge | Answer decisions in the T3 app: a native workflow question, announced by a Discord message because T3 sends no push for it (T21b). Keep Todoist for tasks you must do yourself. A high-risk merge is approved on GitHub, through the link in the T3 question | Native `ask` needs no request file or polling loop. An answer inside T3 steers the run but enforces nothing. GitHub's environment approval does | A high-risk merge takes one extra tap, from the T3 question to GitHub. Todoist holds only real human tasks |
 | O4 | Hermes removal before or after the Hetzner cutover | Before | The new host never runs Hermes, so there is less to migrate | The slice must be live soon enough to leave 7 clean days before the cutover. If it is not, migrate Hermes as it is and remove it afterwards |
 | O5 | The local NixKit pre-push gate passes only a review with zero findings | Change the gate to the severity rule in Governance | The rule you set should hold for every push | A change in the kit repo. Until then, pushes use a bounded independent review and say so in the PR |
-| O6 (decided) | Venture isolation | `kb/` in each venture's own repository, from [one template](venture-kb.md) | GitHub repository access is a real boundary, and no custom image is needed | While a venture is public, its sensitive notes sit in the private knowledgebase under `ventures/<name>/`. Agent threads are isolated only once each venture gets its own T3 environment (deferred) |
+| O6 (decided) | Venture isolation | `kb/` in each venture's own repository, from [one template](venture-kb.md) | GitHub repository access is a real boundary, and no custom image is needed | While a venture is public, its sensitive notes sit in the private company brain (`its-nix/brain`), added with `brain add`. Agent threads are isolated only once each venture gets its own T3 environment (deferred) |
 | O7 | Algua's OpenCode loops and MeaBeclick's content machine run agents outside T3 | Leave them as venture product runtime | They are products, not company orchestration | T3 is the only orchestrator for company work, not for every agent a product runs |
 | O8 (open) | What guards merges in a private venture | GitHub Team, for the ruleset and auto-merge. Agents open PRs as a scoped GitHub App, and a code-owner rule requires your review on high-risk paths | The Free plan has none of these in private repositories, and Team has no environment reviewers there (G13, G18). With the App as author, you can approve the PR yourself | $4 per user per month, for every seat in the organization. The App needs a token-minting step (G12). This is untested. The alternative is to keep ventures public and only their sensitive notes private, at no cost |

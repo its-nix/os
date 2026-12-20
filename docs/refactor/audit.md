@@ -4,7 +4,7 @@ Nix OS already runs most of the target pieces: a Dockerized T3 Code with five ha
 
 - **Audit date:** 2026-12-14. Read-only. Nothing was started, stopped, written or deployed.
 - **Baseline:** deployed revision `52c8f11` (#190), healthy since 2026-12-13 19:59 UTC. Live reads were limited to the deploy `status` command. All other live facts come from dated evidence in the repo.
-- **Redaction:** this repo is public. No secrets, IPs, hostnames, chat IDs or personal data appear here. Security findings and infrastructure detail are in the private knowledgebase (`company/os-refactor-risk-register.md`).
+- **Redaction:** this repo is public. No secrets, IPs, hostnames, chat IDs or personal data appear here. Security findings and infrastructure detail are in the private company brain (`company/os-refactor-risk-register.md`).
 - **Revised 2026-12-15** for the founder's decisions. Decisions name the plan's milestones (M1 slice, M2 context, M3 Hermes removal) and gates (A1–A3).
 
 ## Contents
@@ -98,7 +98,7 @@ Every function Hermes performs or carries, live or not. [plan.md](plan.md#hermes
 | Experiential memory | Hindsight (2 banks live) plus Hermes native memories and sessions | Hermes session memory does not port |
 | Human tasks | Todoist (approvals project). Algua, MeaBeclick and Pulse also use Todoist as an **agent** board | – |
 | Code, PRs, CI | GitHub | – |
-| Company knowledge | `its-nix/knowledgebase` (Git), mounted read-only | Git is canonical |
+| Company knowledge | `its-nix/brain` (Git), mounted read-only | Git is canonical |
 | Business documents | Google Drive, My Drive/Nix | Drive |
 | CRM | Twenty | Twenty |
 | Backups | Nightly recovery images | – |
@@ -162,7 +162,7 @@ A historical "Remove" item can go early, in M2, only if no deploy step, deploy i
 | `skills/venture-lead` and `DOCTRINE.md` | **Keep the doctrine, rewrite the verbs** | Business doctrine is reusable; Kanban verbs are not |
 | `skills/t3-delegate` and `launch_guard.py` | **Fold into the master agent's worker skill** | Keep the invariants (verbatim brief, acceptance checks, branch per worker, cross-model review). Native `delegate_task` replaces the MCP path |
 | `skills/company-ops` | **Replace** | Reads Kanban, cron and usage files; delivers to Discord |
-| `skills/google-drive`, `nix-knowledge`, `nix-document-design` | **Keep**, move to `.agents/skills/` | Hermes-light |
+| `skills/google-drive`, `nix-knowledge`, `nix-document-design` | **Keep**, move to `.agents/skills/` | Hermes-light. `nix-knowledge` and `nix-document-design` were retired later: the brain plugin replaces them |
 | `skills/{packs.json,*.schema.json,proposals,approvals,…}`, `scripts/install-skills.py` | **Remove** | Legacy 7-profile governance, superseded by `deploy/packs` |
 | `nix-os.yaml`, `profiles/*`, `config/`, `scripts/bootstrap.sh`, `scripts/reconcile-*`, `scripts/github-webhook-*`, `scripts/knowledge_execution.py`, `scripts/preview-*` | **Remove** after mining persona text | Historical |
 | `scripts/verify.py` and `tests/test_repository.py`, `tests/test_skills.py` | **Rewrite** in the same PR as the removals | They require historical files to exist |

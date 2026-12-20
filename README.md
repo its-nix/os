@@ -43,8 +43,7 @@ ssh -N -l nixos -L 3773:127.0.0.1:3773 vps                        # T3 at http:/
 | `scripts/approval/` | Host worker for the founder approval queue |
 | `automation/recovery/` | Hot capture, verified private publish, restore |
 | `automation/` | Risk gate, quality ratchet, ledger, reports and bookings |
-| `skills/` | First-party knowledge skills (`nix-knowledge`, `nix-document-design`) |
-| `.agents/skills/` | Repository skills, such as `nix-master` |
+| `.agents/skills/` | Repository skills, such as `nix-master`. The company brain reaches agents as a plugin (`its-nix/brain`), not from here |
 | `.github/` | CI and deployment |
 
 Credentials, memories, sessions and databases live in native stores on the VPS, never in Git.
