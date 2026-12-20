@@ -30,7 +30,7 @@ def texts():
 
 class BrainReferenceTests(unittest.TestCase):
     def test_old_repository_name_only_where_it_is_allowed(self):
-        found = {name: text.count(OLD) for name, text in texts() if OLD in text}
+        found = {name: text.lower().count(OLD) for name, text in texts() if OLD in text.lower()}
         self.assertEqual(found, ALLOWED)
 
     def test_the_old_skills_are_retired(self):
@@ -43,14 +43,15 @@ class BrainReferenceTests(unittest.TestCase):
             self.assertNotIn("knowledgebase", text.lower(), name)
             self.assertIn("its-nix/brain", text, name)
             self.assertIn("brain add", text, name)
-            self.assertNotIn("ventures/<name>/", text, name)
+            self.assertNotIn("ventures/", text, name)
+            self.assertIn("everyone in the organization can read the brain", text.lower(), name)
 
     def test_no_instruction_points_at_the_retired_boundary_note(self):
         for name, text in texts():
             self.assertNotIn("project-kb-boundary", text, name)
 
     def test_the_rename_note_is_the_only_old_name_in_plan(self):
-        lines = [line for line in (ROOT / "docs/refactor/plan.md").read_text().splitlines() if OLD in line]
+        lines = [line for line in (ROOT / "docs/refactor/plan.md").read_text().splitlines() if OLD in line.lower()]
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("The company brain was renamed from `its-nix/knowledgebase`"), lines[0])
 
