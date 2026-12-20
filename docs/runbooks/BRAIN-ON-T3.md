@@ -32,13 +32,16 @@ The wizard lists each step before it runs it. A token limited to chosen repos ca
 
 ## Check
 
-First, that the deploy will accept the home. This must print nothing:
+First, that the deploy will accept the home. Both commands must print nothing. The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
 
 ```bash
+ssh -l nixos vps 'cd /var/lib/t3 && docker exec nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>/dev/null'
 ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>/dev/null'
 ```
 
-If it lists a link, delete that link (`rm <path>`, a symlink only) before the next deploy. Then:
+If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
+
+Then:
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain index | head -3'
@@ -65,7 +68,7 @@ ssh -l nixos vps 'docker exec nixos-t3 codex plugin remove brain@nixkit'
 ssh -l nixos vps 'docker exec nixos-t3 agy plugin uninstall brain'
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin list'    # note the brain entry's name, like brain-1a2b3c4d
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    # use the name from the list
-ssh -l nixos vps 'docker exec nixos-t3 mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; [ -L \$l ] && case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l;; esac; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
 ```
 
-With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. Delete `brain.removed` once you have checked it holds nothing unpushed.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. Delete one only after `git -C <that folder> status` shows nothing unpushed. The `sh -c` also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.

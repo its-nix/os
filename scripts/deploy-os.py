@@ -375,7 +375,7 @@ def refresh_brain(run):
     """Best effort: a deploy never depends on the brain."""
     try:
         run(['timeout', '120'] + BRAIN_REFRESH)  # a slow network must not hold the deploy
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, ValueError, subprocess.CalledProcessError):  # ValueError: output that is not UTF-8
         print('brain refresh skipped: the brain is not installed in nixos-t3, or it failed', file=sys.stderr)
 
 

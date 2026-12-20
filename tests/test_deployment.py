@@ -88,7 +88,8 @@ class DeploymentTests(unittest.TestCase):
 
     def test_a_failing_brain_refresh_never_fails_the_deploy(self):
         for failure in (subprocess.CalledProcessError(1, deployment.BRAIN_REFRESH), OSError('no docker'),
-                        subprocess.CalledProcessError(124, deployment.BRAIN_REFRESH)):
+                        subprocess.CalledProcessError(124, deployment.BRAIN_REFRESH),
+                        UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')):
             with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as td:
                 state = self.prepare_state(td)
                 calls = []
