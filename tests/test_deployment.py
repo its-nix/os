@@ -103,9 +103,14 @@ class DeploymentTests(unittest.TestCase):
                 receipt = json.loads((state / 'deployment.json').read_text())
                 self.assertEqual(('healthy', 'e' * 40), (receipt['status'], receipt['revision']))
 
-    def test_no_brain_refresh_when_the_deploy_fails(self):
+    def test_failed_rollout_preserves_native_state_and_successful_receipt(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
+            memory = state / 'paperclip/memory.md'
+            receipt = state / 'deployment.json'
+            receipt.write_text('{"revision":"previous-good-revision"}\n')
+            previous = receipt.read_bytes()
+
             calls = []
 
             def unhealthy(argv, input=None):
@@ -115,24 +120,8 @@ class DeploymentTests(unittest.TestCase):
                 return ''
 
             with self.assertRaises(subprocess.CalledProcessError):
-                apply('f' * 40, ROOT, state, Path(td) / 'current', run=unhealthy)
-            self.assertFalse([c for c in calls if c[-1] == 'refresh'])
-
-    def test_failed_rollout_preserves_native_state_and_successful_receipt(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            memory = state / 'paperclip/memory.md'
-            receipt = state / 'deployment.json'
-            receipt.write_text('{"revision":"previous-good-revision"}\n')
-            previous = receipt.read_bytes()
-
-            def unhealthy(argv, input=None):
-                if 'up' in argv:
-                    raise subprocess.CalledProcessError(1, ['docker', 'compose', 'up'])
-                return ''
-
-            with self.assertRaises(subprocess.CalledProcessError):
                 apply('a' * 40, ROOT, state, Path(td) / 'current', run=unhealthy)
+            self.assertFalse([c for c in calls if c[-1] == 'refresh'])  # a failed deploy never refreshes the brain
             self.assertEqual(previous, receipt.read_bytes())
             self.assertEqual('Learning must survive failed deployment', memory.read_text())
             self.assertEqual('failed', json.loads((state / 'deployment-attempt.json').read_text())['status'])
