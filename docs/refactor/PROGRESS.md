@@ -30,7 +30,7 @@ Only O8 is open among the plan's decisions: see [plan.md](plan.md#open-decisions
 
 ## Next steps
 
-1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. Next, fix the links to the old knowledge base paths in the knowledgebase's `_meta/project-kb-boundary.md`. Pulse, dsio and gaitid follow when each is next active.
+1. Venture handoffs (M2): the founder approved its-nix/algua#904 and its-nix/meabeclick#322, and both are merged. The old knowledge base paths are retired (the brain moved its `_meta` to `_archive/`), so no link fix is needed. Pulse, dsio and gaitid follow when each is next active.
 2. M1 acceptance on production, in [Go-live results](#go-live-results). Left to do:
    - Lines 1, 3, 4, 6, 8 and 9 have production runs, and the Discord notice reached the founder's phone. Line 7 is skipped by the founder's choice: it passed on the scratch T3, and a real outsider needs a second GitHub account. Left: line 2 (the org Project) and line 5 inside a run (memory was checked from two threads at go-live).
    - The org Project with auto-add. It needs the `project` scope on the operator's `gh` login, which the founder grants with `gh auth refresh -h github.com -s project`.

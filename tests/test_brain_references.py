@@ -5,38 +5,53 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "its-nix/knowledgebase"
-# deploy/versions.json is hashed by native_inputs(), so changing its pin makes every deploy refuse until an
-# operator records the new hashes on the host. GitHub redirects the old name, so the pin keeps working.
-# plan.md records the rename itself.
-ALLOWED = {"deploy/versions.json", "docs/refactor/plan.md"}
+# Exactly these occurrences are allowed. deploy/versions.json is hashed by native_inputs(), so changing its
+# pin makes every deploy refuse until an operator records the new hashes on the host; GitHub redirects the
+# old name, so the pin keeps working. plan.md records the rename itself.
+ALLOWED = {"deploy/versions.json": 1, "docs/refactor/plan.md": 1}
+THIS = "tests/test_brain_references.py"
+VENTURE_DOCS = ("docs/refactor/venture-kb.md", "templates/venture-kb/README.md")
 
 
-def tracked():
-    out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
-    return [name for name in out.splitlines() if (ROOT / name).is_file()]
+def texts():
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+    for raw in out.split(b"\0"):
+        if not raw:
+            continue
+        name = raw.decode()
+        path = ROOT / name
+        if name == THIS or not path.is_file():
+            continue
+        try:
+            yield name, path.read_text()
+        except UnicodeDecodeError:
+            continue
 
 
 class BrainReferenceTests(unittest.TestCase):
     def test_old_repository_name_only_where_it_is_allowed(self):
-        found = set()
-        for name in tracked():
-            try:
-                text = (ROOT / name).read_text()
-            except UnicodeDecodeError:
-                continue
-            if OLD in text:
-                found.add(name)
-        self.assertEqual(found - {"tests/test_brain_references.py"}, ALLOWED)
+        found = {name: text.count(OLD) for name, text in texts() if OLD in text}
+        self.assertEqual(found, ALLOWED)
 
     def test_the_old_skills_are_retired(self):
         for name in ("nix-knowledge", "nix-document-design"):
             self.assertFalse((ROOT / "skills" / name).exists(), name)
 
-    def test_venture_documents_name_the_brain(self):
-        for name in ("docs/refactor/venture-kb.md", "templates/venture-kb/README.md"):
-            text = (ROOT / name).read_text().lower()
-            self.assertNotIn("knowledgebase", text, name)
+    def test_venture_documents_route_sensitive_notes_to_brain_add(self):
+        for name in VENTURE_DOCS:
+            text = (ROOT / name).read_text()
+            self.assertNotIn("knowledgebase", text.lower(), name)
             self.assertIn("its-nix/brain", text, name)
+            self.assertIn("brain add", text, name)
+            self.assertNotIn("ventures/<name>/", text, name)
+
+    def test_no_instruction_points_at_the_retired_boundary_note(self):
+        for name, text in texts():
+            self.assertNotIn("project-kb-boundary", text, name)
+
+    def test_live_source_of_truth_rows_do_not_use_the_retired_route(self):
+        plan = (ROOT / "docs/refactor/plan.md").read_text()
+        self.assertNotIn("private knowledgebase under `ventures/<name>/`", plan)
 
 
 if __name__ == "__main__":
