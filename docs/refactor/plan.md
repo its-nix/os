@@ -7,12 +7,14 @@ The target is the smallest system that turns business objectives into verified o
 - Hindsight, reached over MCP, holds experiential memory.
 - Durable T3 workflows connect these pieces. A workflow is a TypeScript file kept in Git; it is not a service.
 
+The company brain was renamed from `its-nix/knowledgebase` to `its-nix/brain` on 2026-12-19; GitHub redirects the old name.
+
 The first milestone is one working loop from a GitHub issue to a merged result. After that, Hermes is removed and the factory grows one validated increment at a time.
 
 - **Status:** approved at gate A1 on 2026-12-15, and O3 and O6 settled the same day. O8 is open and blocks nothing before milestone M4. Nothing in it is applied to production yet.
 - **Inputs:** [audit](audit.md) and [capabilities register](capabilities.md). Capability IDs such as `T17` refer to the register.
 - **Rule:** a step that depends on a row marked **unclear** first runs the test named for it. If the test fails, the step uses the fallback named here.
-- **Security detail** (findings, exposure and enforcement analysis) is in the private knowledgebase, `its-nix/knowledgebase`, at `company/os-refactor-risk-register.md`. This public plan describes the design only.
+- **Security detail** (findings, exposure and enforcement analysis) is in the private company brain, `its-nix/brain`, at `company/os-refactor-risk-register.md`. This public plan describes the design only.
 
 ## Contents
 
@@ -33,7 +35,7 @@ The first milestone is one working loop from a GitHub issue to a merged result. 
 
 Recorded 2026-12-15 on the tracking issue thread:
 
-1. Security findings and infrastructure detail go to the private knowledgebase. Public docs stay sanitized (was Q9).
+1. Security findings and infrastructure detail go to the private company brain. Public docs stay sanitized (was Q9).
 2. Agents keep using the founder's GitHub account. Governance comes from scoped credentials, protected workflows and explicit approvals, not from a second identity. A GitHub actor never proves who acted.
 3. Webhooks first. Polling only if webhooks prove impractical. No extra orchestration service.
 4. The master agent creates, prioritizes, delegates and runs routine tasks by itself. No founder label is needed to release work.
@@ -144,9 +146,9 @@ One store per information type. A copy elsewhere is a link, never a second recor
 | --- | --- | --- | --- |
 | Instructions | `AGENTS.md` files in Git | Same as the repo | `CLAUDE.md`, harness config, Hindsight |
 | Skills | `.agents/skills/<name>/SKILL.md` in Git | Same as the repo | Copies per harness |
-| Company facts, decisions, specs | `its-nix/knowledgebase` (private) and this repo's docs | Public repo for what may be public; private knowledgebase for the rest | Hindsight, Todoist, chat |
+| Company facts, decisions, specs | `its-nix/brain` (private) and this repo's docs | Public repo for what may be public; the private brain for the rest | Hindsight, Todoist, chat |
 | Venture knowledge: facts, decisions, lessons | `kb/` in the venture's own repository, from [one template](venture-kb.md) (O6). GitHub repository access is the isolation boundary | Same as the repo. While a venture repo is public, its sensitive notes go in the private knowledgebase under `ventures/<name>/` | Other ventures' repos, shared Hindsight banks |
-| Sensitive company content: security findings, infrastructure detail | `its-nix/knowledgebase` (private) | Private | Public repos and issues |
+| Sensitive company content: security findings, infrastructure detail | `its-nix/brain` (private) | Private | Public repos and issues |
 | Agent work and its status | GitHub issues and labels; an org Project as the view | Same as the repo; public issue text is sanitized | Todoist, Hindsight, T3 threads |
 | Workflow and schedule definitions | Git, `deploy/t3/workflows/` | Public | Hand-made tasks in the T3 app, Hermes cron |
 | Execution history | T3 workflow runs and threads, linked from the issue | Private | – |

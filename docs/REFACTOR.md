@@ -26,7 +26,7 @@ Running record for the Docker-first Company OS refactor (PRD v1.1). It records w
 | Paperclip service | Active, idle | **Retire** after Hermes Kanban owns work: archive state, keep it in recovery history, then remove from active Compose |
 | `nix-os.yaml`, `profiles/*`, `scripts/bootstrap.sh`, `scripts/github-webhook-*.py`, `scripts/reconcile-*`, `automation/monitoring/*`, `automation/skill-scout/*` | Historical | **Keep for audit; never an input.** Venture names in them must not be activated by generic code |
 | `skills/packs.json`, `skills/{proposals,approvals,...}`, `scripts/install-skills.py` | Historical governance | **Refactor** into NixKit packs (core…data-ai); keep provenance/pinning/integrity; drop manual-approval assumption via reviewed migration |
-| `skills/nix-knowledge`, `skills/nix-document-design` | Active skills | **Reuse** |
+| `skills/nix-knowledge`, `skills/nix-document-design` | Active skills | **Retired** in plan 4: the brain plugin replaces them |
 | `docs/NIX-OS-SPEC.md` (untracked local draft) | Founder draft | Not committed by the refactor |
 
 ## 3. Decision log

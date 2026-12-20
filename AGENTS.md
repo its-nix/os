@@ -4,7 +4,7 @@ This repository declares and deploys Nix's company operating system. It is publi
 
 ## Rules
 
-- Never commit secrets, customer or personal data, host names, IP addresses, chat IDs or email addresses. Security findings and infrastructure detail go to the private `its-nix/knowledgebase`.
+- Never commit secrets, customer or personal data, host names, IP addresses, chat IDs or email addresses. Security findings and infrastructure detail go to the private `its-nix/brain`.
 - Work on a branch or worktree from `origin/main` and open a pull request. Never push to `main`.
 - Never weaken a permission, an approval rule, a test or an eval threshold to make something pass.
 - Prefer a native feature of T3 Code, GitHub or the harness over custom code. Add custom code only for a gap recorded in `docs/refactor/capabilities.md`.
