@@ -25,8 +25,10 @@ ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissi
 **Never let the wizard set up OpenCode or Pi on this server.** The wizard does it with a symlink in `/var/lib/t3/.agents/skills`, and the deploy's pack inventory (`deploy/packs/mounts.py`) refuses to run when any T3 skills folder holds a symlink: every deploy and the daily reconcile would then fail before Compose starts. `NIX_BRAIN_SKIP_AGENTS` keeps the wizard away from them. It needs kit #53 or later.
 
 ```bash
-ssh -l nixos vps 'docker exec nixos-t3 sh -c "cd /var/lib/t3 && { [ -d kit ] || git clone https://github.com/its-nix/kit.git kit; } && cd kit && git pull --ff-only && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "cd /var/lib/t3 && { [ -d kit ] || git clone https://github.com/its-nix/kit.git kit; } && cd kit && git fetch -q origin main && git checkout -q main && git merge --ff-only origin/main && git merge-base --is-ancestor 50af53b3406a1aca2182fab83fbb301ff6280b2c HEAD && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
 ```
+
+The `merge-base` step stops the install if the kit checkout does not contain kit #53 (commit `50af53b34`), so an old checkout can never run a wizard that ignores `NIX_BRAIN_SKIP_AGENTS`.
 
 The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit` checkout is only a clone to run the wizard from.
 
@@ -35,11 +37,11 @@ The wizard lists each step before it runs it. A token limited to chosen repos ca
 First, that the deploy will accept the home. Both commands must print nothing. The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
 
 ```bash
-ssh -l nixos vps 'cd /var/lib/t3 && docker exec nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>/dev/null'
-ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>/dev/null'
+ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>&1 | grep -v "No such file"'
+ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>&1 | grep -v "No such file"'
 ```
 
-If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
+Any line other than a link, such as a permission error, also needs looking at. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
 
 Then:
 
@@ -60,7 +62,7 @@ ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain ref
 
 ## Undo
 
-Remove the plugin with each harness's own command, then only the brain's own files. Do not delete `/var/lib/t3/kit` or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet (check with `git -C /var/lib/t3/.nix/brain status` first).
+Remove the plugin with each harness's own command, then only the brain's own files. Do not delete `/var/lib/t3/kit` or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet. The brain copy is moved aside, not deleted.
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 claude plugin uninstall brain@nixkit --scope user'
@@ -71,4 +73,4 @@ ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    
 ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; [ -L \$l ] && case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l;; esac; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
 ```
 
-With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. Delete one only after `git -C <that folder> status` shows nothing unpushed. The `sh -c` also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** A clean `git status` does not prove that every note was pushed, so this runbook never deletes it. If a person wants it gone, they first check that `git -C <that folder> log --branches --not --remotes --oneline` prints nothing (no commit exists only here). The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.
