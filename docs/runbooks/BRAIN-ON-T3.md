@@ -1,6 +1,6 @@
 # The Nix brain in the T3 container
 
-Operator runbook. The company brain (`its-nix/brain`) is installed once, by hand, into the harnesses inside `nixos-t3`. After that, every deploy runs `brain refresh` so they stay current. All commands run from the operator machine over the `nixos` SSH alias, like the other guides.
+Operator runbook. The company brain (`its-nix/brain`) is installed once, by hand, into the harnesses inside `nixos-t3`. After that, every deploy runs `brain refresh` so they stay current. Every command below runs on the operator machine through the `nixos` SSH alias, like the other guides.
 
 What agents see:
 
@@ -17,15 +17,15 @@ ssh -l nixos vps 'docker exec nixos-t3 gh auth status'
 ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissions'
 ```
 
-`pull` and `push` must both be `true`. If the container has no GitHub login, sign it in with the founder's token on stdin, never on the command line: `docker exec -i nixos-t3 gh auth login --with-token < token-file`.
+`pull` and `push` must both be `true`. If the container has no GitHub login, the founder signs it in with their token on stdin, never on the command line: `ssh -l nixos vps 'docker exec -i nixos-t3 gh auth login --with-token' < token-file`.
 
 ## Install (once)
 
 ```bash
-ssh -t -l nixos vps 'docker exec -it nixos-t3 sh -c "cd /var/lib/t3 && { [ -d kit ] || git clone https://github.com/its-nix/kit.git kit; } && cd kit && git pull --ff-only && ./install.sh --wizard --yes"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "cd /var/lib/t3 && { [ -d kit ] || git clone https://github.com/its-nix/kit.git kit; } && cd kit && git pull --ff-only && ./install.sh --wizard --yes"'
 ```
 
-The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`.
+The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit` checkout is only a clone to run the wizard from.
 
 ## Check
 
@@ -38,19 +38,24 @@ The first line must read `# Nix brain: <N> notes, ...`. Then ask an agent in the
 
 ## Refresh
 
-The deploy runs `brain refresh` in the container after the health check, with a two-minute limit. It is best effort: if it fails, the deploy still succeeds and prints `brain refresh skipped` to the host log. `brain refresh` runs at most once every 6 hours, so the daily 05:17 UTC reconcile is the real cadence. To run it now: `docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain refresh`.
+The deploy runs `brain refresh` in the container after the health check and the receipt, with a two-minute limit. It is best effort: if it fails, the deploy stays healthy and the host log shows `brain refresh skipped`. `brain refresh` runs at most once every 6 hours, so the daily 05:17 UTC reconcile is the real cadence. To run it now:
+
+```bash
+ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain refresh'
+```
 
 ## Undo
 
-Remove the plugin with each harness's own command, then the copies:
+Remove the plugin with each harness's own command, then only the brain's own files. Do not delete `/var/lib/t3/kit` or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet (check with `git -C /var/lib/t3/.nix/brain status` first).
 
 ```bash
-docker exec nixos-t3 claude plugin uninstall brain@nixkit --scope user
-docker exec nixos-t3 codex plugin remove brain@nixkit
-docker exec nixos-t3 grok plugin list                  # note the brain entry's name, like brain-1a2b3c4d
-docker exec nixos-t3 grok plugin uninstall <that name>
-docker exec nixos-t3 agy plugin uninstall brain
-docker exec nixos-t3 rm -rf /var/lib/t3/.agents/skills/brain /var/lib/t3/.nix /var/lib/t3/kit
+ssh -l nixos vps 'docker exec nixos-t3 claude plugin uninstall brain@nixkit --scope user'
+ssh -l nixos vps 'docker exec nixos-t3 codex plugin remove brain@nixkit'
+ssh -l nixos vps 'docker exec nixos-t3 agy plugin uninstall brain'
+ssh -l nixos vps 'docker exec nixos-t3 grok plugin list'    # note the brain entry's name, like brain-1a2b3c4d
+ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    # use the name from the list
+ssh -l nixos vps 'docker exec nixos-t3 rm /var/lib/t3/.agents/skills/brain'    # the OpenCode link, a symlink only
+ssh -l nixos vps 'docker exec nixos-t3 mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed'
 ```
 
-With the write copy gone, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. Delete `brain.removed` once you have checked it holds nothing unpushed.

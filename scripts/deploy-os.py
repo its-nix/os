@@ -436,7 +436,6 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
         units(source, run)
         login(source)
         retire_drive(state, run)
-        refresh_brain(run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.
@@ -457,6 +456,7 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
         raise
     finally:
         candidate.unlink(missing_ok=True)
+    refresh_brain(run)  # only a healthy, recorded deploy gets here; the failure path re-raises
 
 
 def prepare_packs(release, state, image):

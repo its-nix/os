@@ -69,7 +69,17 @@ class DeploymentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
             calls = []
-            apply('d' * 40, ROOT, state, Path(td) / 'current', run=self.healthy_runner(calls))
+            healthy = self.healthy_runner(calls)
+            seen = []
+
+            def runner(argv, input=None):
+                if argv[-1] == 'refresh':  # by now the healthy receipt must already be on disk
+                    seen.append(json.loads((state / 'deployment.json').read_text())['status'])
+                return healthy(argv, input)
+
+            apply('d' * 40, ROOT, state, Path(td) / 'current', run=runner)
+            self.assertEqual(['healthy'], seen)
+            self.assertEqual('refresh', calls[-1][-1])  # after every read-back, the listener check and the receipt
             refreshes = [c for c in calls if c[-1] == 'refresh']
             self.assertEqual([['timeout', '120'] + deployment.BRAIN_REFRESH], refreshes)
             self.assertEqual(['docker', 'exec', 'nixos-t3', 'node', '/var/lib/t3/.nix/brain/bin/brain', 'refresh'],
