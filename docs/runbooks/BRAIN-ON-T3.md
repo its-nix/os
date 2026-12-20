@@ -34,7 +34,7 @@ The wizard lists each step before it runs it. A token limited to chosen repos ca
 
 ## Check
 
-First, that the deploy will accept the home. Both commands must print nothing. The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
+First, that no symlink will stop the deploy. Both commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
 
 ```bash
 ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>&1 | grep -v "No such file"'
@@ -73,4 +73,4 @@ ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    
 ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; [ -L \$l ] && case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l;; esac; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
 ```
 
-With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** A clean `git status` does not prove that every note was pushed, so this runbook never deletes it. If a person wants it gone, they first check that `git -C <that folder> log --branches --not --remotes --oneline` prints nothing (no commit exists only here). The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** It may hold a note that exists nowhere else, and no quick command proves it does not, so this runbook never deletes it. Removing it is a separate decision for a person who has looked through it. The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.
