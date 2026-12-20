@@ -29,7 +29,7 @@ Mounted by the deployment, all read-only except the outbox:
 
 ## Workflows, memory and Connect: one-time setup
 
-Turn on workflows and company memory. It merges two settings and takes effect without a restart. The memory key stays in the container's environment; the setting holds only its name:
+Turn on workflows and the `company-memory` setting. That bank is no longer a place for cross-venture knowledge: the company brain is (`brain add`, see the nix-master skill), and a venture's own lessons go in its `venture-memory`. It merges two settings and takes effect without a restart. The memory key stays in the container's environment; the setting holds only its name:
 
 ```bash
 docker exec -i nixos-t3 node - <<'JS'
