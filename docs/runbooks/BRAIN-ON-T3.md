@@ -25,12 +25,12 @@ ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissi
 **Never let the wizard set up OpenCode or Pi on this server.** The wizard does it with a symlink in `/var/lib/t3/.agents/skills`, and the deploy's pack inventory (`deploy/packs/mounts.py`) refuses to run when any T3 skills folder holds a symlink: every deploy and the daily reconcile would then fail before Compose starts. `NIX_BRAIN_SKIP_AGENTS` keeps the wizard away from them. It needs kit #53 or later.
 
 ```bash
-ssh -l nixos vps 'docker exec nixos-t3 sh -c "cd /var/lib/t3 && { [ -d kit ] || git clone https://github.com/its-nix/kit.git kit; } && cd kit && git fetch -q origin main && git checkout -q main && git merge --ff-only origin/main && git merge-base --is-ancestor 50af53b3406a1aca2182fab83fbb301ff6280b2c HEAD && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "d=/var/lib/t3/kit-\$(date +%Y%m%d%H%M%S) && git clone -q https://github.com/its-nix/kit.git \$d && cd \$d && git merge-base --is-ancestor 50af53b3406a1aca2182fab83fbb301ff6280b2c HEAD && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
 ```
 
-The `merge-base` step stops the install if the kit checkout does not contain kit #53 (commit `50af53b34`), so an old checkout can never run a wizard that ignores `NIX_BRAIN_SKIP_AGENTS`.
+Every install runs from a fresh clone, so a local edit or an old checkout can never run. The `merge-base` step stops the install if the clone does not contain kit #53 (commit `50af53b34`), which is what makes the wizard honour `NIX_BRAIN_SKIP_AGENTS`.
 
-The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit` checkout is only a clone to run the wizard from.
+The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit-<timestamp>` clone is only there to run the wizard from; leave it.
 
 ## Check
 
@@ -54,7 +54,7 @@ The first line must read `# Nix brain: <N> notes, ...`. Then ask an agent in the
 
 ## Refresh
 
-The deploy runs `brain refresh` in the container after the health check and the receipt, with a two-minute limit. It is best effort: if it fails, the deploy stays healthy and the deploy job output shows `brain refresh skipped`. `brain refresh` runs at most once every 6 hours, so the daily 05:17 UTC reconcile is the real cadence. To run it now:
+The deploy runs `brain refresh` in the container after the health check and the receipt, with a two-minute limit on the host's `docker exec` call (the client stops waiting; a process already running in the container is not killed). It is best effort: if it fails, the deploy stays healthy and the deploy job output shows `brain refresh skipped`. `brain refresh` runs at most once every 6 hours, so the daily 05:17 UTC reconcile is the real cadence. To run it now:
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain refresh'
@@ -62,7 +62,7 @@ ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain ref
 
 ## Undo
 
-Remove the plugin with each harness's own command, then only the brain's own files. Do not delete `/var/lib/t3/kit` or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet. The brain copy is moved aside, not deleted.
+Remove the plugin with each harness's own command, then only the brain's own files. Do not delete the `kit-*` clones or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet. The brain copy is moved aside, not deleted.
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 claude plugin uninstall brain@nixkit --scope user'
