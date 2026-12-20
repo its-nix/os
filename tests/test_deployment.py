@@ -84,7 +84,7 @@ class DeploymentTests(unittest.TestCase):
                 calls = []
                 healthy = self.healthy_runner(calls)
 
-                def runner(argv, input=None):
+                def runner(argv, input=None, failure=failure, healthy=healthy):
                     if argv[-1] == 'refresh':
                         raise failure
                     return healthy(argv, input)
