@@ -11,24 +11,24 @@ What agents see:
 
 ## Before you start
 
-The GitHub token in `nixos-t3` must read `its-nix/kit` and `its-nix/brain`, and write `its-nix/brain` (so agents can add notes). Changing that token is a founder action; do not widen it yourself. Check what the container has:
+The GitHub token in `nixos-t3` must read and write `its-nix/brain` (so agents can add notes). `its-nix/kit` is public, so the token needs nothing there. A fine-grained token has one Contents permission for all the repositories it lists, so list only `its-nix/brain` and the repositories agents already work in; do not add `its-nix/kit`. Changing that token is a founder action; do not widen it yourself. Check what the container has:
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 gh auth status'
 ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissions'
 ```
 
-`pull` and `push` must both be `true`. That shows the founder's account rights, not the token's: the founder also confirms in GitHub that the token itself has **Contents: Read and write** on `its-nix/brain` and **Contents: Read** on `its-nix/kit`. If the container has no GitHub login, the founder signs it in with their token on stdin, never on the command line: `ssh -l nixos vps 'docker exec -i nixos-t3 gh auth login --with-token' < token-file`.
+`pull` and `push` must both be `true`. That shows the founder's account rights, not the token's: the founder also confirms in GitHub that the token itself has **Contents: Read and write** and lists `its-nix/brain`. If the container has no GitHub login, the founder signs it in with their token on stdin, never on the command line: `ssh -l nixos vps 'docker exec -i nixos-t3 gh auth login --with-token' < token-file`.
 
 ## Install (once)
 
 **Never let the wizard set up OpenCode or Pi on this server.** The wizard does it with a symlink in `/var/lib/t3/.agents/skills`, and the deploy's pack inventory (`deploy/packs/mounts.py`) refuses to run when any T3 skills folder holds a symlink: every deploy and the daily reconcile would then fail before Compose starts. `NIX_BRAIN_SKIP_AGENTS` keeps the wizard away from them. It needs kit #53 or later.
 
 ```bash
-ssh -l nixos vps 'docker exec nixos-t3 sh -c "d=/var/lib/t3/kit-\$(date +%Y%m%d%H%M%S) && git clone -q https://github.com/its-nix/kit.git \$d && cd \$d && git merge-base --is-ancestor 50af53b3406a1aca2182fab83fbb301ff6280b2c HEAD && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "d=/var/lib/t3/kit-\$(date +%Y%m%d%H%M%S) && git clone -q https://github.com/its-nix/kit.git \$d && cd \$d && git checkout -q --detach 50af53b3406a1aca2182fab83fbb301ff6280b2c && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
 ```
 
-Every install runs from a fresh clone, so a local edit or an old checkout can never run. The `merge-base` step stops the install if the clone does not contain kit #53 (commit `50af53b34`), which is what makes the wizard honour `NIX_BRAIN_SKIP_AGENTS`.
+Every install runs from a fresh clone, checked out at exactly kit commit `50af53b34` (the merge of kit #53, which adds `NIX_BRAIN_SKIP_AGENTS`), so a local edit, an old checkout or a later change to kit's default branch can never decide what runs. To move to a newer kit, review it, then change the commit in this command.
 
 The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit-<timestamp>` clone is only there to run the wizard from; leave it.
 
@@ -37,11 +37,11 @@ The wizard lists each step before it runs it. A token limited to chosen repos ca
 First, that no symlink will stop the deploy. Both commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
 
 ```bash
-ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>&1 | grep -v "No such file"'
-ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>&1 | grep -v "No such file"'
+ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>/dev/null'
+ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>/dev/null'
 ```
 
-Any line other than a link, such as a permission error, also needs looking at. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
+Folders that do not exist are normal, so errors are hidden. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
 
 Then:
 
@@ -70,7 +70,7 @@ ssh -l nixos vps 'docker exec nixos-t3 codex plugin remove brain@nixkit'
 ssh -l nixos vps 'docker exec nixos-t3 agy plugin uninstall brain'
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin list'    # note the brain entry's name, like brain-1a2b3c4d
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    # use the name from the list
-ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; [ -L \$l ] && case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l;; esac; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; if [ -L \$l ]; then case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l || exit 1;; *) echo not-a-brain-link; exit 1;; esac; fi; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
 ```
 
-With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** It may hold a note that exists nowhere else, and no quick command proves it does not, so this runbook never deletes it. Removing it is a separate decision for a person who has looked through it. The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and leaves any other link alone.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** It may hold a note that exists nowhere else, and no quick command proves it does not, so this runbook never deletes it. Removing it is a separate decision for a person who has looked through it. The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and stops without moving anything if that link is not the brain's or cannot be removed.
