@@ -18,7 +18,7 @@ ssh -l nixos vps 'docker exec nixos-t3 gh auth status'
 ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissions'
 ```
 
-`pull` and `push` must both be `true`. If the container has no GitHub login, the founder signs it in with their token on stdin, never on the command line: `ssh -l nixos vps 'docker exec -i nixos-t3 gh auth login --with-token' < token-file`.
+`pull` and `push` must both be `true`. That shows the founder's account rights, not the token's: the founder also confirms in GitHub that the token itself has **Contents: Read and write** on `its-nix/brain` and **Contents: Read** on `its-nix/kit`. If the container has no GitHub login, the founder signs it in with their token on stdin, never on the command line: `ssh -l nixos vps 'docker exec -i nixos-t3 gh auth login --with-token' < token-file`.
 
 ## Install (once)
 
@@ -47,7 +47,7 @@ Then:
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain index | head -3'
-ssh -l nixos vps 'docker exec nixos-t3 claude plugin list | head -4'
+ssh -l nixos vps 'docker exec nixos-t3 claude plugin list | grep brain@nixkit'
 ```
 
 The first line must read `# Nix brain: <N> notes, ...`. Then ask an agent in the T3 cockpit: "What is the first line of the Nix brain index?"
