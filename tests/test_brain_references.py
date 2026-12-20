@@ -49,9 +49,15 @@ class BrainReferenceTests(unittest.TestCase):
         for name, text in texts():
             self.assertNotIn("project-kb-boundary", text, name)
 
+    def test_the_rename_note_is_the_only_old_name_in_plan(self):
+        lines = [line for line in (ROOT / "docs/refactor/plan.md").read_text().splitlines() if OLD in line]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("The company brain was renamed from `its-nix/knowledgebase`"), lines[0])
+
     def test_live_source_of_truth_rows_do_not_use_the_retired_route(self):
         plan = (ROOT / "docs/refactor/plan.md").read_text()
-        self.assertNotIn("private knowledgebase under `ventures/<name>/`", plan)
+        self.assertNotIn("ventures/<name>/", plan)
+        self.assertEqual(plan.count("added with `brain add`"), 2)
 
 
 if __name__ == "__main__":
