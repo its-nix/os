@@ -366,6 +366,19 @@ def pack_volumes(core, names, core_names):
     return {'t3': {'volumes': volumes}}
 
 
+# Keeps the Nix brain current in every harness inside nixos-t3. The wizard installs it once by hand
+# (docs/runbooks/BRAIN-ON-T3.md); this only refreshes it. `brain refresh` limits itself to once every 6 hours.
+BRAIN_REFRESH = ['docker', 'exec', 'nixos-t3', 'node', '/var/lib/t3/.nix/brain/bin/brain', 'refresh']
+
+
+def refresh_brain(run):
+    """Best effort: a deploy never depends on the brain."""
+    try:
+        run(['timeout', '120'] + BRAIN_REFRESH)  # a slow network must not hold the deploy
+    except (OSError, subprocess.CalledProcessError):
+        print('brain refresh skipped: the brain is not installed in nixos-t3, or it failed', file=sys.stderr)
+
+
 def apply(revision, source, state, current, run=run, units=sync_recovery_units,
           login=install_hindsight_login, retire_drive=retire_drive_bridge):
     """Deploy T3 and Hindsight. The Twenty CRM is retired: the deploy never starts, configures or
@@ -423,6 +436,7 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
         units(source, run)
         login(source)
         retire_drive(state, run)
+        refresh_brain(run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.
