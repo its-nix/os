@@ -45,6 +45,11 @@ class BrainReferenceTests(unittest.TestCase):
             self.assertIn("brain add", text, name)
             self.assertNotIn("ventures/", text, name)
             self.assertIn("everyone in the organization can read the brain", text.lower(), name)
+            # The routing sentence itself: no wildcard that could swallow a "do not".
+            self.assertRegex(text, r"(?i)sensitive notes(?: \([^).]*\))? go in the private company brain \(`its-nix/brain`\), added with `brain add`\.", name)
+            # nix-master never retains customer details, so no venture document may list them as brain notes.
+            self.assertNotIn("business client names", text.lower(), name)
+            self.assertRegex(text, r"(?i)secrets, client names and customer records (?:stay )?out of it too", name)
 
     def test_no_instruction_points_at_the_retired_boundary_note(self):
         for name, text in texts():

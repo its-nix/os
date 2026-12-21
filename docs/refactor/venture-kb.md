@@ -28,4 +28,4 @@ python scripts/validate.py --root /path/to/venture/kb
 
 ## Sensitive notes
 
-Until a venture repository is private, `kb/` holds only public-safe text. Its sensitive notes go in the private company brain (`its-nix/brain`), added with `brain add`. People with access to that repository can read every venture's notes there, so this is a temporary place, and secrets and customer records stay out of it too. Everyone in the organization can read the brain. The notes move into `kb/` when the venture goes private.
+Until a venture repository is private, `kb/` holds only public-safe text. Its sensitive notes go in the private company brain (`its-nix/brain`), added with `brain add`. People with access to that repository can read every venture's notes there, so this is a temporary place, and secrets, client names and customer records stay out of it too. Everyone in the organization can read the brain. The notes move into `kb/` when the venture goes private.
