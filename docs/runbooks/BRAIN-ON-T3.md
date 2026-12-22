@@ -42,7 +42,7 @@ ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/
 ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 sh -c "find .agents/skills .codex/skills .claude/skills .config/opencode/skills .config/opencode/skill .gemini/antigravity-cli/skills -type l 2>&1 >/dev/null | grep -v \"No such file or directory\""'
 ```
 
-Folders that do not exist are normal, so the first two hide those errors. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
+Folders that do not exist are normal, so the first two hide those errors. If either lists a link, find out what made it. A link to the brain (`readlink` shows exactly `/var/lib/t3/.nix/brain/skills/brain`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
 
 Then:
 
@@ -71,7 +71,7 @@ ssh -l nixos vps 'docker exec nixos-t3 codex plugin remove brain@nixkit'
 ssh -l nixos vps 'docker exec nixos-t3 agy plugin uninstall brain'
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin list'    # note the brain entry's name, like brain-1a2b3c4d
 ssh -l nixos vps 'docker exec nixos-t3 grok plugin uninstall brain-1a2b3c4d'    # use the name from the list
-ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; if [ -L \$l ]; then case \$(readlink \$l) in /var/lib/t3/.nix/brain/*) rm \$l || exit 1;; *) echo not-a-brain-link; exit 1;; esac; fi; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "l=/var/lib/t3/.agents/skills/brain; if [ -L \$l ]; then case \$(readlink \$l) in /var/lib/t3/.nix/brain/skills/brain) rm \$l || exit 1;; *) echo not-a-brain-link; exit 1;; esac; fi; mv /var/lib/t3/.nix/brain /var/lib/t3/.nix/brain.removed-\$(date +%Y%m%d%H%M%S)"'
 ```
 
-With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** It may hold a note that exists nowhere else, and no quick command proves it does not, so this runbook never deletes it. Removing it is a separate decision for a person who has looked through it. The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and stops without moving anything if that link is not the brain's or cannot be removed.
+With the write copy moved aside, the deploy's `brain refresh` fails and is skipped, so nothing else needs changing. The checkout is now at `/var/lib/t3/.nix/brain.removed-<timestamp>`, a new name each time. **Leave it there.** It may hold a note that exists nowhere else, and no quick command proves it does not, so this runbook never deletes it. Removing it is a separate decision for a person who has looked through it. The `sh -c` above also removes a leftover OpenCode link to the brain, if an earlier wizard run made one, and stops without moving anything if that link points anywhere but exactly there, or cannot be removed.
