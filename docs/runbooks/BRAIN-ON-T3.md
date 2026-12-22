@@ -34,14 +34,15 @@ The wizard lists each step before it runs it. A token limited to chosen repos ca
 
 ## Check
 
-First, that no symlink will stop the deploy. Both commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders:
+First, that no symlink will stop the deploy. All three commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders; the third shows any error other than "folder does not exist" (for example a folder the T3 user cannot read, which the inventory also refuses):
 
 ```bash
 ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>/dev/null'
 ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>/dev/null'
+ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 sh -c "find .agents/skills .codex/skills .claude/skills .config/opencode/skills .config/opencode/skill .gemini/antigravity-cli/skills -type l 2>&1 >/dev/null | grep -v \"No such file or directory\""'
 ```
 
-Folders that do not exist are normal, so errors are hidden. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
+Folders that do not exist are normal, so the first two hide those errors. If either lists a link, find out what made it. A link to the brain (`readlink` shows `/var/lib/t3/.nix/brain/...`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
 
 Then:
 
@@ -62,7 +63,7 @@ ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain ref
 
 ## Undo
 
-Remove the plugin with each harness's own command, then only the brain's own files. Do not delete the `kit-*` clones or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet. The brain copy is moved aside, not deleted.
+Remove the plugin with each harness's own command, then only the brain's own files. **Run the commands one at a time, and run the last one (the move) only after every earlier one succeeded or said the plugin is not installed. If one fails for another reason, stop and fix it first: do not move the checkout while a harness still points at it.** Do not delete the `kit-*` clones or the rest of `/var/lib/t3/.nix`: other things may live there, and the brain copy may hold a note that has not been pushed yet. The brain copy is moved aside, not deleted.
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 claude plugin uninstall brain@nixkit --scope user'
