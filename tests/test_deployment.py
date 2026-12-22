@@ -65,6 +65,45 @@ class DeploymentTests(unittest.TestCase):
             return ''
         return healthy
 
+    def test_deploy_refreshes_the_brain_once_with_an_argument_list(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            calls = []
+            healthy = self.healthy_runner(calls)
+            seen = []
+
+            def runner(argv, input=None):
+                if argv[-1] == 'refresh':  # by now the healthy receipt must already be on disk
+                    seen.append(json.loads((state / 'deployment.json').read_text())['status'])
+                return healthy(argv, input)
+
+            apply('d' * 40, ROOT, state, Path(td) / 'current', run=runner)
+            self.assertEqual(['healthy'], seen)
+            self.assertEqual('refresh', calls[-1][-1])  # after every read-back, the listener check and the receipt
+            refreshes = [c for c in calls if c[-1] == 'refresh']
+            self.assertEqual([['timeout', '120'] + deployment.BRAIN_REFRESH], refreshes)
+            self.assertEqual(['docker', 'exec', 'nixos-t3', 'node', '/var/lib/t3/.nix/brain/bin/brain', 'refresh'],
+                             refreshes[0][2:])
+            self.assertEqual('healthy', json.loads((state / 'deployment.json').read_text())['status'])
+
+    def test_a_failing_brain_refresh_never_fails_the_deploy(self):
+        for failure in (subprocess.CalledProcessError(1, deployment.BRAIN_REFRESH), OSError('no docker'),
+                        subprocess.CalledProcessError(124, deployment.BRAIN_REFRESH),
+                        UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')):
+            with self.subTest(failure=type(failure).__name__), tempfile.TemporaryDirectory() as td:
+                state = self.prepare_state(td)
+                calls = []
+                healthy = self.healthy_runner(calls)
+
+                def runner(argv, input=None, failure=failure, healthy=healthy):
+                    if argv[-1] == 'refresh':
+                        raise failure
+                    return healthy(argv, input)
+
+                apply('e' * 40, ROOT, state, Path(td) / 'current', run=runner)
+                receipt = json.loads((state / 'deployment.json').read_text())
+                self.assertEqual(('healthy', 'e' * 40), (receipt['status'], receipt['revision']))
+
     def test_failed_rollout_preserves_native_state_and_successful_receipt(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
@@ -73,13 +112,17 @@ class DeploymentTests(unittest.TestCase):
             receipt.write_text('{"revision":"previous-good-revision"}\n')
             previous = receipt.read_bytes()
 
+            calls = []
+
             def unhealthy(argv, input=None):
+                calls.append(argv)
                 if 'up' in argv:
                     raise subprocess.CalledProcessError(1, ['docker', 'compose', 'up'])
                 return ''
 
             with self.assertRaises(subprocess.CalledProcessError):
                 apply('a' * 40, ROOT, state, Path(td) / 'current', run=unhealthy)
+            self.assertFalse([c for c in calls if c[-1] == 'refresh'])  # a failed deploy never refreshes the brain
             self.assertEqual(previous, receipt.read_bytes())
             self.assertEqual('Learning must survive failed deployment', memory.read_text())
             self.assertEqual('failed', json.loads((state / 'deployment-attempt.json').read_text())['status'])

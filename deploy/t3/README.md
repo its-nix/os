@@ -67,6 +67,10 @@ Logins persist in `t3/home`. Unattended use must follow each provider's terms; A
 
 The Antigravity ACP runtime is installed from T3's provider settings into the persistent home. Grok is supported through the pinned `grok` CLI.
 
+## The Nix brain
+
+The company brain (`its-nix/brain`) is installed by hand, once, with the NixKit wizard, into Claude Code, Codex, Grok and Antigravity in this container, so agents can search it and add to it. OpenCode and Pi are left out on purpose: the wizard sets them up with a symlink, and the deploy refuses a home that has one. Every healthy deploy tries to refresh the brain (best effort; a failure never blocks the deploy). Install, check and undo: [docs/runbooks/BRAIN-ON-T3.md](../../docs/runbooks/BRAIN-ON-T3.md).
+
 ## Restore and known limits
 
 - **Restore on a new host.** The recovery bundle's `compose.json` names the exact `nixos-t3:<tag>` image without a build context. Before `compose up`, build it from the OS repository at the manifest's `os_revision`: `docker build -t nixos-t3:<tag> deploy/t3`.
