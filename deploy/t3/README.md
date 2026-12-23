@@ -70,7 +70,7 @@ The company brain (`its-nix/brain`) is installed by hand, once, with the NixKit 
 
 ## Restore and known limits
 
-- **Restore on a new host.** The recovery bundle's `compose.json` names the exact `nixos-t3:<tag>` image without a build context. Before `compose up`, build it from the OS repository at the manifest's `os_revision`: `docker build -t nixos-t3:<tag> deploy/t3`.
+- **Restore on a new host.** The recovery bundle's `compose.json` names the exact `nixos-t3:<tag>` image without a build context. Before `compose up`, build it from the OS repository at the manifest's `os_revision`: `docker build -t nixos-t3:<tag> deploy/t3`. Also before `compose up`, delete any `company-memory` entry from the restored `state/t3/home/.t3/userdata/settings.json` (keep the other settings), as in [Restore on a replacement VPS](../../docs/DOCKERHUB-RECOVERY.md#restore-on-a-replacement-vps).
 - **Worktrees are not backed up.** `t3/work` is rebuildable from GitHub. Unpushed local commits there are lost on a host loss, so agents push branches early.
 - **Deploys don't roll back automatically.** A failed health check can leave newer containers running with the previous receipt. Deploy a reviewed fix or revert.
 - **Pinning is partial.** Archives and the base image are pinned by checksum or digest; harness CLIs are pinned by exact version. APT packages and npm transitive dependencies are not lockfile-pinned.
