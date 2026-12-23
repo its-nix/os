@@ -29,6 +29,9 @@ class BrainCaptureTests(unittest.TestCase):
         inventory = (ROOT / "deploy/hetzner/inventory.json").read_text()
         self.assertNotIn("/mcp/company/", inventory)
         self.assertIn("has no `company-memory` key", inventory)
+        # Exactly two mentions: the delete-before-start instruction and the absence check. A third could tell an operator to enable it.
+        self.assertEqual(inventory.count("company-memory"), 2)
+        self.assertIn("before T3 first starts", inventory)
         self.assertNotIn("recall from the company bank", inventory.lower())
 
     def test_recall_looks_in_the_brain(self):
