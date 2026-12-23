@@ -21,14 +21,15 @@ class BrainCaptureTests(unittest.TestCase):
         self.assertNotIn("company-memory", SKILL)
 
     def test_setup_docs_no_longer_create_the_company_memory_setting(self):
-        # Removed from production on 2026-12-23. The setup block must not bring it back, and the inventory's
-        # restore check must not ask for it. Mentions of the removal itself are fine.
+        # Removed from production on 2026-12-23. The T3 setup doc must not name it at all (the removal note lives
+        # in the Hindsight README), and the inventory may name it only to say it must be absent after a restore.
         setup = (ROOT / "deploy/t3/README.md").read_text()
         self.assertNotIn("company-memory", setup)
         self.assertNotIn("/mcp/company/", setup)
         inventory = (ROOT / "deploy/hetzner/inventory.json").read_text()
-        self.assertNotIn("company-memory", inventory)
         self.assertNotIn("/mcp/company/", inventory)
+        self.assertIn("has no `company-memory` key", inventory)
+        self.assertNotIn("recall from the company bank", inventory.lower())
 
     def test_recall_looks_in_the_brain(self):
         self.assertIn("brain search", step(2))

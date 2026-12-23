@@ -78,7 +78,7 @@
       "what": "Hindsight API key, also in T3's environment",
       "moves": "recovery image",
       "disposition": "move-recovery",
-      "verify": "From inside nixos-t3, GET http://hindsight:8888/v1/default/banks with the header Authorization: Bearer $HINDSIGHT_API_TENANT_API_KEY must return 200 (401 without the header). Once a venture has a bank, also recall from it through T3's venture-memory MCP."
+      "verify": "From inside nixos-t3, GET http://hindsight:8888/v1/default/banks with the header Authorization: Bearer $HINDSIGHT_API_TENANT_API_KEY must return 200 (401 without the header). Also check that /var/lib/t3/.t3/userdata/settings.json in nixos-t3 has no `company-memory` key under mcpServers: a backup taken before 2026-12-23 brings it back, so stop T3, delete that one key and keep the rest of the file, then start T3. Once a venture has a bank, also recall from it through T3's venture-memory MCP."
     },
     {
       "where": "/srv/nix-clean/hindsight (Codex home)",
