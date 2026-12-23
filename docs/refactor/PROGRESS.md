@@ -9,18 +9,22 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 - **Phase 0 is merged** (#193, `7288207`, 2026-12-15). **M1 is live in production since 2026-12-17.** The workflows, `nix-master` and `AGENTS.md` are merged (#197, `7c93e00`). Gate A2 was approved, and the go-live PR is merged (#205, `b69a9f7`, deployed 20:00 UTC). See [Go-live results](#go-live-results).
 - **Self-improvement design:** [self-improvement.md](self-improvement.md), merged in #203. Never push the old local branch `refactor/self-improvement-spec`: it sits on an unsanitized draft (`e7c4797`), and its spec is superseded.
 - **Private detail:** the security findings and infrastructure detail are in `its-nix/brain` at `company/os-refactor-risk-register.md`, through their own PR. Public docs here hold no security findings.
-- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows and `company-memory` on, T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. On 2026-12-19 the founder stopped Hermes and the Twenty CRM by hand, with their restart policy set to `no`. T3 and Hindsight keep running. See [M3 progress](#m3-progress). The same day the founder ordered Hermes removed completely: its container and images are deleted, and its code is removed by the change in [M3 progress](#m3-progress).
+- **Live changes, all approved at gate A2 or by the founder in the thread:** production T3 v0.1.16 with workflows on (and `company-memory`, removed on 2026-12-23 by the operator with the founder's approval), T3 Connect signed in with push notifications on (T3 sends none for workflow questions, so a Discord message does that), one issue webhook on `its-nix/os`, the five workflow labels, and the `founder-approval` environment. The founder added Issues write to the production `gh` token and approved deleting the unused Paperclip image. On 2026-12-19 the founder stopped Hermes and the Twenty CRM by hand, with their restart policy set to `no`. T3 and Hindsight keep running. See [M3 progress](#m3-progress). The same day the founder ordered Hermes removed completely: its container and images are deleted, and its code is removed by the change in [M3 progress](#m3-progress).
 
 ## Done
 
 ### Phase 0
 
-- [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](audit.md).
+- [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](https://github.com/its-nix/os/blob/05defa9/docs/refactor/audit.md).
 - [x] Capability checks against upstream source, docs and local tests: [capabilities.md](capabilities.md). Re-checked on 2026-12-15 for T3 webhooks, Workflows and Connect at v0.1.16 (T2c, T2d, T11, T13, T17–T20), GitHub tokens, environments and the ruleset (G11, G13–G16), the worker's status values (TD9) and the CI risk tiers (R6).
 - [x] Revised plan: architecture, governance, source of truth, the vertical slice with acceptance tests, every change sorted into five classes, the Hermes map, effort, four gates and open decisions: [plan.md](plan.md).
 - [x] Verify, checked by hand:
   - Every item H1–H37 in the audit has an outcome in the plan's function map.
   - Every capability the plan calls native has a **verified** row in the register. Rows the slice needs that are unclear or untested (W1–W3, T15, T21, T2d, R3, HD1c, M10a, R5) are in the plan's table "Test before relying on it", each with a fallback.
+
+## Repository cleanup (2026-12-23)
+
+The founder asked for the smallest repository that does the job. Removed because nothing deployed used them: ledger, reports, bookings, drift report, coding evals, feature flags, preview and UI verification, the pilot input files and finished plans. All of it is in Git at `05defa9`; the rehearsal plan moved to `docs/runbooks/HETZNER-REHEARSAL.md`. Entries below that mention these files are history. The deploy now compares dependency pins only, so `installed-inputs.json` on the host is no longer read.
 
 ## Open questions
 
@@ -70,7 +74,6 @@ Left in M3:
 
 - **After merge:** the first deploy succeeded. Still to check: the next nightly backup publishes without `hermes/`, and one restore of that image is verified (plan N3).
 - **Founder, by hand:** reset the Hermes Discord bot token, delete the Google "Nix Hermes" app grant, and possibly a Copilot authorization that Hermes used.
-- **Input files:** remove `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/` in one change that also drops them from `native_inputs()`. An operator then records the new `native_inputs()` in `/srv/nix-clean/installed-inputs.json` before that change deploys. After that, `hermes` can leave `RUNTIMES`.
 - **Deploy SSH timeouts:** GitHub runners sometimes time out when connecting to the server's SSH port. This happened three times on 2026-12-19, and a re-run worked each time. Find the cause, or add a retry.
 - **Venture doctrine:** the audit keeps the business doctrine of `skills/venture-lead/DOCTRINE.md`, but its verbs are Hermes Kanban. It is removed with Hermes and can be rewritten for T3 from Git at `ef32819`.
 - **Twenty:** waits for the founder's CRM decision (see [Open questions](#open-questions)).
@@ -110,7 +113,7 @@ Done on 2026-12-17, except the org Project in step 6 and the acceptance list in 
 2. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
 3. The founder approves the waiting job on GitHub. Merge. The deployment restarts T3 and Hindsight.
 4. Read back: both containers healthy, and Hermes still reaches T3 (`hermes mcp test t3`).
-5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows and `company-memory`. Check recall and retain from one Claude and one Codex thread.
+5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows. Check recall and retain from one Claude and one Codex thread once a venture has a `venture-memory`.
 6. The founder signs in to T3 Connect. Add the webhook on `its-nix/os` with the key from the host. Create the labels and the org Project with auto-add.
 7. Run the acceptance list in [plan.md](plan.md#acceptance-the-slice-is-done-when-each-line-has-a-recorded-run) on real issues, with a Discord notice among them.
 
@@ -123,7 +126,7 @@ Production, 2026-12-17. The numbers are the [acceptance](plan.md#acceptance-the-
 | Before merging | The agent token cannot decide the waiting `high-stakes` job. The founder then approved it on GitHub |
 | Backup first | The day's automatic backup had failed: first on its time limit, then on its disk limit. With the founder's approval the unused Paperclip image was removed, which freed enough space. A backup started by hand was published at 19:36 UTC |
 | Deploy | T3 v0.1.16 and Hindsight healthy, Hermes reaches T3 with 67 tools. The `deploy` job hit its 15-minute limit while `compose up` ran, so GitHub shows it cancelled. The host finished on its own and recorded the new revision as healthy |
-| Memory (line 5, in part) | A Claude thread retained a note, and a Codex thread recalled it. Hindsight's real extraction ran. The `${VAR}` header works for Codex too |
+| Memory (line 5, in part, for the `company` bank, since retired) | A Claude thread retained a note, and a Codex thread recalled it. Hindsight's real extraction ran. The `${VAR}` header works for Codex too |
 | T3 Connect | Signed in from the device link. In a container the service setup step fails by design. A T3 restart then provisioned the link and the tunnel. Push notifications are on |
 | Webhook | GitHub's ping reached the workflow through the relay and was skipped as "not an issue event" |
 | Line 1 | **Passed on 2026-12-18.** #206 started from the `agent` label. The first step failed because the token had no Issues write. After the founder added it, the run resumed, and the agent made the change. It returned `blocked` because its checks were still running, then went on in the same thread and opened PR #207 on its own. After "retry" the new attempt continued #207, and the workflow merged it on green CI (`638a81c`, 11:55 UTC). #206 closed |
@@ -197,7 +200,7 @@ Engineering calls made without escalation.
 | Item | Where |
 | --- | --- |
 | Deployed revision `b69a9f7`, healthy 2026-12-17 20:00 UTC | The host's health record, read back after the deploy |
-| Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](evidence/harness-discovery.md) |
+| Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](https://github.com/its-nix/os/blob/05defa9/docs/refactor/evidence/harness-discovery.md) |
 | The deployed T3 is stock upstream | `deploy/t3/Dockerfile` downloads the release tarball at the pinned `T3_VERSION`; no fork or patch |
 | T3 webhooks and Workflows at v0.1.16 | Upstream files cited in capabilities T2c, T2d, T17–T20, read with `gh api repos/pingdotgg/t3code/contents/<path>?ref=v0.1.16` on 2026-12-15 |
 | GitHub token, environment and ruleset facts | Capabilities G11, G13–G16; the ruleset read was read-only |

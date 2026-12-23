@@ -10,17 +10,13 @@ Ongoing delivery and the `nixos` operator are in [Tracked VPS delivery](../docs/
 
 `scripts/deploy-os.sh` is the root launcher. It checks out an exact `main` revision and runs `scripts/deploy-os.py`, which:
 
-1. Refuses when the host's `/srv/nix-clean/installed-inputs.json` differs from `native_inputs()` of the release, or when the host's dependency pins differ from `versions.json`.
+1. Refuses when the host's dependency pins differ from `versions.json`.
 2. Creates any missing T3, approval and Hindsight state, builds the T3 image only when its tag is missing, and prepares the skill packs from the pinned Kit checkout at `/srv/nix-clean/inputs/kit`.
 3. Runs `docker compose config`, `pull` and `up --wait`. It never runs `down`, removes volumes or repairs ownership recursively. It stops a retired container that still runs, and never removes it.
 4. Reads back both images and their health, and checks that ports 3773 (T3) and 18888 (Hindsight) listen on loopback only.
 5. Installs the recovery units and the Hindsight login helper, then moves the source pointer and writes the receipts.
 
 A failed deploy leaves the previous healthy receipt and a failed attempt. There is no automatic rollback.
-
-## Native inputs
-
-`native_inputs()` hashes the dependency pins in `versions.json` and five files: `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/{lead,engineer,reviewer}.md`. These five files are from the Paperclip and Hermes pilot, and nothing else reads them now. They stay byte-identical, because a change makes every deploy refuse until an operator records the new `native_inputs()` in `installed-inputs.json` on the host. Removing them is a separate change with that host step. The `knowledgebase` pin in `versions.json` and `prepare-clean-os.py` keep the old repository name for the same reason: the company brain was renamed `its-nix/brain`, and GitHub redirects the old name.
 
 ## Prepare a host by hand
 

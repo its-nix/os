@@ -2,7 +2,6 @@
 """Apply a verified main revision to existing native state; never prepare new homes."""
 
 from datetime import date, datetime, timezone
-import errno
 import hashlib
 import json
 import os
@@ -137,33 +136,6 @@ def hindsight_api_key(state):
     return match.group(1)
 
 
-def retire_drive_bridge(state, run, *, bin_dir=Path('/usr/local/sbin'),
-                        unit_dir=Path('/etc/systemd/system'), sudoers_dir=Path('/etc/sudoers.d')):
-    """Remove the old bridge, preserving any vault contents."""
-    timer, service = (unit_dir / f'nix-drive.{kind}' for kind in ('timer', 'service'))
-    wrapper, sudoers = bin_dir / 'nix-drive', sudoers_dir / 'nix-drive-login'
-    if timer.exists() or timer.is_symlink():
-        run(['systemctl', 'disable', '--now', timer.name])
-    if service.exists() or service.is_symlink():
-        run(['systemctl', 'stop', service.name])
-    if any(path.exists() or path.is_symlink() for path in (timer, service, wrapper, sudoers)):
-        timer.unlink(missing_ok=True)
-        service.unlink(missing_ok=True)
-        run(['systemctl', 'daemon-reload'])
-        # Keep the host files until reload succeeds so an interrupted run retries it.
-        sudoers.unlink(missing_ok=True)
-        wrapper.unlink(missing_ok=True)
-
-    vault = state / 'vault'
-    if not vault.is_symlink():
-        for path in (vault / 'Workspace', vault / 'Policies (from Git)', vault):
-            try:
-                path.rmdir()
-            except OSError as exc:
-                if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENOTEMPTY, errno.EEXIST):
-                    raise
-
-
 def install_hindsight_login(source, bin_dir=Path('/usr/local/bin'), tmpfiles_dir=Path('/etc/tmpfiles.d'), run=run):
     """Root-owned copy of the founder's one-time Hindsight sign-in, runnable by the `nixos` operator
     (who cannot read the release directory)."""
@@ -207,16 +179,6 @@ def sync_recovery_units(source, run, unit_dir=Path('/etc/systemd/system')):
     if changed:
         run(['systemctl', 'daemon-reload'])
     return changed
-
-
-def native_inputs(source):
-    versions = json.loads((source / 'deploy/versions.json').read_text())
-    files = ['deploy/pilot.json', 'scripts/prepare-clean-os.py']
-    files += ['deploy/roles/' + role + '.md' for role in ('lead', 'engineer', 'reviewer')]
-    return {
-        'dependencies': {k: v for k, v in versions.items() if k not in RUNTIMES},
-        'instructions': {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in files},
-    }
 
 
 def _root_write(directory, name, text, mode):
@@ -380,7 +342,7 @@ def refresh_brain(run):
 
 
 def apply(revision, source, state, current, run=run, units=sync_recovery_units,
-          login=install_hindsight_login, retire_drive=retire_drive_bridge):
+          login=install_hindsight_login):
     """Deploy T3 and Hindsight. The Twenty CRM is retired: the deploy never starts, configures or
     checks it, and leaves its state directory untouched."""
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
@@ -393,12 +355,10 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
     try:
         if current.exists() and not current.is_symlink():
             raise ValueError('Operator must adopt the existing source directory as a symlink first')
-        desired = native_inputs(source)
-        if json.loads((state / 'installed-inputs.json').read_text()) != desired:
-            raise ValueError('Native inputs changed; refresh KB, Kit, profiles or instructions explicitly first')
         versions = json.loads((source / 'deploy/versions.json').read_text())
         installed = json.loads((state / 'versions.json').read_text())
-        if {k: v for k, v in installed.items() if k not in RUNTIMES} != desired['dependencies']:
+        if ({k: v for k, v in installed.items() if k not in RUNTIMES}
+                != {k: v for k, v in versions.items() if k not in RUNTIMES}):
             raise ValueError('Installed native dependency pins do not match the reviewed source')
         candidate.write_text(''.join(key + '=' + json.dumps(value) + '\n' for key, value in {
             'NIX_CLEAN_ROOT': str(state), 'T3_BUILD_TAG': t3_build_tag(source),
@@ -435,7 +395,6 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
                 raise ValueError('A pilot listener is missing or is not exclusively loopback')
         units(source, run)
         login(source)
-        retire_drive(state, run)
         link = current.with_name(current.name + '.next')
         if link.is_symlink():
             link.unlink()  # Recover a temporary pointer left by an interrupted deployment.

@@ -22,7 +22,7 @@ Models and providers (set in `deploy/compose.yaml`):
 
 ## Banks
 
-T3's MCP setting (`company-memory`, set once as in [deploy/t3/README.md](../t3/README.md)) points every agent at the bank `company`. Nothing new should be retained there: cross-venture knowledge goes to the company brain (`brain add`). A venture project gets `venture-<id>` when it joins.
+T3 has no company-wide MCP setting: the `company-memory` setting was removed on 2026-12-23, and the bank `company` stays in the database, unused. Cross-venture knowledge goes to the company brain (`brain add`). A venture project gets `venture-<id>` when it joins, set up as in [deploy/t3/README.md](../t3/README.md).
 
 The banks of the old agent profiles (`lnx`, `engineer`, `reviewer`, `personal` and `venture-<name>`) stay in the database. Nothing has written to them since 2026-12-19.
 
