@@ -18,7 +18,7 @@
     "C901": 1,
     "SIM105": 1,
     "TRY301": 5,
-    "UP017": 4
+    "UP017": 3
   },
   "scripts/verify.py": {
     "C901": 1
@@ -34,7 +34,7 @@
   },
   "tests/test_full_recovery_publish.py": {
     "B023": 1,
-    "SIM117": 13
+    "SIM117": 12
   },
   "tests/test_hindsight_memory.py": {
     "SIM117": 1
