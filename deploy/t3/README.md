@@ -29,22 +29,19 @@ Mounted by the deployment, all read-only except the outbox:
 
 ## Workflows, memory and Connect: one-time setup
 
-Turn on workflows and the `company-memory` setting. That bank is no longer a place for cross-venture knowledge: the company brain is (`brain add`, see the nix-master skill), and a venture's own lessons go in its `venture-memory`. It merges two settings and takes effect without a restart. The memory key stays in the container's environment; the setting holds only its name:
+Turn on workflows. There is no company-wide memory setting: cross-venture knowledge goes to the company brain (`brain add`, see the nix-master skill), and a venture's own lessons go in its `venture-memory`, added per venture below. The change takes effect without a restart:
 
 ```bash
 docker exec -i nixos-t3 node - <<'JS'
 const fs = require('fs'), path = '/var/lib/t3/.t3/userdata/settings.json';
 const settings = JSON.parse(fs.readFileSync(path));
 settings.workflowsEnabled = true;
-settings.mcpServers = { ...settings.mcpServers, 'company-memory': { enabled: true, transport: {
-  type: 'http', url: 'http://hindsight:8888/mcp/company/',
-  headers: [{ name: 'Authorization', value: 'Bearer ${HINDSIGHT_API_TENANT_API_KEY}', sensitive: false }] } } };
 fs.writeFileSync(path, JSON.stringify(settings, null, 2) + '\n');
 JS
 docker exec nixos-t3 t3 workflow hooks   # prints the secret webhook path: do not share it
 ```
 
-When a venture's repository joins `workflows/config/repos.json`, add `venture-memory` (`/mcp/venture-<id>/`) to that T3 project only, in its MCP settings.
+When a venture's repository joins `workflows/config/repos.json`, add `venture-memory` (`/mcp/venture-<id>/`) to that T3 project only, in its MCP settings. The key stays in the container's environment; the setting holds only its name (`Authorization: Bearer ${HINDSIGHT_API_TENANT_API_KEY}`).
 
 T3 Connect gives the webhook a public address and sends push notifications. The founder signs in once:
 

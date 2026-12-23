@@ -78,7 +78,7 @@
       "what": "Hindsight API key, also in T3's environment",
       "moves": "recovery image",
       "disposition": "move-recovery",
-      "verify": "Recall from the company bank through T3's company-memory MCP."
+      "verify": "Confirm Hindsight answers on /health, and recall from a venture bank through T3's venture-memory MCP once a venture has one."
     },
     {
       "where": "/srv/nix-clean/hindsight (Codex home)",
