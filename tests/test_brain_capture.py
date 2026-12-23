@@ -24,7 +24,7 @@ class BrainCaptureTests(unittest.TestCase):
         # Removed from production on 2026-12-23. The setup block must not bring it back, and the inventory's
         # restore check must not ask for it. Mentions of the removal itself are fine.
         setup = (ROOT / "deploy/t3/README.md").read_text()
-        self.assertNotIn("'company-memory'", setup)
+        self.assertNotIn("company-memory", setup)
         self.assertNotIn("/mcp/company/", setup)
         inventory = (ROOT / "deploy/hetzner/inventory.json").read_text()
         self.assertNotIn("company-memory", inventory)

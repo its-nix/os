@@ -41,7 +41,7 @@ JS
 docker exec nixos-t3 t3 workflow hooks   # prints the secret webhook path: do not share it
 ```
 
-When a venture's repository joins `workflows/config/repos.json`, add `venture-memory` (`/mcp/venture-<id>/`) to that T3 project only, in its MCP settings. The key stays in the container's environment; the setting holds only its name (`Authorization: Bearer ${HINDSIGHT_API_TENANT_API_KEY}`).
+When a venture's repository joins `workflows/config/repos.json`, add `venture-memory` (`http://hindsight:8888/mcp/venture-<id>/`) to that T3 project only, in its MCP settings. The key stays in the container's environment; the setting holds only its name (`Authorization: Bearer ${HINDSIGHT_API_TENANT_API_KEY}`).
 
 T3 Connect gives the webhook a public address and sends push notifications. The founder signs in once:
 
