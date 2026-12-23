@@ -70,7 +70,7 @@ Given in the T3 thread "Explore Repository Contents", and in the [progress log](
 
 ## Coding evals: parked
 
-The runner in [`evals/`](../../evals/README.md) and a private set of tasks from merged venture PRs exist and work. They show whether an agent can write code that passes tests, not what the founder corrects. No container, baseline or threshold will be built unless a question comes up that only they can answer.
+The runner in [`evals/`](https://github.com/its-nix/os/blob/05defa9/evals/README.md) and a private set of tasks from merged venture PRs were built, then removed from the repository to keep it small. They show whether an agent can write code that passes tests, not what the founder corrects. No container, baseline or threshold will be built unless a question comes up that only they can answer.
 
 ## Open decision: actions outside the system
 
