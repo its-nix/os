@@ -32,4 +32,4 @@ python3 -m unittest discover -s tests
 python3 scripts/verify.py
 ```
 
-CI sets a risk tier for each pull request. Medium and high tiers need a review by a different model; CI does not check for it for now. High tier also runs the `high-stakes` job, which waits for the founder once `founder-approval` is set up (plan gate A2). Never claim a review that did not happen.
+CI sets a risk tier for each pull request. No review by a different model is required for now. High tier also runs the `high-stakes` job, which waits for the founder once `founder-approval` is set up (plan gate A2). Never claim a review that did not happen.

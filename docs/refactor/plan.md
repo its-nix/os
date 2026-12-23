@@ -133,7 +133,7 @@ A task only the founder can perform, such as a payment or a new credential, beco
 
 ### Review policy
 
-- Every PR gets one independent review by a different model.
+- No review by a different model is required for now (removed 2026-12-23).
 - Critical and high findings are fixed before merge. Medium and low findings become one follow-up issue.
 - A PR gets at most two review rounds. A third round runs only if a fix added new behaviour.
 - A review does not need zero findings to pass.
@@ -388,7 +388,6 @@ Security findings are in the private register named at the top. Operational risk
 | The T3 upgrade breaks the live Hermes-to-T3 path before removal | A2 includes a read-back of Hermes's T3 connection. Roll back the pin on failure |
 | Restart recovery repeats a side effect | Workflow steps are journaled (T17). Every external write is keyed on the run ID |
 | An autonomous loop creates work without bound | At most two agent steps run at once, over all runs. A run that waits for a person holds no place. Turning Workflows off in the T3 settings pauses every run, and `t3 workflow cancel` ends one |
-| A high-risk PR in this repo is reviewed and asked about again when `main` moves | CI ties the review line to the exact head, and a branch update makes a new head. Accepted for now: it costs one review and one more question. Changing that check needs its own founder decision |
 | The Hetzner cutover overlaps the removal | Decision O4 |
 | A venture goes private and loses its ruleset without anyone noticing | Visibility changes only at A4, after O8 and a read-back of the ruleset |
 | Too many skills dilute behaviour | A skill added by the loop targets one repeated correction, and is removed if that correction does not drop |
@@ -403,7 +402,7 @@ Decided on 2026-12-15: O1 to O5 and O7 as recommended, and O6 as changed by the 
 | O2 | Runtime mode for unattended agent steps | Auto, after the T15 test | Supervised would stall unattended runs. Full access removes the provider's own command review The T15 test ran unattended without a refusal, so Auto is a convenience and not a boundary. The token, the ruleset and the environment are the boundary |
 | O3 (decided) | Where you answer workflow decisions, and where you approve a high-risk merge | Answer decisions in the T3 app: a native workflow question, announced by a Discord message because T3 sends no push for it (T21b). Keep Todoist for tasks you must do yourself. A high-risk merge is approved on GitHub, through the link in the T3 question | Native `ask` needs no request file or polling loop. An answer inside T3 steers the run but enforces nothing. GitHub's environment approval does | A high-risk merge takes one extra tap, from the T3 question to GitHub. Todoist holds only real human tasks |
 | O4 | Hermes removal before or after the Hetzner cutover | Before | The new host never runs Hermes, so there is less to migrate | The slice must be live soon enough to leave 7 clean days before the cutover. If it is not, migrate Hermes as it is and remove it afterwards |
-| O5 | The local NixKit pre-push gate passes only a review with zero findings | Change the gate to the severity rule in Governance | The rule you set should hold for every push | A change in the kit repo. Until then, pushes use a bounded independent review and say so in the PR |
+| O5 | Superseded on 2026-12-23: the local NixKit pre-push gate was removed | None for now | It added bloat and slowed work down | No review is enforced until a new design is agreed |
 | O6 (decided) | Venture isolation | `kb/` in each venture's own repository, from [one template](venture-kb.md) | GitHub repository access is a real boundary, and no custom image is needed | While a venture is public, its sensitive notes sit in the private company brain (`its-nix/brain`), added with `brain add`. Agent threads are isolated only once each venture gets its own T3 environment (deferred) |
 | O7 | Algua's OpenCode loops and MeaBeclick's content machine run agents outside T3 | Leave them as venture product runtime | They are products, not company orchestration | T3 is the only orchestrator for company work, not for every agent a product runs |
 | O8 (open) | What guards merges in a private venture | GitHub Team, for the ruleset and auto-merge. Agents open PRs as a scoped GitHub App, and a code-owner rule requires your review on high-risk paths | The Free plan has none of these in private repositories, and Team has no environment reviewers there (G13, G18). With the App as author, you can approve the PR yourself | $4 per user per month, for every seat in the organization. The App needs a token-minting step (G12). This is untested. The alternative is to keep ventures public and only their sensitive notes private, at no cost |
