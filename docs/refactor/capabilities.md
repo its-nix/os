@@ -69,7 +69,7 @@ The plan upgrades to v0.1.16 (plan E1), because Workflows need v0.1.12 or later.
 
 ## Harness discovery (HD*)
 
-Tested locally on 2026-12-14 with canary fixtures, deterministic listings where they exist, and the official docs. Versions: Claude Code 2.1.339, Codex 0.174.0, OpenCode 2.4.5, Antigravity CLI (`agy`) 1.5.24, Grok 1.0.112. The VPS T3 image pins different harness versions (`deploy/versions.json`); Phase 1 re-runs these tests inside that image. Commands and output excerpts are in [evidence/harness-discovery.md](evidence/harness-discovery.md).
+Tested locally on 2026-12-14 with canary fixtures, deterministic listings where they exist, and the official docs. Versions: Claude Code 2.1.339, Codex 0.174.0, OpenCode 2.4.5, Antigravity CLI (`agy`) 1.5.24, Grok 1.0.112. The VPS T3 image pins different harness versions (`deploy/versions.json`); Phase 1 re-runs these tests inside that image. Commands and output excerpts are in [evidence/harness-discovery.md](https://github.com/its-nix/os/blob/05defa9/docs/refactor/evidence/harness-discovery.md).
 
 | ID | Capability | Verdict | Evidence |
 | --- | --- | --- | --- |

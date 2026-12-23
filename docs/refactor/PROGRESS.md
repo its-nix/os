@@ -24,7 +24,7 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 ## Repository cleanup (2026-12-23)
 
-The founder asked for the smallest repository that does the job. Removed because nothing deployed used them: ledger, reports, bookings, drift report, coding evals, feature flags, preview and UI verification, the pilot input files and finished plans. All of it is in Git at `05defa9`. Entries below that mention these files are history. The deploy now compares dependency pins only, so `installed-inputs.json` on the host is no longer read.
+The founder asked for the smallest repository that does the job. Removed because nothing deployed used them: ledger, reports, bookings, drift report, coding evals, feature flags, preview and UI verification, the pilot input files and finished plans. All of it is in Git at `05defa9`; the rehearsal plan moved to `docs/runbooks/HETZNER-REHEARSAL.md`. Entries below that mention these files are history. The deploy now compares dependency pins only, so `installed-inputs.json` on the host is no longer read.
 
 ## Open questions
 

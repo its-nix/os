@@ -1,8 +1,8 @@
 # Hetzner cutover rehearsal (increment 2)
 
-Increment 1 ships provisioning as code (`deploy/hetzner`). This increment adds state readback, verified restoration and the cutover and rollback procedure. It ships only after a rehearsal against a real restore. The rehearsal needs no purchase: run it first as an isolated restore on Hostinger into a fresh directory with no network ([Prove a restore without touching live state](../../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state)), then on the first Hetzner host.
+Increment 1 ships provisioning as code (`deploy/hetzner`). This increment adds state readback, verified restoration and the cutover and rollback procedure. It ships only after a rehearsal against a real restore. The rehearsal needs no purchase: run it first as an isolated restore on Hostinger into a fresh directory with no network ([Prove a restore without touching live state](../DOCKERHUB-RECOVERY.md#prove-a-restore-without-touching-live-state)), then on the first Hetzner host.
 
-The ordered steps are in the [cutover and rollback runbook](../../runbooks/HETZNER-CUTOVER.md).
+The ordered steps are in the [cutover and rollback runbook](HETZNER-CUTOVER.md).
 
 ## Requirements carried from independent review (2026-12-05)
 
@@ -20,11 +20,11 @@ The first draft failed review. Each item below must be met and tested.
 - On the Hetzner image, inspect the effective default user, sudo grants, authorized-key installation and root key login through the tailnet before switching the deploy target. Record the actual operator accounts with access.
 - Boot the rendered cloud-init once in a local Ubuntu 24.04 VM and validate it with `cloud-init schema`. Check the effective sshd settings with `sshd -T`. Confirm that sysstat and unattended-upgrades are active and that `sar -u` returns samples, and reboot once after `package_upgrade`.
 - Confirm both metadata rules after `systemctl stop docker && systemctl start docker`.
-- The "not found" lines are recorded in [`fixtures/hcloud-1.72.1-not-found.json`](../../../deploy/hetzner/fixtures/hcloud-1.72.1-not-found.json). Before any rerun of `apply`, record the real `server describe -o json` of the new host (including `backup_window` with backups off), its firewall JSON and `tailscale status --json` with the peer's tags. Replace the assumed shapes in the test fake with them. This is a gate: no rerun of `apply` against the new host counts as evidence until the fake is rebuilt from those fixtures.
+- The "not found" lines are recorded in [`fixtures/hcloud-1.72.1-not-found.json`](../../deploy/hetzner/fixtures/hcloud-1.72.1-not-found.json). Before any rerun of `apply`, record the real `server describe -o json` of the new host (including `backup_window` with backups off), its firewall JSON and `tailscale status --json` with the peer's tags. Replace the assumed shapes in the test fake with them. This is a gate: no rerun of `apply` against the new host counts as evidence until the fake is rebuilt from those fixtures.
 - Gate before `apply`: on a Hetzner server, confirm in the web console that `hcloud server reset-password` works on the image, because break-glass access depends on it.
 - `peer_online` counts exactly one online peer whose `HostName` is the host name and which carries the tag. It assumes Tailscale suffixes only the DNS name (`nix-os-1-1`) on a collision and keeps `HostName`. In the VM, join a second node with the same name and record both `HostName` and `DNSName`. If `HostName` also changes, match the tag plus the first DNS label instead.
 - Run a post-boot assertion script in the VM: `sshd -T`, `getent group docker` (with `nixos` a member), the metadata `iptables -C` rules, `ufw status`, and the consumed auth key. Record the minimum Tailscale version that supports `--auth-key=file:`, next to hcloud 1.72.1.
-- Join the VM with a `tag:nix-os` key and confirm that the operator machine's `tailscale status --json` shows that tag on it. Then write the JSON boot record that `apply --boot-record` checks ([format](../../../deploy/hetzner/README.md#provision)).
+- Join the VM with a `tag:nix-os` key and confirm that the operator machine's `tailscale status --json` shows that tag on it. Then write the JSON boot record that `apply --boot-record` checks ([format](../../deploy/hetzner/README.md#provision)).
 - On the cx33, check free space before the restore and record the peak disk use during it (`df`, sampled every 10 seconds). If the peak leaves less than 15% of the 80 GB free, stage the restore through a temporary Hetzner Volume or reopen the server type decision. A Volume is billed outside the server cap, so it needs its own CEO approval first.
 
 ### Cutover
@@ -40,12 +40,12 @@ The first draft failed review. Each item below must be met and tested.
 
 ### Off-host copies (Hetzner backups are off)
 - Restore the Hetzner host using only the Docker Hub recovery image, then rebuild the host from code. No Hetzner backup or snapshot may be used in this proof. Correction (2026-12-13): an earlier version of this plan also named Google Drive copies. No such copy exists; Docker Hub is the only off-host copy.
-- Confirm that a faulty or malicious capture run cannot delete or overwrite the Docker Hub history. Partly done (still a gap): on 2026-12-13 the repository's tags were made immutable ([recovery](../../DOCKERHUB-RECOVERY.md#protection-of-the-backup-history)). On 2026-12-14 the host's token was shown unable to turn the setting off, and the oldest capture was recorded (2026-11-10). Not yet tried: whether the token can delete the whole repository. Still to do: confirm it cannot. On Hetzner, sign in with a Read & Write token only and repeat both checks.
+- Confirm that a faulty or malicious capture run cannot delete or overwrite the Docker Hub history. Partly done (still a gap): on 2026-12-13 the repository's tags were made immutable ([recovery](../DOCKERHUB-RECOVERY.md#protection-of-the-backup-history)). On 2026-12-14 the host's token was shown unable to turn the setting off, and the oldest capture was recorded (2026-11-10). Not yet tried: whether the token can delete the whole repository. Still to do: confirm it cannot. On Hetzner, sign in with a Read & Write token only and repeat both checks.
 - Second copy: the CEO decided on 2026-12-13 to keep a monthly copy on their own drive. Take the first one before cutover.
 - Take a manual snapshot before cutover, under its own CEO approval, because it is billed outside the server cap. After sign-off the operator deletes that snapshot by hand. Nothing automated deletes it, and this never applies to a host.
 
 ### Rollback
-- Known limit, to be accepted by the CEO before purchase ([runbook](../../runbooks/HETZNER-CUTOVER.md) step 0): when Hetzner is healthy, rollback after real writes uses a fresh Hetzner capture. When Hetzner is broken, rollback goes back only to Hostinger's cutover state, until a restored Hetzner capture can be started without repeating work (runbook step 5.4).
+- Known limit, to be accepted by the CEO before purchase ([runbook](HETZNER-CUTOVER.md) step 0): when Hetzner is healthy, rollback after real writes uses a fresh Hetzner capture. When Hetzner is broken, rollback goes back only to Hostinger's cutover state, until a restored Hetzner capture can be started without repeating work (runbook step 5.4).
 - Before resume: disable both Hetzner timers (approval and recovery) as well as the containers, so two approval workers never run. Account for writes on Hetzner after the services started.
 - After resume: capture on Hetzner while it runs, then stop **all** `nixos-*` containers. Move Hostinger's state aside (never delete it), restore, compare and force-recreate.
 - Check free disk space before restoring on the 96 GB Hostinger host.

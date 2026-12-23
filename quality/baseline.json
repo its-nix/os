@@ -20,7 +20,7 @@
   "scripts/deploy-os.py": {
     "C901": 1,
     "SIM105": 1,
-    "TRY301": 6,
+    "TRY301": 5,
     "UP017": 4
   },
   "scripts/verify.py": {
