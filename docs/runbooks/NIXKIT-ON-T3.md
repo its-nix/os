@@ -14,10 +14,12 @@ Do this right after the deploy that removed the pinned skill packs: until then T
    ssh -l nixos vps 'docker exec -u 0 nixos-t3 sh -c "find /var/lib/t3/.agents -mindepth 1 -type d -empty -delete; mkdir -p /var/lib/t3/.agents/skills && chown -R t3:t3 /var/lib/t3/.agents"'
    ```
 
-2. Clone NixKit and install it. The first run takes about 15 minutes.
+2. Clone NixKit and install the skills and hooks. The first run takes about 15 minutes. Then install the plugins. OpenCode's plugin is added with its own command, because NixKit's installer uses one that the pinned OpenCode lacks.
 
    ```bash
-   ssh -l nixos vps 'docker exec nixos-t3 sh -c "git clone -q https://github.com/its-nix/kit.git /var/lib/t3/.nix/kit && cd /var/lib/t3/.nix/kit && ./install.sh --apply --skills --plugins --auto-update --agent claude-code --agent codex --agent grok --agent agy --agent opencode"'
+   ssh -l nixos vps 'docker exec nixos-t3 sh -c "git clone -q https://github.com/its-nix/kit.git /var/lib/t3/.nix/kit && cd /var/lib/t3/.nix/kit && ./install.sh --apply --skills --auto-update --agent claude-code --agent codex --agent grok --agent agy --agent opencode"'
+   ssh -l nixos vps 'docker exec -w /var/lib/t3/.nix/kit nixos-t3 ./install.sh --apply --plugins --agent claude-code --agent codex --agent grok --agent agy'
+   ssh -l nixos vps 'docker exec nixos-t3 opencode plugin "superpowers@git+https://github.com/obra/superpowers.git" --global'
    ```
 
 3. In Codex, run `/hooks` and trust the NixKit hook. Without this, Codex sessions do not start a refresh; they still get what another harness refreshed.
@@ -37,7 +39,7 @@ Then start a new thread in T3 and look at the log again: it should have a new ti
 ssh -l nixos vps 'docker exec -w /var/lib/t3/.nix/kit nixos-t3 ./install.sh --refresh'
 ```
 
-A refresh updates skills. It does not install a plugin that is new to NixKit, and does not update OpenCode's plugins: run step 2's installer again for those.
+A refresh updates skills. It does not install a plugin that is new to NixKit, and does not update OpenCode's plugins: run step 2's plugin commands again for those.
 
 ## Undo
 
