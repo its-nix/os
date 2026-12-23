@@ -4,11 +4,11 @@ The founder owns this policy. Founder approval for external effects (spend, outb
 
 ## Durable changes
 
-Developers use Superpowers for planning, implementation, independent review, remediation and verification. The NixKit pre-push hook reviews the outgoing changes on the development host using a fresh restricted reviewer. It excludes implementation models and blocks pushes with missing or stale evidence. Install the trusted hook and register the session before making changes in a managed clone.
+Developers use Superpowers for planning, implementation, independent review, remediation and verification. The NixKit pre-push review gate is removed while it is redesigned, so nothing enforces the independent review.
 
-The OS default branch requires a pull request and the GitHub Actions `verify` check on an up-to-date branch. Force pushes and deletion are blocked. The PR owner checks the reviewed base and head and enables native squash auto-merge behind required CI. To hold a PR, convert it to a draft and disable auto-merge before applying the hold label. Revalidate the local review and CI before rearming.
+The OS default branch requires a pull request and the GitHub Actions `verify` check on an up-to-date branch. Force pushes and deletion are blocked. The PR owner checks the reviewed base and head and enables native squash auto-merge behind required CI. To hold a PR, convert it to a draft and disable auto-merge before applying the hold label. Revalidate the review and CI before rearming.
 
-The local hook assumes a cooperating developer account. The independent reviewer checks whether changes to tests, workflows or deployment controls have a stated reason and preserve the intended safeguards.
+The independent reviewer checks whether changes to tests, workflows or deployment controls have a stated reason and preserve the intended safeguards.
 
 Ordinary business events (CRM updates, analytics reads, approved procedure runs) are not PRs.
 

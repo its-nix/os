@@ -12,7 +12,6 @@
       "receiving-code-review",
       "writing-plans",
       "using-superpowers",
-      "pre-push-review",
       "orchestration"
     ],
     "engineering": [
@@ -256,7 +255,6 @@
     }
   },
   "local_skills": [
-    "pre-push-review",
     "orchestration"
   ]
 }

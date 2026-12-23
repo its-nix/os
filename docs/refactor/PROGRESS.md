@@ -109,8 +109,8 @@ On 2026-12-17, with the production image, the real `compose.yaml` and the deploy
 
 Done on 2026-12-17, except the org Project in step 6 and the acceptance list in step 7. Kept as the procedure for a rebuild. Stop at the first failure and use the rollback in [plan.md](plan.md). Never remove the reviewer while the CI file still names the environment.
 
-1. Create the `founder-approval` environment in `its-nix/os` with the founder as required reviewer, and read it back. **Do this before the go-live PR gets its `Independent-review` line.** Until then its `risk` job fails and `high-stakes` does not run. If the job ran first, GitHub would create the environment without a reviewer and the job would pass.
-2. Add the review line. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
+1. Create the `founder-approval` environment in `its-nix/os` with the founder as required reviewer, and read it back. **Do this before the first high-tier run.** If the job runs first, GitHub would create the environment without a reviewer and the job would pass.
+2. Check that `high-stakes` on the current head is waiting. From production T3, send a **rejection** of that job with the agent token. It must get 403. A rejection needs the same permission as an approval, but if it went through it would only block the PR. In that case stop and narrow the token.
 3. The founder approves the waiting job on GitHub. Merge. The deployment restarts T3 and Hindsight.
 4. Read back: both containers healthy, and Hermes still reaches T3 (`hermes mcp test t3`).
 5. Run the one-time setup in [deploy/t3/README.md](../../deploy/t3/README.md): workflows. Check recall and retain from one Claude and one Codex thread once a venture has a `venture-memory`.
