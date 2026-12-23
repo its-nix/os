@@ -12,7 +12,7 @@ The company brain was renamed from `its-nix/knowledgebase` to `its-nix/brain` on
 The first milestone is one working loop from a GitHub issue to a merged result. After that, Hermes is removed and the factory grows one validated increment at a time.
 
 - **Status:** approved at gate A1 on 2026-12-15, and O3 and O6 settled the same day. O8 is open and blocks nothing before milestone M4. Nothing in it is applied to production yet.
-- **Inputs:** [audit](audit.md) and [capabilities register](capabilities.md). Capability IDs such as `T17` refer to the register.
+- **Inputs:** [audit](https://github.com/its-nix/os/blob/05defa9/docs/refactor/audit.md) and [capabilities register](capabilities.md). Capability IDs such as `T17` refer to the register.
 - **Rule:** a step that depends on a row marked **unclear** first runs the test named for it. If the test fails, the step uses the fallback named here.
 - **Security detail** (findings, exposure and enforcement analysis) is in the private company brain, `its-nix/brain`, at `company/os-refactor-risk-register.md`. This public plan describes the design only.
 
@@ -256,7 +256,7 @@ H1, H2, H4, H5, H7b, H11, H13, H16, H20 to H22, H26, H27, H29 to H31 and H36. Th
 
 ## Hermes function map
 
-IDs come from the [audit](audit.md#hermes-functions).
+IDs come from the [audit](https://github.com/its-nix/os/blob/05defa9/docs/refactor/audit.md#hermes-functions).
 
 | ID | Hermes function | Outcome |
 | --- | --- | --- |

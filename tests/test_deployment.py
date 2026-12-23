@@ -22,7 +22,6 @@ _real_apply = deployment.apply
 
 def apply(*args, **kwargs):
     kwargs.setdefault('units', lambda source, run: False)
-    kwargs.setdefault('retire_drive', lambda state, run: None)
     kwargs.setdefault('login', lambda source: None)
     with patch.object(deployment, 'container_health', return_value={}):
         return _real_apply(*args, **kwargs)
@@ -44,7 +43,6 @@ class DeploymentTests(unittest.TestCase):
         (state / 'paperclip').mkdir(parents=True)
         (state / 'paperclip/memory.md').write_text('Learning must survive failed deployment')
         (state / 'versions.json').write_text((ROOT / 'deploy/versions.json').read_text())
-        (state / 'installed-inputs.json').write_text(json.dumps(deployment.native_inputs(ROOT)))
         return state
 
     def healthy_runner(self, calls):
@@ -194,13 +192,13 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('history', (state / 'paperclip/archived.db').read_text())
         self.assertNotIn('paperclip:', (ROOT / 'deploy/compose.yaml').read_text())
 
-    def test_changed_native_inputs_refuse_before_running_commands(self):
+    def test_changed_dependency_pins_refuse_before_running_commands(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
-            (state / 'installed-inputs.json').write_text('{}')
+            (state / 'versions.json').write_text('{}')
             (state / 'deployment-attempt.json').write_text('{"status":"healthy","revision":"previous"}')
             calls = []
-            with self.assertRaisesRegex(ValueError, 'Native inputs changed'):
+            with self.assertRaisesRegex(ValueError, 'Installed native dependency pins'):
                 apply('c' * 40, ROOT, state, Path(td) / 'current', run=calls.append)
             self.assertEqual([], calls)
             self.assertFalse((state / 'deployment.json').exists())
@@ -333,68 +331,6 @@ class DeploymentTests(unittest.TestCase):
                              (units / 'nixos-recovery.service').read_text())
             self.assertEqual([['systemctl', 'daemon-reload']], calls)
             self.assertFalse((units / 'nixos-recovery.timer').exists())
-
-    def test_deploy_retires_the_drive_bridge_and_removes_the_empty_vault_once(self):
-        with tempfile.TemporaryDirectory() as td:
-            state = self.prepare_state(td)
-            current = Path(td) / 'current'
-            vault = state / 'vault'
-            for name in ('Workspace', 'Policies (from Git)'):
-                (vault / name).mkdir(parents=True)
-            bin_dir, unit_dir, sudoers_dir = [Path(td) / name for name in ('bin', 'units', 'sudoers')]
-            for directory in (bin_dir, unit_dir, sudoers_dir):
-                directory.mkdir()
-            timer, service = unit_dir / 'nix-drive.timer', unit_dir / 'nix-drive.service'
-            artifacts = (timer, service, bin_dir / 'nix-drive', sudoers_dir / 'nix-drive-login')
-            for path in artifacts:
-                path.touch()
-
-            commands = []
-            healthy = self.healthy_runner([])
-
-            def run(argv, input=None):
-                if argv[0] == 'systemctl':
-                    commands.append(argv)
-                    installed = argv[-1] != 'daemon-reload'
-                    self.assertEqual(installed, timer.exists())
-                    self.assertEqual(installed, service.exists())
-                return healthy(argv)
-
-            def retire_drive(state, run):
-                deployment.retire_drive_bridge(state, run, bin_dir=bin_dir, unit_dir=unit_dir,
-                                               sudoers_dir=sudoers_dir)
-
-            for revision in ('a' * 40, 'b' * 40):
-                apply(revision, ROOT, state, current, run=run, retire_drive=retire_drive)
-                self.assertFalse(any(path.exists() for path in artifacts))
-                self.assertFalse(vault.exists())
-            self.assertEqual([
-                ['systemctl', 'disable', '--now', timer.name],
-                ['systemctl', 'stop', service.name],
-                ['systemctl', 'daemon-reload'],
-            ], commands)
-
-    def test_drive_bridge_retirement_preserves_files_and_does_not_follow_vault_links(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            vault = root / 'vault'
-            (vault / 'Workspace').mkdir(parents=True)
-            note = vault / 'Workspace/note.md'
-            note.write_text('keep this')
-            destination = root / 'elsewhere'
-            (destination / 'Workspace').mkdir(parents=True)
-            (vault / 'Policies (from Git)').symlink_to(destination, target_is_directory=True)
-            linked = root / 'symlink-test'
-            linked.mkdir()
-            (linked / 'vault').symlink_to(destination, target_is_directory=True)
-
-            calls = []
-            for state in (root, linked):
-                deployment.retire_drive_bridge(state, calls.append, bin_dir=root, unit_dir=root, sudoers_dir=root)
-            self.assertEqual('keep this', note.read_text())
-            self.assertTrue((vault / 'Policies (from Git)').is_symlink())
-            self.assertTrue((destination / 'Workspace').is_dir())
-            self.assertEqual([], calls)
 
     def test_health_publication_refuses_a_linked_directory_and_never_fails_deploy(self):
         with tempfile.TemporaryDirectory() as td:

@@ -19,7 +19,7 @@ SSH access is the `nixos` operator alias used by the other guides. GitHub steps 
 ## Hard rules
 
 - Stop containers with `docker stop` only. State survives a stop.
-- **Never** `docker compose down -v`. **Never** `docker system prune` or any image/volume prune. Images are built locally and pinned; the 2026-11-25 capture failed because the host auto-pruner removed the `nixos-*` containers ([REFACTOR](../REFACTOR.md)).
+- **Never** `docker compose down -v`. **Never** `docker system prune` or any image/volume prune. Images are built locally and pinned; the 2026-11-25 capture failed because the host auto-pruner removed the `nixos-*` containers ([REFACTOR](https://github.com/its-nix/os/blob/05defa9/docs/REFACTOR.md)).
 - Never delete or regenerate a state directory under `/srv/nix-clean` to "reset" anything.
 - Credential revocation (layer 5) is the last resort: it breaks recovery until each login is re-issued.
 
