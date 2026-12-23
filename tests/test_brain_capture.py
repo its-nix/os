@@ -31,7 +31,11 @@ class BrainCaptureTests(unittest.TestCase):
         self.assertIn("has no `company-memory` key", inventory)
         # Exactly two mentions: the delete-before-start instruction and the absence check. A third could tell an operator to enable it.
         self.assertEqual(inventory.count("company-memory"), 2)
-        self.assertIn("before T3 first starts", inventory)
+        self.assertIn("before T3 first starts, delete that one key from the restored file and keep the rest", inventory)
+        for name in ("docs/DOCKERHUB-RECOVERY.md", "docs/runbooks/HETZNER-CUTOVER.md"):
+            doc = (ROOT / name).read_text()
+            self.assertRegex(doc, r"(?s)delete that one entry.{0,40}keep every other setting|delete the `company-memory` entry under `mcpServers`", name)
+            self.assertIn("company-memory", doc, name)
         self.assertNotIn("recall from the company bank", inventory.lower())
 
     def test_recall_looks_in_the_brain(self):

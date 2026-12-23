@@ -199,6 +199,8 @@ The destination contains `state/`, mode-600 `compose.json` with the actual captu
 
 **Prerequisite before any start command below:** make sure the previous host's T3 is stopped and its Twenty CRM stays stopped. For historical images, also disable the legacy reviewer before starting either stack. The restored reviewer (GitHub App key and logins) would otherwise answer the same pull requests as the old one, two T3 servers would run the same workflows, and two Twenty instances would double external synchronization. Providers may also require a fresh login after a restore.
 
+**Also before any start command:** open `/srv/nixos-restored/state/t3/home/.t3/userdata/settings.json` and, whenever it has a `company-memory` entry under `mcpServers`, delete that one entry and keep every other setting. The company bank is retired as an agent memory (2026-12-23), and a capture can still carry the entry.
+
 Then inspect Compose locally without logging its private environment and start the services (retired Paperclip is not started; its state under `state/paperclip/` stays archived):
 
 ```bash
