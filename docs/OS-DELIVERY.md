@@ -22,7 +22,7 @@ The initial setup is performed over the existing trusted administrator connectio
 2. Install the reviewed `scripts/deploy-os.sh` as root-owned mode 0755 `/usr/local/sbin/nix-os-deploy`. Grant `nixos` passwordless sudo only for that command. Keep the launcher root-owned; changes to the launcher require this explicit installation step again.
 3. Add a distinct CI public key to that account with `restrict,command="sudo -n /usr/local/sbin/nix-os-deploy \"$SSH_ORIGINAL_COMMAND\""`. Verify an attempted `id` command is refused. Store its private key only in the GitHub environment secret `VPS_SSH_KEY`; remove the temporary operator copy after the first successful workflow.
 4. Configure environment variables `VPS_HOST`, `VPS_USER=nixos` and `VPS_KNOWN_HOSTS`, using the already trusted host-key record. Restrict environment deployment branches to `main`. Do not use opportunistic key scanning in CI.
-5. Verify the current native install against its reviewed source, then record `native_inputs(source)` from `scripts/deploy-os.py` in owner-only `/srv/nix-clean/installed-inputs.json`. This captures dependency pins and instruction/profile source hashes, not private state.
+5. Verify the current native install against its reviewed source, then record its dependency pins in owner-only `/srv/nix-clean/versions.json`, taken from `deploy/versions.json`.
 6. Move the existing source-only directory to `/opt/nix-os/bootstrap-source` and make `/opt/nix-clean-source` a symlink to it. Leave `/srv/nix-clean` and native ownership untouched. The first successful deployment replaces only the source symlink.
 7. Merge the pipeline and observe its first main deployment. Confirm both receipt SHAs match GitHub.
 

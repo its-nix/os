@@ -1,7 +1,4 @@
 {
-  "automation/quality/metrics.py": {
-    "C901": 1
-  },
   "automation/recovery/full_create.py": {
     "F841": 1,
     "TRY300": 2,
@@ -26,17 +23,8 @@
     "TRY301": 6,
     "UP017": 4
   },
-  "scripts/prepare-clean-os.py": {
-    "TRY300": 1
-  },
   "scripts/verify.py": {
     "C901": 1
-  },
-  "scripts/verify_evidence.mjs": {
-    "JS/complexity": 1
-  },
-  "scripts/verify_ui.mjs": {
-    "JS/complexity": 1
   },
   "tests/test_deployment.py": {
     "UP017": 1

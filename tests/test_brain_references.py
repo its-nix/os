@@ -5,8 +5,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "its-nix/knowledgebase"
-# Exactly these occurrences are allowed. deploy/versions.json is hashed by native_inputs(), so changing its
-# pin makes every deploy refuse until an operator records the new hashes on the host; GitHub redirects the
+# Exactly these occurrences are allowed. deploy/versions.json pins must match the host, so changing its
+# pin makes every deploy refuse until an operator records it on the host; GitHub redirects the
 # old name, so the pin keeps working. plan.md records the rename itself.
 ALLOWED = {"deploy/versions.json": 1, "docs/refactor/plan.md": 1}
 THIS = "tests/test_brain_references.py"

@@ -25,7 +25,7 @@ Founder-only steps are one Todoist task in the private approvals project. Comple
 - [Authority and change governance](docs/AUTHORITY.md): what agents do autonomously and what the founder executes
 - [Recovery](docs/DOCKERHUB-RECOVERY.md): capture, verification, and restore on a new host
 - [Emergency disable](docs/runbooks/EMERGENCY-DISABLE.md) and [provider login recovery](docs/runbooks/PROVIDER-AUTH-RECOVERY.md): operator runbooks
-- [Refactor record](docs/REFACTOR.md): the earlier baseline, migration map, decisions and evidence ledger
+- [Hetzner move](docs/SCALE-READINESS.md): readiness, purchase steps and the cutover runbooks
 
 ```bash
 ssh -l nixos vps 'sudo -n /usr/local/sbin/nix-os-deploy status'   # deployed revision
@@ -42,7 +42,9 @@ ssh -N -l nixos -L 3773:127.0.0.1:3773 vps                        # T3 at http:/
 | `scripts/deploy-os.{sh,py}` | Root deploy launcher and release application |
 | `scripts/approval/` | Host worker for the founder approval queue |
 | `automation/recovery/` | Hot capture, verified private publish, restore |
-| `automation/` | Risk gate, quality ratchet, ledger, reports and bookings |
+| `automation/risk/`, `quality/` | Pull request risk gate and lint baseline |
+| `deploy/hetzner/` | Provisioning for the planned server move |
+| `templates/venture-kb/` | Starting knowledge base for a venture repository |
 | `.agents/skills/` | Repository skills, such as `nix-master`. The company brain reaches agents as a plugin (`its-nix/brain`), not from here |
 | `.github/` | CI and deployment |
 

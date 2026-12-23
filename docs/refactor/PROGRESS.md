@@ -15,12 +15,16 @@ A fresh session can resume from this file alone. Read it first, then [plan.md](p
 
 ### Phase 0
 
-- [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](audit.md).
+- [x] Inventory of this repo, the 10 other `its-nix` repos, the deployment, Hermes (37 items, H1–H37), scheduled jobs, integrations and where state lives: [audit.md](https://github.com/its-nix/os/blob/05defa9/docs/refactor/audit.md).
 - [x] Capability checks against upstream source, docs and local tests: [capabilities.md](capabilities.md). Re-checked on 2026-12-15 for T3 webhooks, Workflows and Connect at v0.1.16 (T2c, T2d, T11, T13, T17–T20), GitHub tokens, environments and the ruleset (G11, G13–G16), the worker's status values (TD9) and the CI risk tiers (R6).
 - [x] Revised plan: architecture, governance, source of truth, the vertical slice with acceptance tests, every change sorted into five classes, the Hermes map, effort, four gates and open decisions: [plan.md](plan.md).
 - [x] Verify, checked by hand:
   - Every item H1–H37 in the audit has an outcome in the plan's function map.
   - Every capability the plan calls native has a **verified** row in the register. Rows the slice needs that are unclear or untested (W1–W3, T15, T21, T2d, R3, HD1c, M10a, R5) are in the plan's table "Test before relying on it", each with a fallback.
+
+## Repository cleanup (2026-12-23)
+
+The founder asked for the smallest repository that does the job. Removed because nothing deployed used them: ledger, reports, bookings, drift report, coding evals, feature flags, preview and UI verification, the pilot input files and finished plans. All of it is in Git at `05defa9`. Entries below that mention these files are history. The deploy now compares dependency pins only, so `installed-inputs.json` on the host is no longer read.
 
 ## Open questions
 
@@ -70,7 +74,6 @@ Left in M3:
 
 - **After merge:** the first deploy succeeded. Still to check: the next nightly backup publishes without `hermes/`, and one restore of that image is verified (plan N3).
 - **Founder, by hand:** reset the Hermes Discord bot token, delete the Google "Nix Hermes" app grant, and possibly a Copilot authorization that Hermes used.
-- **Input files:** remove `deploy/pilot.json`, `scripts/prepare-clean-os.py` and `deploy/roles/` in one change that also drops them from `native_inputs()`. An operator then records the new `native_inputs()` in `/srv/nix-clean/installed-inputs.json` before that change deploys. After that, `hermes` can leave `RUNTIMES`.
 - **Deploy SSH timeouts:** GitHub runners sometimes time out when connecting to the server's SSH port. This happened three times on 2026-12-19, and a re-run worked each time. Find the cause, or add a retry.
 - **Venture doctrine:** the audit keeps the business doctrine of `skills/venture-lead/DOCTRINE.md`, but its verbs are Hermes Kanban. It is removed with Hermes and can be rewritten for T3 from Git at `ef32819`.
 - **Twenty:** waits for the founder's CRM decision (see [Open questions](#open-questions)).
@@ -197,7 +200,7 @@ Engineering calls made without escalation.
 | Item | Where |
 | --- | --- |
 | Deployed revision `b69a9f7`, healthy 2026-12-17 20:00 UTC | The host's health record, read back after the deploy |
-| Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](evidence/harness-discovery.md) |
+| Harness discovery tests (Claude Code 2.1.339, Codex 0.174.0, OpenCode, agy, Grok) | [evidence/harness-discovery.md](https://github.com/its-nix/os/blob/05defa9/docs/refactor/evidence/harness-discovery.md) |
 | The deployed T3 is stock upstream | `deploy/t3/Dockerfile` downloads the release tarball at the pinned `T3_VERSION`; no fork or patch |
 | T3 webhooks and Workflows at v0.1.16 | Upstream files cited in capabilities T2c, T2d, T17–T20, read with `gh api repos/pingdotgg/t3code/contents/<path>?ref=v0.1.16` on 2026-12-15 |
 | GitHub token, environment and ruleset facts | Capabilities G11, G13–G16; the ruleset read was read-only |
