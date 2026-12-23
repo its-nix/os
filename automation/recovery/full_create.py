@@ -167,15 +167,9 @@ def require_disk_headroom(work, extra=0):
         raise Refusal(f'Hot capture needs disk use below {DISK_LIMIT_PERCENT}% including backup scratch space')
 
 
-def compose_files(root, source):
-    """The files the deployment itself layers (scripts/deploy-os.py): the release's compose.yaml plus the
-    pinned NixKit mounts it generated into the state root. Every deployment since #100 requires the
-    override; without it T3 would be described or recreated without its skill mounts, so a
-    missing override is a refusal, never a silent fallback to compose.yaml alone."""
-    packs = Path(root) / 'packs.compose.json'
-    if not packs.is_file() or packs.is_symlink():
-        raise Refusal('The deployment Compose override (NixKit mounts) is missing; redeploy before relying on recovery')
-    return ['-f', str(source / 'deploy/compose.yaml'), '-f', str(packs)]
+def compose_files(source):
+    """The files the deployment itself layers (scripts/deploy-os.py)."""
+    return ['-f', str(source / 'deploy/compose.yaml')]
 
 
 DEPLOY_LOCK = Path('/run/lock/nix-os-deploy.lock')
@@ -307,7 +301,7 @@ def hindsight_db_check(image, restored):
 def deployment_model(root, versions, deployed_source):
     env = dict(os.environ, NIX_CLEAN_ROOT=str(root),
                T3_BUILD_TAG=hashlib.sha256((deployed_source / 'deploy/t3/Dockerfile').read_bytes()).hexdigest()[:16])
-    model = json.loads(run(['docker', 'compose', *compose_files(root, deployed_source),
+    model = json.loads(run(['docker', 'compose', *compose_files(deployed_source),
                             'config', '--format', 'json'], env=env))
     # Every running OS service is cross-checked against the compose model: image pin, and exactly
     # the declared binds under the captured root (no anonymous volumes, nothing outside it).

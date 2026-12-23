@@ -13,7 +13,6 @@ The deployed container-native backup uses [liornis/nixos-recovery](https://hub.d
 | `hindsight/` | Hindsight memory server: banks, its API key and its separate Codex extraction login | yes, except `codex/tmp/` and `codex/.tmp/` (runtime helper links into the image) |
 | `twenty/` | Retired Twenty CRM (stopped 2026-12-19, not started by the deploy): PostgreSQL `db/`, Redis `redis/` with its append-only files, file `storage/`, `db.env`, `server.env`, the flag | yes, as plain files of the stopped services |
 | `paperclip/` | Retired Paperclip (archived, not running): PostgreSQL, files, encryption keys | yes; stays restorable |
-| `packs.compose.json`, `pack-releases/` | Generated Compose override and release store for the pinned NixKit skill mounts of T3 (root-owned, tens of MB) | yes; the capture's deployment model layers the override exactly as the deploy does, so a restored `compose.json` keeps the skill mounts |
 | `knowledge/`, `inputs/`, `versions.json`, `deployment.*`, `source-revision` | Company KB/Kit snapshots and deployment metadata | yes |
 
 Nothing is imported from the retired VPS setup.

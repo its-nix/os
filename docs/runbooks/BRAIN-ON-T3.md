@@ -22,7 +22,7 @@ ssh -l nixos vps 'docker exec nixos-t3 gh api repos/its-nix/brain --jq .permissi
 
 ## Install (once)
 
-**Never let the wizard set up OpenCode or Pi on this server.** The wizard does it with a symlink in `/var/lib/t3/.agents/skills`, and the deploy's pack inventory (`deploy/packs/mounts.py`) refuses to run when any T3 skills folder holds a symlink: every deploy and the daily reconcile would then fail before Compose starts. `NIX_BRAIN_SKIP_AGENTS` keeps the wizard away from them. It needs kit #53 or later.
+`NIX_BRAIN_SKIP_AGENTS` keeps the wizard away from OpenCode and Pi. It needs kit #53 or later.
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 sh -c "d=/var/lib/t3/kit-\$(date +%Y%m%d%H%M%S) && git clone -q https://github.com/its-nix/kit.git \$d && cd \$d && git checkout -q --detach 50af53b3406a1aca2182fab83fbb301ff6280b2c && NIX_BRAIN_SKIP_AGENTS=opencode,pi ./install.sh --wizard --yes"'
@@ -42,18 +42,6 @@ ssh -l nixos vps 'docker exec nixos-t3 sh -c "git config --global user.name \"Ni
 Notes still show on GitHub under the account the container's `gh` is signed in as; this identity only fills the commit's author line.
 
 ## Check
-
-First, that no symlink will stop the deploy. All three commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders; the third shows any error other than "folder does not exist" (for example a folder the T3 user cannot read, which the inventory also refuses):
-
-```bash
-ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 find .agents .agents/skills .codex .codex/skills .claude .claude/skills .config .config/opencode .config/opencode/skills .config/opencode/skill .gemini .gemini/antigravity-cli .gemini/antigravity-cli/skills -maxdepth 0 -type l 2>/dev/null'
-ssh -l nixos vps 'docker exec nixos-t3 find /var/lib/t3/.agents/skills /var/lib/t3/.codex/skills /var/lib/t3/.claude/skills /var/lib/t3/.config/opencode/skills /var/lib/t3/.config/opencode/skill /var/lib/t3/.gemini/antigravity-cli/skills -type l 2>/dev/null'
-ssh -l nixos vps 'docker exec -w /var/lib/t3 nixos-t3 sh -c "find .agents/skills .codex/skills .claude/skills .config/opencode/skills .config/opencode/skill .gemini/antigravity-cli/skills -type l 2>&1 >/dev/null | grep -v \"No such file or directory\""'
-```
-
-Folders that do not exist are normal, so the first two hide those errors. If either lists a link, find out what made it. A link to the brain (`readlink` shows exactly `/var/lib/t3/.nix/brain/skills/brain`) came from a wizard run without `NIX_BRAIN_SKIP_AGENTS`: delete that one link (`rm <path>`, a symlink only). Anything else is not ours: ask before touching it, and do not deploy until it is sorted out.
-
-Then:
 
 ```bash
 ssh -l nixos vps 'docker exec nixos-t3 node /var/lib/t3/.nix/brain/bin/brain index | head -3'

@@ -352,61 +352,6 @@ class CaptureTests(unittest.TestCase):
         self.assertFalse(any(argv[0] == 'docker' and (argv[1] in ('stop', 'restart', 'start')
                              or (argv[1] == 'compose' and 'up' in argv)) for argv in calls))
 
-class NixKitOverrideTests(unittest.TestCase):
-    def module(self):
-        spec = importlib.util.spec_from_file_location('full_create', ROOT / 'automation/recovery/full_create.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def test_deployment_override_is_layered_exactly_like_the_deploy_does(self):
-        module = self.module()
-        deploy = (ROOT / 'scripts/deploy-os.py').read_text()
-        self.assertIn("'--file', str(source / 'deploy/compose.yaml'), '--file', str(state / 'packs.compose.json')", deploy)
-        with tempfile.TemporaryDirectory() as td:
-            root, source = Path(td) / 'root', Path('/release')
-            root.mkdir()
-            with self.assertRaisesRegex(module.Refusal, 'override'):
-                module.compose_files(root, source)
-            (root / 'packs.compose.json').write_text('{}')
-            self.assertEqual(['-f', '/release/deploy/compose.yaml', '-f', str(root / 'packs.compose.json')],
-                             module.compose_files(root, source))
-
-    def test_model_uses_the_override_so_skill_mounts_are_not_lost_or_refused(self):
-        module = self.module()
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td) / 'root'
-            root.mkdir()
-            (root / 'packs.compose.json').write_text('{}')
-            source = Path(td) / 'src'
-            (source / 'deploy/t3').mkdir(parents=True)
-            (source / 'deploy/t3/Dockerfile').write_text('FROM x\n')
-            calls = []
-            def command(argv, **kwargs):
-                calls.append(argv)
-                if argv[:3] == ['docker', 'compose', '-f'] and 'config' in argv:
-                    services = {}
-                    for name in ['t3', 'hindsight']:
-                        extra = [{'type': 'bind', 'source': str(root / 'pack-releases/k/skill'), 'target': '/skills/skill', 'read_only': True}] if name == 't3' else []
-                        services[name] = {'container_name': 'nixos-' + name, 'image': 'img',
-                                          'volumes': [{'type': 'bind', 'source': str(root / name), 'target': '/data'}] + extra}
-                    return json.dumps({'services': services})
-                name = argv[2].removeprefix('nixos-')
-                mounts = [{'Type': 'bind', 'Source': str(root / name), 'Destination': '/data', 'RW': True}]
-                if name == 't3':
-                    mounts.append({'Type': 'bind', 'Source': str(root / 'pack-releases/k/skill'), 'Destination': '/skills/skill', 'RW': False})
-                return json.dumps([{'Config': {'Image': 'img', 'Env': []}, 'Mounts': mounts}])
-            with patch.object(module, 'run', side_effect=command):
-                module.deployment_model(root, {}, source)
-            compose = next(c for c in calls if c[:2] == ['docker', 'compose'])
-            self.assertIn(str(root / 'packs.compose.json'), compose)
-            calls.clear()
-            (root / 'packs.compose.json').unlink()
-            with patch.object(module, 'run', side_effect=command):
-                with self.assertRaisesRegex(module.Refusal, 'override'):
-                    module.deployment_model(root, {}, source)
-            self.assertFalse([c for c in calls if c[:2] == ['docker', 'compose']])
-
 class HolderImageTests(unittest.TestCase):
     def test_holder_is_a_digest_pinned_official_python_image_not_a_runtime(self):
         spec = importlib.util.spec_from_file_location('full_create', ROOT / 'automation/recovery/full_create.py')
@@ -485,7 +430,6 @@ class CrmCoverageTests(unittest.TestCase):
             root = Path(td) / 'root'
             (root / 'twenty').mkdir(parents=True)
             (root / 'twenty/ENABLED').write_text('')  # an archived CRM flag does not bring Twenty back
-            (root / 'packs.compose.json').write_text('{}')
             services = {}
             for name in ['t3', 'hindsight']:
                 services[name] = {'container_name': 'nixos-' + name, 'image': f'img-{name}',
