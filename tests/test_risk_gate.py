@@ -155,6 +155,8 @@ class BodyTests(unittest.TestCase):
         thin = classify.body_problems('## Acceptance criteria\nTBD\n', result('medium'))
         self.assertEqual(1, len(thin))
         self.assertIn('objective checks', thin[0])
+        legacy = f'Independent-review: APPROVE by gpt-6.2-sol at {HEAD} builders=claude-sonnet-5-6'
+        self.assertIn('too thin', classify.body_problems(f'## Acceptance criteria\n{legacy}\n', result('medium'))[0])
 
     def test_high_needs_a_substantive_rollback_plan(self):
         self.assertEqual(['missing a `## Rollback plan` section'], classify.body_problems(CONSEQUENTIAL, result()))

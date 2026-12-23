@@ -33,6 +33,7 @@ ESCAPED = set('.^$+{}()|[]\\')
 MIN_PLAN_WORDS = 8
 PLACEHOLDERS = {'n/a', 'na', 'none', 'tbd', 'todo', 'tba', 'xxx', '...', 'nothing', 'same', 'revert', 'n.a.'}
 MAX_LISTED_FILES = 5
+REVIEW_LINE = re.compile(r'^Independent-review:')  # not checked for now, but never counts as plan text
 GATE_FAILED = 3  # distinct from 1 (crash) and 2 (usage) so CI can tell a missing plan from a broken classifier
 
 
@@ -256,6 +257,8 @@ def body_problems(body: str | None, result: dict) -> list[str]:
     problems = []
     for title in required_sections(result):
         text = section(body, title)
+        if text is not None:
+            text = '\n'.join(line for line in text.split('\n') if not REVIEW_LINE.match(line.strip()))
         if text is None:
             problems.append(f'missing a `## {title}` section')
         elif not substantive(text):
