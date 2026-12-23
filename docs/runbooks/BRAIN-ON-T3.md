@@ -32,6 +32,15 @@ Every install runs from a fresh clone, checked out at exactly kit commit `50af53
 
 The wizard lists each step before it runs it. A token limited to chosen repos cannot answer GitHub's membership question; the wizard handles that by checking that the token can read `its-nix/brain` (kit #51). The brain write copy lands in `/var/lib/t3/.nix/brain`. The `kit-<timestamp>` clone is only there to run the wizard from; leave it.
 
+**Give the container a git identity.** `brain add` commits inside the container, and git refuses to commit without a name and email. The wizard does not set one. Check, and set one only if both lines come back empty:
+
+```bash
+ssh -l nixos vps 'docker exec nixos-t3 git config --global user.name; docker exec nixos-t3 git config --global user.email'
+ssh -l nixos vps 'docker exec nixos-t3 sh -c "git config --global user.name \"Nix OS\" && git config --global user.email nix-os@users.noreply.github.com"'
+```
+
+Notes still show on GitHub under the account the container's `gh` is signed in as; this identity only fills the commit's author line.
+
 ## Check
 
 First, that no symlink will stop the deploy. All three commands must print nothing. (The deploy's pack inventory also rejects other odd layouts, such as a regular file where a skills folder should be; these commands only check for links, and the first deploy after the install is the full test.) The first looks for a link in a skills folder or in any folder above it (the inventory refuses either); the second looks for a link inside the skills folders; the third shows any error other than "folder does not exist" (for example a folder the T3 user cannot read, which the inventory also refuses):
@@ -52,6 +61,12 @@ ssh -l nixos vps 'docker exec nixos-t3 claude plugin list | grep brain@nixkit'
 ```
 
 The first line must read `# Nix brain: <N> notes, ...`. Then ask an agent in the T3 cockpit: "What is the first line of the Nix brain index?"
+
+To prove that agents can write, add a throwaway note from the container, then remove it with a pull request in `its-nix/brain` (there is no `brain delete`). The first run after the install did this: `brain add` opened a pull request and squash-merged it on its own.
+
+```bash
+printf '%s\n' 'Write test. Safe to delete.' | ssh -l nixos vps 'docker exec -i -w /work nixos-t3 node /var/lib/t3/.nix/brain/bin/brain add --type research --venture nix-os --title "Brain write test" --slug brain-write-test'
+```
 
 ## Refresh
 
