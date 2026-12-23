@@ -25,10 +25,6 @@ ssh -t -l nixos vps 'docker exec -it nixos-t3 agy'                     # open th
 
 Logins persist in `t3/home`. Verify with another one-line task in the cockpit: a model reply means the login is live.
 
-## Local independent review
-
-Use the development host’s Claude Code subscription. Confirm the login with `claude auth status` as the implementation user and retry the NixKit pre-push review. The gate requires a fresh context and a different eligible model.
-
 ## Hindsight extraction login
 
 Symptom: recall still works but new turns are not extracted; the server logs report the LLM as unavailable (`deploy/hindsight/README.md`). Confirm with `docker logs nixos-hindsight` while `curl -s http://127.0.0.1:18888/health` still answers — the server is up, only its model login is dead.

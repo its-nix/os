@@ -29,16 +29,12 @@ GOOD_MIGRATION = ('Existing files keep loading: the reader accepts version 1 and
                   'writes version 2 after the deploy is healthy.')
 
 
-HEAD = 'a' * 40
+HEAD = 'a' * 40  # placeholder head SHA; step tests swap it for the real one
 
 
-def attestation(head=HEAD, reviewer='claude-sonnet-5-5', builders='gpt-6.2-sol'):
-    return f'Independent-review: APPROVE by {reviewer} at {head} builders={builders}'
-
-
-# What every consequential (medium or high tier) PR description carries. Step tests swap HEAD for the real head.
+# What every consequential (medium or high tier) PR description carries.
 CONSEQUENTIAL = ('## Acceptance criteria\n`python3 -m unittest tests.test_export` passes and the exported CSV '
-                 f'header is unchanged.\n\n{attestation()}\n\n')
+                 'header is unchanged.\n\n')
 
 
 def result(tier='high', migration_plan=False):
@@ -153,25 +149,12 @@ class BodyTests(unittest.TestCase):
     def test_low_needs_nothing(self):
         self.assertEqual([], classify.body_problems(None, result('low')))
 
-    def test_consequential_changes_need_acceptance_criteria_and_a_cross_model_review_of_the_head(self):
-        self.assertEqual(['missing a `## Acceptance criteria` section', 'missing an `Independent-review:` line: run '
-                          'NixKit pre-push-review `attest` after the reviewed push and paste its line'],
-                         classify.body_problems(None, result('medium')))
-        self.assertEqual([], classify.body_problems(CONSEQUENTIAL, result('medium'), HEAD))
-        thin = classify.body_problems(f'## Acceptance criteria\nTBD\n\n{attestation()}', result('medium'))
+    def test_consequential_changes_need_acceptance_criteria(self):
+        self.assertEqual(['missing a `## Acceptance criteria` section'], classify.body_problems(None, result('medium')))
+        self.assertEqual([], classify.body_problems(CONSEQUENTIAL, result('medium')))
+        thin = classify.body_problems('## Acceptance criteria\nTBD\n', result('medium'))
         self.assertEqual(1, len(thin))
         self.assertIn('objective checks', thin[0])
-        stale = classify.body_problems(CONSEQUENTIAL, result('medium'), 'b' * 40)
-        self.assertEqual(1, len(stale))
-        self.assertIn('another commit', stale[0])
-        own = CONSEQUENTIAL.replace(attestation(), attestation(builders='claude-sonnet-5-5,gpt-6.2-sol'))
-        self.assertIn('different model', classify.body_problems(own, result('medium'), HEAD)[0])
-        for forged in ('Independent-review: APPROVE by me', f'Independent-review: REQUEST_CHANGES by x at {HEAD} builders=y',
-                       f'> {attestation()}', f'<!--\n{attestation()}\n-->', f'```\n{attestation()}\n```'):
-            self.assertEqual(1, len(classify.body_problems(CONSEQUENTIAL.replace(attestation(), forged), result('medium'))))
-        # An older line may stay beside the current one.
-        both = CONSEQUENTIAL + attestation(head='b' * 40) + '\n'
-        self.assertEqual([], classify.body_problems(both, result('medium'), HEAD))
 
     def test_high_needs_a_substantive_rollback_plan(self):
         self.assertEqual(['missing a `## Rollback plan` section'], classify.body_problems(CONSEQUENTIAL, result()))
@@ -225,21 +208,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
         self.assertIn('required sections are present', summary)
 
-    def test_medium_tier_cli_binds_the_review_to_the_head_from_ci(self):
-        diff = 'diff --git a/automation/reports/common.py b/automation/reports/common.py\n@@ -1 +1 @@\n-a\n+b\n'
-        run, summary, output = self.run_cli(diff, CONSEQUENTIAL, '--head', 'b' * 40)
-        self.assertEqual((classify.GATE_FAILED, 'tier=medium\n'), (run.returncode, output), run.stderr)
-        self.assertIn('another commit', summary)
-        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, '--head', HEAD)
-        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
-        self.assertIn('cross-model review of this head are present', summary)
-        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, env_extra={'HEAD_SHA': HEAD}.items())
-        self.assertEqual(0, run.returncode, run.stdout + run.stderr)  # CI supplies the head through HEAD_SHA
-        run, summary, _ = self.run_cli(diff, CONSEQUENTIAL, env_extra={'GITHUB_ACTIONS': 'true'}.items())
-        self.assertEqual(classify.GATE_FAILED, run.returncode, run.stderr)  # no head in CI fails closed
-        self.assertIn('PR head is unknown', summary)
-        docs = 'diff --git a/docs/a.md b/docs/a.md\n@@ -1 +1 @@\n-a\n+b\n'
-        self.assertEqual(0, self.run_cli(docs, '', env_extra={'GITHUB_ACTIONS': 'true'}.items())[0].returncode)
 
     def test_broken_rules_hold_the_repair_pr_to_high_but_let_it_pass_with_a_plan(self):
         diff = 'diff --git a/automation/risk/rules.json b/automation/risk/rules.json\n@@ -1 +1 @@\n-{\n+{"version": 1}\n'

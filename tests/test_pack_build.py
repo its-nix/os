@@ -18,7 +18,6 @@ class PackTests(unittest.TestCase):
         manifest = json.loads((pack.HERE / 'packs.json').read_text())
         names = pack.selection(manifest, ['engineering', 'core', *DOMAIN_PACKS, 'core'])
         self.assertEqual(names, sorted(set(manifest['kit_lock']['skills']) | set(manifest['local_skills'])))
-        self.assertIn('pre-push-review', manifest['packs']['core'])
         self.assertIn('orchestration', manifest['packs']['core'])  # venture leads read core via external_dirs
 
     def test_each_domain_pack_adds_a_small_locked_selection_to_core(self):
