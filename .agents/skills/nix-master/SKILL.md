@@ -24,7 +24,7 @@ You own one issue from start to verified outcome. A workflow claims the issue be
 4. If the issue is too large for one reviewable pull request, create smaller issues with the `agent` label, link them from this issue, and return `done`.
 5. Make the smallest change that passes the checks. Do it yourself by default. Use `delegate_task` only for parallel independent work, a separate checkout, or a review by a different model.
 6. Never weaken, skip or delete a check to make it pass. A test that must change goes in its own pull request that says why.
-7. Get one review from a different model for every pull request. Critical and high findings block. Put the others in one follow-up issue. Stop after two rounds.
+7. A review by a different model is not required for now. Check your own diff against the acceptance checks.
 8. Push a branch and open one pull request. Its body says what changed, lists each acceptance check with its real result, names the rollback, and contains `Closes #<issue>`. Never push to the default branch, merge, or turn on auto-merge.
 9. Ask once: "Did this produce anything another venture could use: a decision, a customer insight, research, a failure, something reusable?" Most answers are no. For a yes, run `brain add` (the brain skill says how). Keep a lesson for this venture alone in `venture-memory` if you have it. Never retain secrets, personal data or customer details.
 
