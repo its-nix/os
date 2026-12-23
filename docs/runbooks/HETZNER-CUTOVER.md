@@ -41,7 +41,7 @@ This runbook moves Nix OS from Hostinger to the new Hetzner host and lists every
 
    Sample `df` every 10 seconds. Build the T3 image. If less than 15% of the disk stays free, stop. The options are then a temporary Hetzner Volume, which is billed outside the cap and needs its own CEO approval, or a new server decision.
 5. Run the host gates in the rehearsal plan's ["Host and tooling"](HETZNER-REHEARSAL.md#host-and-tooling) section. They cover effective users and sudo grants, root key login over the tailnet, a record of who has access, `sshd -T`, the metadata rules after a Docker restart, and `sar -u`. The `reset-password` check can only run on a bought server, so it runs in step 1.1, after `apply`, and not before.
-6. Delete the rehearsal restore and scratch. Confirm that no `nixos-*` container exists and that `/srv/nix-clean` holds nothing but `installed-inputs.json`. Then take the manual Hetzner snapshot, under its own CEO approval, because it is billed outside the cap. The snapshot is a safety net only, never part of a restore proof.
+6. Delete the rehearsal restore and scratch. Confirm that no `nixos-*` container exists and that `/srv/nix-clean` holds nothing but `versions.json`. Then take the manual Hetzner snapshot, under its own CEO approval, because it is billed outside the cap. The snapshot is a safety net only, never part of a restore proof.
 
 **Go/no-go:** the readback passes, the T3 image builds, the host gates pass and the snapshot exists. If any of them fails, fix the cause and repeat the failed step (4 to 6). If the snapshot is not approved, stop here. Hostinger keeps serving.
 
