@@ -8,8 +8,6 @@ on:
     # `edited` re-runs the risk gate when the description gains a rollback or migration plan.
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
-  schedule:
-    - cron: '17 5 * * *'
 
 permissions:
   contents: read
@@ -28,29 +26,10 @@ jobs:
       - name: Unit tests
         # Load the standard-library runner before adding the repo for application imports.
         run: python3 -I -c 'import sys, unittest; sys.path.append("."); unittest.main(module=None)' discover -s tests -v
-      - name: Clean Compose contract
-        run: |
-          python3 -I - <<'PYTHON'
-          import json, os, subprocess
-          from pathlib import Path
-          from tempfile import TemporaryDirectory
-          versions = json.loads(Path('deploy/versions.json').read_text())
-          with TemporaryDirectory(prefix='nix-clean-ci-') as directory:
-              root = Path(directory)
-              (root / 'hindsight.env').write_text('HINDSIGHT_API_TENANT_API_KEY=' + '0' * 64 + '\n')
-              env = dict(os.environ, NIX_CLEAN_ROOT=str(root),
-                         PAPERCLIP_IMAGE=versions['paperclip']['image'], T3_BUILD_TAG='ci')
-              subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', 'config', '--quiet'], env=env, check=True)
-              crm = root / 'twenty'
-              crm.mkdir()
-              for name in ('db.env', 'server.env'):
-                  (crm / name).write_text('')
-              subprocess.run(['docker', 'compose', '-f', 'deploy/compose.yaml', '--profile', 'crm', 'config', '--quiet'], env=env, check=True)
-          PYTHON
       - name: Repository verifier
         run: python3 -I scripts/verify.py
       - name: Shell syntax
-        run: sh -n scripts/deploy-os.sh
+        run: bash -n install/install.sh
       - name: Python syntax
         run: python3 -I -m compileall -q scripts tests automation
       - name: Diff whitespace
@@ -146,43 +125,3 @@ jobs:
              elif $tier == "high" then .["high-stakes"].result == "success"
              else ($tier == "medium" or $tier == "low") and .["high-stakes"].result == "skipped"
              end)' <<< "$NEEDS"
-
-  deploy:
-    needs: verify
-    # high-stakes is skipped on main. Use verify's aggregate result instead of implicit success().
-    if: >-
-      !cancelled() && needs.verify.result == 'success' &&
-      github.repository == 'its-nix/os' && github.ref == 'refs/heads/main' &&
-      contains(fromJSON('["push","workflow_dispatch","schedule"]'), github.event_name)
-    runs-on: ubuntu-latest
-    environment: vps
-    permissions:
-      contents: read
-      deployments: write
-    concurrency:
-      group: nix-os-vps
-      cancel-in-progress: false
-    timeout-minutes: 30
-    steps:
-      - name: Deploy verified main through restricted SSH
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
-          VPS_KNOWN_HOSTS: ${{ vars.VPS_KNOWN_HOSTS }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ && "$VPS_USER" == nixos ]]
-          [[ -n "$VPS_SSH_KEY" && -n "$VPS_KNOWN_HOSTS" ]]
-          umask 077
-          task_dir=$(mktemp -d)
-          trap 'rm -rf "$task_dir"' EXIT
-          printf '%s\n' "$VPS_SSH_KEY" > "$task_dir/key"
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$task_dir/known_hosts"
-          ssh -i "$task_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$task_dir/known_hosts" \
-            -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-            -- "$VPS_USER@$VPS_HOST" "$GITHUB_SHA"
-          printf 'Deployed %s to the VPS. Native state is preserved.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

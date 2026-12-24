@@ -1,42 +1,5 @@
 {
-  "automation/recovery/full_create.py": {
-    "F841": 1,
-    "TRY300": 2,
-    "TRY301": 2,
-    "UP017": 2
-  },
-  "automation/recovery/full_restore.py": {
-    "C901": 3,
-    "TRY300": 2
-  },
-  "scripts/approval/worker.py": {
-    "SIM105": 1,
-    "TRY301": 2,
-    "UP017": 2
-  },
-  "scripts/deploy-os.py": {
-    "C901": 1,
-    "SIM105": 1,
-    "TRY301": 5,
-    "UP017": 3
-  },
   "scripts/verify.py": {
     "C901": 1
-  },
-  "tests/test_deployment.py": {
-    "UP017": 1
-  },
-  "tests/test_founder_approval.py": {
-    "UP017": 1
-  },
-  "tests/test_full_recovery.py": {
-    "SIM117": 1
-  },
-  "tests/test_full_recovery_publish.py": {
-    "B023": 1,
-    "SIM117": 12
-  },
-  "tests/test_hindsight_memory.py": {
-    "SIM117": 1
   }
 }
