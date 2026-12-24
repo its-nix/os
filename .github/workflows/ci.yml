@@ -19,6 +19,9 @@ jobs:
           persist-credentials: false
       - name: Installer syntax
         run: bash -n install/install.sh
+      # The runner sets XDG_* for every user to its own private folders; a server does not.
+      - name: Remove the runner's own settings
+        run: sudo sed -i '/^XDG_/d' /etc/environment
       - name: Install on a clean machine
         run: sudo ./install/install.sh ci
       - name: Run it again, as an update does
@@ -36,17 +39,3 @@ jobs:
       - name: Service log
         if: failure()
         run: sudo journalctl -u ci-nixos.service --no-pager -n 100
-      - name: DIAGNOSE (temporary)
-        if: failure()
-        run: |
-          grep -n XDG /etc/environment || true
-          cat > /tmp/d.sh <<'D'
-          export HOME=/home/ci-nixos PATH=/home/ci-nixos/.local/bin:/usr/bin:/bin
-          cd $HOME; env | cut -d= -f1 | sort | tr '\n' ' '; env | grep XDG || true
-          mkdir -p t && npm install --prefix t --ignore-scripts --loglevel=error opencode-linux-x64@1.19.6
-          b=t/node_modules/opencode-linux-x64/bin/opencode
-          echo "== as is"; $b --version; echo "exit $?"
-          echo "== without XDG"; env -u XDG_CONFIG_HOME -u XDG_RUNTIME_DIR -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME $b --version; echo "exit $?"
-          D
-          chmod 755 /tmp/d.sh
-          sudo runuser -u ci-nixos -- bash /tmp/d.sh
