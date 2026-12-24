@@ -1,4 +1,4 @@
-# Nix OS
+# Nix Spine
 
 An agent server you run yourself. Each person installs T3 Code and the coding agent CLIs on their own VPS, gives work in threads, and ships through pull requests to the shared repositories.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A Nix OS agent server: T3 Code and the agent CLIs for one person, without Docker, run by
+# A Nix Spine agent server: T3 Code and the agent CLIs for one person, without Docker, run by
 # the Linux user <name>-nixos. Run as root from a clone of this repository:
 #   ./install/install.sh <name> [port]
 # Safe to run again, and that is how you update: git pull, then run it again.
