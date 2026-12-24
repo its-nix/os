@@ -19,6 +19,10 @@ An always-on company operating system. A self-hosted T3 Code server runs coding 
 
 Founder-only steps are one Todoist task in the private approvals project. Completing that task authorizes nothing by itself.
 
+## Your own server
+
+A teammate can run their own agent server on their own VPS, without Docker, as the Linux user `<name>-nixos`. It starts on the label `agent:<name>`, so several people work the same repositories in parallel. In a clone of this repository, ask your agent to "use the install-nixos skill" ([the skill](.agents/skills/install-nixos/SKILL.md)).
+
 ## Operate
 
 - [Deployment and inputs](deploy/README.md) · [T3 container](deploy/t3/README.md) · [VPS access and CI/CD](docs/OS-DELIVERY.md)
