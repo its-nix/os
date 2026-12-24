@@ -9,10 +9,6 @@
     "repository": "https://github.com/its-nix/knowledgebase.git",
     "revision": "39cc1aa7aa33f7d54b2ebd63dcff05acb8b1697a"
   },
-  "kit": {
-    "repository": "https://github.com/its-nix/kit.git",
-    "revision": "b8909fc1121e560fb0d272e7b40dd23751ee8be3"
-  },
   "agency": {
     "repository": "msitarzewski/agency-agents",
     "revision": "b859c515d813efcfc4755d3471dd9e7686c7706d",

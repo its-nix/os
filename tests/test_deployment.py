@@ -206,6 +206,19 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('failed', attempt['status'])
             self.assertEqual('c' * 40, attempt['revision'])
 
+    def test_a_host_that_still_records_the_retired_kit_pin_deploys(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self.prepare_state(td)
+            versions = json.loads((ROOT / 'deploy/versions.json').read_text())
+            self.assertNotIn('kit', versions)
+            (state / 'versions.json').write_text(json.dumps({**versions, 'kit': {'revision': 'a' * 40}}))
+            with self.assertRaisesRegex(ValueError, 'stop-here'):
+                apply('c' * 40, ROOT, state, Path(td) / 'current', run=self.stop)
+
+    @staticmethod
+    def stop(argv, input=None):
+        raise ValueError('stop-here')  # the pin check passed: a command was reached
+
     def test_interrupted_source_pointer_can_be_reconciled(self):
         with tempfile.TemporaryDirectory() as td:
             state = self.prepare_state(td)
@@ -233,18 +246,6 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotIn('network_mode: host', compose)
         self.assertNotIn('\n    build:', t3)  # a per-release build context would recreate T3 every deploy
         self.assertNotIn('/hermes', t3.split('networks:\n  coding')[0])
-
-    def test_pack_volumes_give_t3_its_missing_core_skills_and_the_release_read_only(self):
-        names = json.loads((ROOT / 'deploy/packs/packs.json').read_text())['packs']['core']
-        core = Path('/pack-releases/k')
-        volumes = deployment.pack_volumes(core, ['grilling'], names)
-        self.assertEqual(['t3'], list(volumes))
-        self.assertEqual(['/var/lib/t3/.agents/skills/grilling', '/opt/nixkit'],
-                         [v['target'] for v in volumes['t3']['volumes']])
-        self.assertTrue(all(v['read_only'] and v['type'] == 'bind' for v in volumes['t3']['volumes']))
-        for wrong in (['not-core'], 'grilling', [1]):
-            with self.assertRaises(ValueError):
-                deployment.pack_volumes(core, wrong, names)
 
     def test_missing_t3_image_is_built_from_the_release(self):
         calls = []
@@ -362,18 +363,12 @@ class DeploymentTests(unittest.TestCase):
             now = datetime.now(timezone.utc)
             stamp = now.isoformat()
             auth_home = state / 't3/home'
-            generation = 'a' * 64
-            core = state / 'pack-releases' / generation
-            core.mkdir(parents=True)
             for path, content in {
                 state / 'deployment.json': json.dumps({'revision': 'b' * 40, 'completed_at': stamp}),
                 state / 'deployment-attempt.json': json.dumps({'revision': 'c' * 40, 'status': 'failed'}),
                 state / 'recovery/last-success.json': json.dumps({'completed_at': stamp}),
                 state / 'recovery/last-attempt.json': json.dumps({'status': 'published'}),
                 state / 'approvals/state/last-success.json': json.dumps({'completed_at': stamp}),
-                state / 'packs.compose.json': json.dumps({'services': {'t3': {'volumes': [
-                    {'source': str(core), 'target': '/opt/nixkit'}
-                ]}}}),
                 state / 'builder-pat-expiry': '2030-01-02\n',
                 auth_home / '.codex/auth.json': 'private-marker',
                 auth_home / '.t3/userdata/providers/antigravity/instance/antigravity-acp/acp_token.json':
@@ -389,7 +384,6 @@ class DeploymentTests(unittest.TestCase):
                                  inspect.call_args.args[0][5:])
             output = (state / 'health/health.json').read_text()
             self.assertNotIn('private-marker', output)
-            self.assertNotIn(str(core), output)
             snapshot = json.loads(output)
             self.assertEqual({'t3': 'exited', 'hindsight': 'unavailable'}, snapshot['containers'])
             self.assertEqual(stamp, snapshot['backup_last_success'])
@@ -398,7 +392,6 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual('b' * 40, snapshot['deployed_revision'])
             self.assertEqual({'claude': False, 'codex': True, 'opencode': False, 'grok': False,
                               'antigravity': True}, snapshot['t3_provider_auth'])
-            self.assertEqual(generation, snapshot['pack_sync']['generation'])
             self.assertEqual('2030-01-02', snapshot['builder_pat_expires_on'])
 
     def test_approval_unit_refreshes_health_even_without_credentials(self):

@@ -11,7 +11,7 @@ Ongoing delivery and the `nixos` operator are in [Tracked VPS delivery](../docs/
 `scripts/deploy-os.sh` is the root launcher. It checks out an exact `main` revision and runs `scripts/deploy-os.py`, which:
 
 1. Refuses when the host's dependency pins differ from `versions.json`.
-2. Creates any missing T3, approval and Hindsight state, builds the T3 image only when its tag is missing, and prepares the skill packs from the pinned Kit checkout at `/srv/nix-clean/inputs/kit`.
+2. Creates any missing T3, approval and Hindsight state, and builds the T3 image only when its tag is missing.
 3. Runs `docker compose config`, `pull` and `up --wait`. It never runs `down`, removes volumes or repairs ownership recursively. It stops a retired container that still runs, and never removes it.
 4. Reads back both images and their health, and checks that ports 3773 (T3) and 18888 (Hindsight) listen on loopback only.
 5. Installs the recovery units and the Hindsight login helper, then moves the source pointer and writes the receipts.

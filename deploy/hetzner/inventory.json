@@ -22,7 +22,7 @@
     {"name": "Paperclip archive", "kind": "state", "state": "/srv/nix-clean/paperclip", "disposition": "move-recovery", "verify": "archived bytes present; never started"},
     {"name": "Deploy source, release history and root deploy launcher", "kind": "host", "state": "/opt/nix-os, /opt/nix-clean-source, /usr/local/sbin/nix-os-deploy", "disposition": "move-host",
      "verify": "one-time operator bootstrap (OS-DELIVERY steps 1-6: nixos key, sudoers, launcher, CI key, source link), then a CI deploy reaches the new host; the deploy cannot bootstrap itself"},
-    {"name": "Approval spool, knowledge, deploy inputs and skill packs", "kind": "state", "state": "/srv/nix-clean/{approvals,knowledge,inputs,pack-releases}, packs.compose.json, installed-inputs.json", "disposition": "move-recovery",
+    {"name": "Approval spool, knowledge and deploy inputs", "kind": "state", "state": "/srv/nix-clean/{approvals,knowledge,inputs}, installed-inputs.json", "disposition": "move-recovery",
      "verify": "present in the restored state root before the first deploy; the deploy reuses them"},
     {"name": "nixos-recovery.timer", "kind": "systemd", "state": "Docker Hub login, NIXOS_RECOVERY_IMAGE", "disposition": "ceo",
      "verify": "one capture publishes from the new host and an isolated restore of it passes; the Docker Hub token is re-entered by the founder"},

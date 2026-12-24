@@ -12,7 +12,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 
 
 def run(argv, input=None):
@@ -33,8 +32,9 @@ def write_json(path, payload):
 # Runtime images may change through normal deployment; other pins are installed native inputs.
 # Paperclip is retired; its pin stays so that its archived state can be checked and started again from
 # a recovery image. Hermes was removed on 2026-12-19: hosts and backups from before then still record its
-# pin in their versions.json, which a deployment rewrites only after it succeeds.
-RUNTIMES = ('hermes', 'paperclip', 't3')
+# pin in their versions.json, which a deployment rewrites only after it succeeds. The NixKit pin went the
+# same way: agents now update their skills themselves (docs/runbooks/NIXKIT-ON-T3.md).
+RUNTIMES = ('hermes', 'kit', 'paperclip', 't3')
 T3_UID = T3_GID = 10010
 
 
@@ -270,21 +270,6 @@ def t3_auth_presence(home):
     return auth
 
 
-def pack_health(state):
-    override = state / 'packs.compose.json'
-    try:
-        mounts = health_record(override)['services']['t3']['volumes']
-        mount = next(row for row in mounts if row['target'] == '/opt/nixkit')
-        core = Path(mount['source'])
-        if (core.parent == state / 'pack-releases' and re.fullmatch(r'[a-f0-9]{64}', core.name)
-                and core.is_dir() and not core.is_symlink()):
-            return {'generation': core.name, 'synced_at': datetime.fromtimestamp(
-                override.stat().st_mtime, timezone.utc).isoformat()}
-    except (KeyError, TypeError, StopIteration, OSError, ValueError):
-        pass
-    return None
-
-
 def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery'),
                    pat_expiry=Path('/etc/nixos/builder-pat-expiry')):
     """Non-secret status for the T3 health workflow, which cannot read root receipts.
@@ -302,7 +287,7 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
                   'observed_at': now.isoformat(), 'containers': container_health(),
                   'approval_worker_last_success': health_record(
                       state / 'approvals/state/last-success.json').get('completed_at'),
-                  'pack_sync': pack_health(state), 't3_provider_auth': t3_auth_presence(state / 't3/home')}
+                  't3_provider_auth': t3_auth_presence(state / 't3/home')}
         expiry = health_metadata(pat_expiry, 11).strip()
         if re.fullmatch(r'\d{4}-\d{2}-\d{2}', expiry):
             try:
@@ -313,19 +298,6 @@ def publish_health(state, receipt=None, recovery=Path('/var/lib/nixos-recovery')
             _root_write(state / 'health', 'health.json', json.dumps(status, indent=2) + '\n', 0o644)
     except (OSError, ValueError):
         print('Health status publication failed; deployment outcome unchanged.', file=sys.stderr)
-
-
-def pack_volumes(core, names, core_names):
-    """T3's Compose volumes: the missing-core binds mounts.py selected for its home, and the whole
-    pack release at /opt/nixkit."""
-    if not isinstance(names, list) or any(not isinstance(n, str) or not re.fullmatch(r'[a-z0-9-]+', n)
-                                          or n not in set(core_names) for n in names):
-        raise ValueError('Invalid core mount selection')
-    volumes = [{'type': 'bind', 'source': str(core / name), 'target': '/var/lib/t3/.agents/skills/' + name,
-                'read_only': True, 'bind': {'create_host_path': False}} for name in names]
-    volumes.append({'type': 'bind', 'source': str(core), 'target': '/opt/nixkit',
-                    'read_only': True, 'bind': {'create_host_path': False}})
-    return {'t3': {'volumes': volumes}}
 
 
 # Keeps the Nix brain current in every harness inside nixos-t3. The wizard installs it once by hand
@@ -368,9 +340,8 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
         ensure_hindsight_state(state)
         candidate.chmod(0o600)
         ensure_t3_image(source, run)
-        run(['python3', str(source / 'scripts/deploy-os.py'), '--prepare-packs', revision, str(source)])
         compose = ['docker', 'compose', '--project-name', 'nixos', '--env-file', str(candidate),
-                   '--file', str(source / 'deploy/compose.yaml'), '--file', str(state / 'packs.compose.json')]
+                   '--file', str(source / 'deploy/compose.yaml')]
         run(compose + ['config', '--quiet'])
         run(compose + ['pull', '--ignore-buildable'])
         ensure_t3_workflow_inputs(source, state)  # a running T3 reloads these at once, so after every check
@@ -418,64 +389,15 @@ def apply(revision, source, state, current, run=run, units=sync_recovery_units,
     refresh_brain(run)  # only a healthy, recorded deploy gets here; the failure path re-raises
 
 
-def prepare_packs(release, state, image):
-    pack_dir = release / 'deploy/packs'
-    kit = json.loads((release / 'deploy/versions.json').read_text())['kit']['revision']
-    key = hashlib.sha256(kit.encode() + (pack_dir / 'packs.json').read_bytes() +
-                         (pack_dir / 'build.py').read_bytes() + (pack_dir / 'worktree.py').read_bytes()).hexdigest()
-    store = state / 'pack-releases'
-    store.mkdir(mode=0o755, exist_ok=True)
-    if store.is_symlink() or store.stat().st_uid != 0 or store.stat().st_mode & 0o022:
-        raise ValueError('Unsafe pack release store')
-    core = store / key
-    runner = ['docker', 'run', '--rm', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-              '-v', f'{release}/deploy:/release/deploy:ro', '--entrypoint', 'python3']
-    if not core.exists():
-        with tempfile.TemporaryDirectory(dir=store) as tmp:
-            archive = Path(tmp) / 'kit.tar'
-            subprocess.run(['git', '-C', str(state / 'inputs/kit'), 'archive', '--format=tar',
-                            '--output', archive, kit], check=True)
-            archive.chmod(0o644)
-            output = Path(tmp) / 'out'
-            output.mkdir()
-            os.chown(output, 65534, 65534)
-            subprocess.run([*runner, '--user', '65534:65534', '-v', f'{archive}:/kit.tar:ro',
-                            '-v', f'{output}:/out', image, '/release/deploy/packs/build.py',
-                            '/kit.tar', '/out/core', '--runtime'], check=True)
-            built = output / 'core'
-            for entry in [built, *built.rglob('*')]:
-                if entry.is_symlink() or not (entry.is_file() or entry.is_dir()):
-                    raise ValueError('Invalid pack release entry')
-                os.chown(entry, 0, 0)
-                # Skillshare preserves directory modes when copying into a task worktree.
-                # The store is root-owned and every harness mount is read-only.
-                entry.chmod(0o755 if entry.is_dir() or entry.stat().st_mode & 0o111 else 0o644)
-            built.rename(core)
-    selected = json.loads(subprocess.check_output([*runner, '--read-only', '--network=none', '--user', str(T3_UID),
-                                                   '-v', f'{state / "t3/home"}:/native:ro', '-v', f'{core}:/core:ro',
-                                                   image, '/release/deploy/packs/mounts.py', 't3']))
-    volumes = pack_volumes(core, selected, json.loads((pack_dir / 'packs.json').read_text())['packs']['core'])
-    override = state / 'packs.compose.json'
-    with tempfile.NamedTemporaryFile(dir=store, mode='w', delete=False) as tmp:
-        json.dump({'services': volumes}, tmp)
-    os.replace(tmp.name, override)
-
-
 def main():
     if sys.argv[1:] == ['--refresh-health']:
         publish_health(Path('/srv/nix-clean'))
         return
-    pack_build = sys.argv[1:2] == ['--prepare-packs']
-    if pack_build:
-        del sys.argv[1]
     if len(sys.argv) != 3 or not re.fullmatch(r'[0-9a-f]{40}', sys.argv[1]):
         raise ValueError('Deployment requires an exact verified revision and its root-owned release')
     revision, source = sys.argv[1], Path(sys.argv[2]).resolve()
     if source != Path('/opt/nix-os/releases') / revision or source != Path(__file__).resolve().parents[1]:
         raise ValueError('Deployment source must be the verified release')
-    if pack_build:
-        prepare_packs(source, Path('/srv/nix-clean'), 'nixos-t3:' + t3_build_tag(source))
-        return
     apply(revision, source, Path('/srv/nix-clean'), Path('/opt/nix-clean-source'))
 
 

@@ -38,7 +38,7 @@ ssh -N -l nixos -L 3773:127.0.0.1:3773 vps                        # T3 at http:/
 
 | Path | Role |
 | --- | --- |
-| `deploy/` | Compose, pins (`versions.json`), the T3 image and workflows, Hindsight, skill packs |
+| `deploy/` | Compose, pins (`versions.json`), the T3 image and workflows, Hindsight |
 | `scripts/deploy-os.{sh,py}` | Root deploy launcher and release application |
 | `scripts/approval/` | Host worker for the founder approval queue |
 | `automation/recovery/` | Hot capture, verified private publish, restore |

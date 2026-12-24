@@ -26,7 +26,6 @@ const problems = async (): Promise<{ day: string; found: { check: string; text: 
   if (host.deploy_attempt_status === "failed") bad("deploy", "The latest deployment attempt failed.");
   for (const [name, state] of Object.entries(host.containers ?? {}))
     if (!["healthy", "running", "disabled"].includes(String(state))) bad(`container-${name}`, `Container ${name} is ${state}.`);
-  if (!(hours(host.pack_sync?.synced_at) < 36)) bad("packs", "The NixKit packs were not synced in the last 36 hours.");
   for (const [name, present] of Object.entries(host.t3_provider_auth ?? {}))
     if (["claude", "codex"].includes(name) && !present) bad(`login-${name}`, `T3 has no ${name} login.`);
   if (host.builder_pat_expires_on && -hours(host.builder_pat_expires_on) < 14 * 24) bad("token", `The builder token expires on ${host.builder_pat_expires_on}.`);
