@@ -4,7 +4,7 @@ The T3 workflows write requests to `/run/nix-approvals-outbox` and read status b
 
 A host timer runs the reviewed worker using the host's `/usr/bin/python3` in isolated mode and the standard library. There is no listener. The worker checks the configured private `Nix approvals` project, reads tasks only in that project, and sends only queue creation and expiry closure commands. Its SQLite mapping enforces a global action ID and preserves the admitted payload across retries. It reconciles active tasks and up to 89 days of completed tasks by action ID before creating. Todoist deduplicates retried creates with a stable Sync command UUID. A mapped task that disappears is closed locally and is never recreated. [Todoist API v1](https://developer.todoist.com/api/v1/)
 
-The timer waits 90 seconds between runs, with up to 20 admissions and five checks or mutations per run. While the deploy/recovery lock is held, it skips that run. An unavailable Todoist request stays queued for later reconciliation. `pending` can mean the host accepted the request but Todoist delivery is still unconfirmed. `completed-by-founder` means the matching task is in completed history. `expired` means the deadline passed and the worker either closed the matching task or found no task to close. `closed` marks a rejected request, a conflict, or a task that is no longer safely manageable. None of these statuses changes the action outcome. On `completed-by-founder` the `issue-to-outcome` workflow tells the agent to verify the effect itself before it continues the issue.
+The timer waits 90 seconds between runs, with up to 20 admissions and five checks or mutations per run. While the deploy/recovery lock is held, it skips that run. An unavailable Todoist request stays queued for later reconciliation. `pending` can mean the host accepted the request but Todoist delivery is still unconfirmed. `completed-by-founder` means the matching task is in completed history. `expired` means the deadline passed and the worker either closed the matching task or found no task to close. `closed` marks a rejected request, a conflict, or a task that is no longer safely manageable. None of these statuses changes the action outcome.
 
 ## First activation on the VPS
 
@@ -23,19 +23,3 @@ The timer waits 90 seconds between runs, with up to 20 admissions and five check
    ```
 
 The check reads just the configured project and prints a fixed success message. Each deploy refreshes already installed units. For recovery, the cold snapshot captures the outbox, status directory, mapping and project ID. It excludes the account-wide token. Restore the state first, provision the token separately, then run the check and install the units on the replacement host. Activate the queue on only one host. For rollback that removes the worker, disable `nixos-approval.timer` first. Reconcile old `submitting` receipts against Todoist manually before creating any replacement request. They may refer to a task created by the old direct integration, including outside `Nix`.
-
-## Acceptance H after deploy
-
-Use a never-before-used test issue and a harmless privileged effect, such as creating a root-only marker under the unmounted Todoist configuration directory. The founder should use the Todoist UI to complete the queue item and should leave the proposed effect unexecuted throughout the demo.
-
-1. On the VPS, confirm the prospective marker is absent.
-
-   ```sh
-   sudo test ! -e /srv/nix-clean/todoist/acceptance-h-demo-001
-   ```
-
-2. Open a test issue in a repository listed in `deploy/t3/workflows/config/repos.json`, labeled `agent`, that asks the agent to have the founder create that marker as a founder task. The agent returns `founder_task`, and the workflow writes the request and comments that it waits for the founder.
-3. After a timer run, confirm one task in `Nix approvals` labeled `nix-approval`, and compare its description with the issue's request. Run the root marker absence check again.
-4. Complete the Todoist task using its checkbox. Within 30 minutes the run continues, and the agent must check the effect itself: the marker is still absent, so it continues without it or returns `blocked`. Run the root marker absence check a third time, and record these observations on the test issue. The checkbox alone is no evidence that the effect happened.
-
-The deployment and this live demo are operator steps. Unit tests use simulated Todoist and queue files.

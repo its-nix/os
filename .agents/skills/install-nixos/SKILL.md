@@ -6,7 +6,7 @@ license: MIT
 
 # Install your own Nix OS server
 
-You guide one teammate through setting up an agent server on **their** VPS. It runs T3 Code as the Linux user `<name>-nixos`, without Docker, and turns issues labeled `agent:<name>` in the shared repositories into pull requests.
+You guide one teammate through setting up an agent server on **their** VPS. It runs T3 Code as the Linux user `<name>-nixos`, without Docker. They give it work in threads, and it opens pull requests in the shared repositories.
 
 ## How to guide
 
@@ -19,7 +19,7 @@ You guide one teammate through setting up an agent server on **their** VPS. It r
 
 - Their short name, lowercase (`<name>`).
 - How to reach their VPS over SSH, as root or with `sudo`. It must be Ubuntu or Debian on x86_64. Plan on 4 GB of memory or more.
-- Which agent subscriptions they have: Claude, Codex, Grok, Google, OpenCode. The workflow uses Claude.
+- Which agent subscriptions they have: Claude, Codex, Grok, Google, OpenCode.
 
 They also need to be a member of `its-nix` with write access to the repositories they will work on.
 
@@ -63,30 +63,17 @@ cd ~/.nix/kit
 claude plugin install nixkit@nixkit --scope user
 ```
 
-The repositories that start work are listed in `/etc/nixos-agent/<name>-nixos/repos.json`. To add one: clone it, `t3 project add` it, and add an entry there as root.
-
 ## 5. Open the app
 
-On their computer: `ssh -N -L 3773:127.0.0.1:3773 <vps>`, then on the VPS as the user run `t3 pair` and open the link. For access without SSH and for webhooks, they sign in to T3 Connect with their own account: `t3 connect --headless`.
+On their computer: `ssh -N -L 3773:127.0.0.1:3773 <vps>`, then on the VPS as the user run `t3 pair` and open the link. For access without SSH, they sign in to T3 Connect with their own account: `t3 connect --headless`.
 
-Optional phone notice for questions: save a Discord webhook address of their own in `/etc/nixos-agent/<name>-nixos/discord-webhook`, owned by `root:<name>-nixos`, mode 0440, and add `Environment=NIX_DISCORD_WEBHOOK_FILE=<that path>` with `systemctl edit <name>-nixos`.
+## 6. Prove it works
 
-## 6. Connect GitHub
-
-Each shared repository needs one webhook per server, and the label. Adding a webhook needs admin rights on the repository. If they have none, they send the address and the key privately to someone who does.
-
-1. `t3 workflow hooks` (as the user) prints the secret path. The webhook URL is their T3 Connect public address followed by that path.
-2. The secret is the content of `/etc/nixos-agent/<name>-nixos/github-key` (root reads it).
-3. In the repository: Settings, Webhooks, content type `application/json`, only **Issues** events.
-4. `gh label create agent:<name> -R its-nix/os`
-
-## 7. Prove it works
-
-Open a harmless test issue (for example, a typo fix) and add `agent:<name>`. Within a few minutes it gets a "Started" comment, and then a pull request. Check that GitHub's webhook page shows a successful delivery if nothing happens. Do not call the installation done until this run has worked.
+In the app, start a thread on the cloned repository and ask for a small, harmless change as a pull request. Do not call the installation done until the pull request is open on GitHub.
 
 ## Tell them
 
-- One issue, one agent label. `agent` belongs to the company server, and two labels mean two servers doing the same work.
+- Before starting on an issue, assign it to yourself, so two people do not do the same work.
 - A green pull request in `its-nix/os` merges by itself and deploys to company production. High-risk changes wait for the founder's approval.
 - The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
 
@@ -97,4 +84,4 @@ git -C /opt/nixos-agent pull && /opt/nixos-agent/deploy/personal/install.sh <nam
 systemctl disable --now <name>-nixos                                                # stop it
 ```
 
-Deleting the user and its files is their decision. Remove their webhook from the repositories too.
+Deleting the user and its files is their decision.

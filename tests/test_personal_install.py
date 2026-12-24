@@ -17,9 +17,3 @@ class PersonalInstallTest(unittest.TestCase):
         self.assertTrue(pins)
         for name in pins:
             self.assertRegex(dockerfile, rf"(?m)^ARG {name}=\S+$")
-
-    def test_a_personal_server_never_starts_on_the_company_label(self):
-        self.assertIn("Environment=NIX_AGENT_LABEL=agent:$name", SCRIPT.read_text())
-        workflow = (ROOT / "deploy/t3/workflows/issue-to-outcome.ts").read_text()
-        self.assertIn('env("NIX_AGENT_LABEL", "agent")', workflow)
-        self.assertNotIn('=== "agent");', workflow)

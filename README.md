@@ -1,13 +1,12 @@
 # Nix Company OS
 
-An always-on company operating system. A self-hosted T3 Code server runs coding agents in five harnesses, takes GitHub issues to merged pull requests through its native workflows, and shares company memory through Hindsight. All runtime services run under the `nixos` Docker Compose project on the VPS. The running refactor and its decisions are in [docs/refactor/PROGRESS.md](docs/refactor/PROGRESS.md).
+An always-on company operating system. A self-hosted T3 Code server runs coding agents in five harnesses, and shares company memory through Hindsight. All runtime services run under the `nixos` Docker Compose project on the VPS. The running refactor and its decisions are in [docs/refactor/PROGRESS.md](docs/refactor/PROGRESS.md).
 
 ## What runs
 
 | Part | Status | Where |
 | --- | --- | --- |
 | T3 Code (Dockerized, Claude Code, Codex, OpenCode, Antigravity CLI, Grok) | **Running** | `nixos-t3`, [deploy/t3](deploy/t3/README.md) |
-| Issue to merged PR (`issue-to-outcome` workflow) | **Live since 2026-12-17** | [deploy/t3/workflows](deploy/t3/workflows), [go-live results](docs/refactor/PROGRESS.md#go-live-results) |
 | Hindsight memory | **Running** | `nixos-hindsight`, [deploy/hindsight](deploy/hindsight/README.md) |
 | Founder approval queue (Todoist) | **Running** | Host worker and T3 spool, [setup](docs/FOUNDER-APPROVAL-QUEUE.md) |
 | Daily private recovery | **Running** | 03:17 UTC capture to a private Docker Hub repository, [runbook](docs/DOCKERHUB-RECOVERY.md) |
@@ -21,7 +20,7 @@ Founder-only steps are one Todoist task in the private approvals project. Comple
 
 ## Your own server
 
-A teammate can run their own agent server on their own VPS, without Docker, as the Linux user `<name>-nixos`. It starts on the label `agent:<name>`, so several people work the same repositories in parallel. In a clone of this repository, ask your agent to "use the install-nixos skill" ([the skill](.agents/skills/install-nixos/SKILL.md)).
+A teammate can run their own agent server on their own VPS, without Docker, as the Linux user `<name>-nixos`, so several people work the same repositories in parallel. In a clone of this repository, ask your agent to "use the install-nixos skill" ([the skill](.agents/skills/install-nixos/SKILL.md)).
 
 ## Operate
 

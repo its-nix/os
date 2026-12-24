@@ -215,7 +215,7 @@ rev=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/manifest
 git clone https://github.com/its-nix/os /tmp/nix-os && git -C /tmp/nix-os checkout "$rev"
 tag=$(python3 -c 'import json;print(json.load(open("/srv/nixos-restored/compose.json"))["services"]["t3"]["image"])')
 docker build -t "$tag" /tmp/nix-os/deploy/t3
-# t3/work is not in the capture. Workflows need the listed checkouts before T3 starts (deploy/t3/workflows/config/repos.json).
+# t3/work is not in the capture. Clone the repositories you need again.
 if [ -d /srv/nixos-restored/state/t3-workflows ]; then
   docker run --rm -v /srv/nixos-restored/state/t3/work:/work "$tag" git clone https://github.com/its-nix/os.git /work/its-nix-os || exit 1
 fi

@@ -18,7 +18,6 @@ command -v systemctl >/dev/null || die "systemd is required"
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 user=$name-nixos
-etc=/etc/nixos-agent/$user
 
 # The same versions as the company server: its Dockerfile is the only place they are pinned.
 pin() {
@@ -39,7 +38,7 @@ chmod 750 "$home"
 
 as_user() { runuser -u "$user" -- env HOME="$home" PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 
-as_user mkdir -p "$home/.local/bin" "$home/.local/node" "$home/.local/t3" "$home/.t3/userdata" "$home/work"
+as_user mkdir -p "$home/.local/bin" "$home/.local/node" "$home/.local/t3" "$home/.t3" "$home/work"
 tmp=$(as_user mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -74,33 +73,6 @@ as_user npm install -g --prefix "$home/.local" --no-fund --no-audit --loglevel=e
   "opencode-ai@$(pin OPENCODE_VERSION)" \
   "@xai-official/grok@$(pin GROK_VERSION)"
 
-# The workflow and its settings. What may merge is enforced by GitHub, not by this server.
-install -d -m 755 /etc/nixos-agent "$etc" "$etc/workflows" "$etc/workflows/lib"
-install -m 644 "$repo/deploy/t3/workflows/issue-to-outcome.ts" "$etc/workflows/issue-to-outcome.ts"
-install -m 644 "$repo/deploy/t3/workflows/lib/spool.ts" "$etc/workflows/lib/spool.ts"
-if [[ ! -f $etc/repos.json ]]; then # yours to edit: add a repository here
-  python3 - "$repo/deploy/t3/workflows/config/repos.json" "$home" >"$etc/repos.json" <<'PY'
-import json, sys
-repos = json.load(open(sys.argv[1]))
-for entry in repos.values():
-    entry["project"] = sys.argv[2] + entry["project"]
-print(json.dumps(repos, indent=2))
-PY
-fi
-chmod 644 "$etc/repos.json"
-[[ -s $etc/github-key ]] || (umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' >"$etc/github-key")
-chown "root:$(id -gn "$user")" "$etc/github-key"
-chmod 440 "$etc/github-key"
-
-as_user python3 - "$home/.t3/userdata/settings.json" <<'PY'
-import json, os, sys
-path = sys.argv[1]
-settings = json.load(open(path)) if os.path.exists(path) else {}
-settings["workflowsEnabled"] = True
-with open(path, "w") as out:
-    json.dump(settings, out, indent=2)
-PY
-
 cat >"/etc/systemd/system/$user.service" <<EOF2
 [Unit]
 Description=T3 Code agent server of $user
@@ -113,11 +85,6 @@ WorkingDirectory=$home/work
 Environment=HOME=$home
 Environment=T3CODE_HOME=$home/.t3
 Environment=PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
-Environment=T3CODE_WORKFLOWS=$etc/workflows
-Environment=NIX_WORKFLOW_REPOS=$etc/repos.json
-Environment=NIX_GITHUB_HOOK_KEY_FILE=$etc/github-key
-Environment=NIX_AGENT_LABEL=agent:$name
-Environment=NIX_FOUNDER_TASKS=ask
 ExecStart=$home/.local/bin/t3 serve --host 127.0.0.1 --port $port --no-browser
 Restart=on-failure
 RestartSec=5
@@ -129,5 +96,5 @@ systemctl daemon-reload
 systemctl enable --quiet "$user.service"
 systemctl restart "$user.service"
 
-echo "Done. $user.service listens on 127.0.0.1:$port and starts work on the label agent:$name."
-echo "Next: sign in and connect GitHub. See .agents/skills/install-nixos/SKILL.md."
+echo "Done. $user.service listens on 127.0.0.1:$port."
+echo "Next: sign in. See .agents/skills/install-nixos/SKILL.md."
