@@ -1,12 +1,6 @@
----
-name: install-nixos
-description: "Use when a teammate wants to install their own Nix Spine (formerly Nix OS) agent server on their own VPS, or to update or remove it."
-license: MIT
----
-
 # Install your own Nix Spine server
 
-You guide one teammate through setting up an agent server on **their** VPS. It runs T3 Code as the Linux user `<name>-nixos`, without Docker. They give it work in threads, and it opens pull requests in the shared repositories.
+This guide is for the coding agent. You guide one teammate through setting up an agent server on **their** VPS. It runs T3 Code as the Linux user `<name>-nixos`, without Docker. They give it work in threads, and it opens pull requests in the shared repositories.
 
 ## How to guide
 

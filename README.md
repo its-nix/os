@@ -4,14 +4,13 @@ An agent server you run yourself. Each person installs T3 Code and the coding ag
 
 ## Install
 
-In a clone of this repository, ask your coding agent to "use the install-nixos skill" ([the skill](.agents/skills/install-nixos/SKILL.md)). It needs Ubuntu or Debian on x86_64.
+In a clone of this repository, ask your coding agent to "install my server". It follows [the guide](install/README.md). It needs Ubuntu or Debian on x86_64.
 
 ## What is here
 
 | Path | What |
 | --- | --- |
-| `install/` | The installer and the tool versions it pins |
-| `.agents/skills/` | `install-nixos` |
+| `install/` | The installer, its guide and the tool versions it pins |
 | `AGENTS.md` | What agents may do, and what needs the founder |
 
 Shared skills come from [NixKit](https://github.com/its-nix/kit) and shared knowledge from the company brain. Neither is stored here. Logins, threads and repositories live on each person's server, never in Git.

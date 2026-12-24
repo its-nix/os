@@ -2,6 +2,8 @@
 
 This repository installs Nix's agent server, one per person on their own VPS. It is public, and merged changes reach every server at its next update.
 
+To install, update or remove a server, follow [install/README.md](install/README.md).
+
 ## Rules
 
 - Never commit secrets, customer or personal data, host names, IP addresses, chat IDs or email addresses. Security findings and infrastructure detail go to the private `its-nix/brain`.
@@ -28,8 +30,7 @@ Ask in the thread or on the GitHub issue, with the exact effect, cost and target
 
 | Path | What |
 | --- | --- |
-| `install/` | The installer and pinned tool versions |
-| `.agents/skills/` | Repository skills. Each has one symlink in `.claude/skills/` |
+| `install/` | The installer, its guide and pinned tool versions |
 
 ## Verify
 
