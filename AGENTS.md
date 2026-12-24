@@ -12,7 +12,7 @@ This repository installs Nix's agent server, one per person on their own VPS. It
 
 ## Authority
 
-The founder owns these rules. Every pull request needs the founder's review and a green `verify` check.
+The founder owns these rules. Every change goes through a pull request with a green `verify` check. It does not need the founder's review.
 
 Agents prepare these and never perform them without the founder's approval:
 

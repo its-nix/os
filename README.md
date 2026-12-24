@@ -16,4 +16,4 @@ In a clone of this repository, ask your coding agent to "use the install-nixos s
 
 Shared skills come from [NixKit](https://github.com/its-nix/kit) and shared knowledge from the company brain. Neither is stored here. Logins, threads and repositories live on each person's server, never in Git.
 
-The founder reviews every pull request. The earlier Docker deployment, checks and plans are in Git history, up to commit `43dd08a`.
+Changes merge through a pull request once the `verify` check passes. The earlier Docker deployment, checks and plans are in Git history, up to commit `43dd08a`.

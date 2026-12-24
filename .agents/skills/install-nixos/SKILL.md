@@ -79,8 +79,8 @@ In the app, start a thread on the cloned repository and ask for a small, harmles
 ## Tell them
 
 - Before starting on an issue, assign it to yourself, so two people do not do the same work.
-- Every pull request in `its-nix/spine` needs the founder's review, and reaches every server at its next update after merge.
-- The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
+- Every pull request in `its-nix/spine` needs a green `verify` check, and reaches every server at its next update after merge.
+- The VPS is theirs, including whether that user gets root. The gate is GitHub's: a pull request with green CI.
 
 ## Update and remove
 
