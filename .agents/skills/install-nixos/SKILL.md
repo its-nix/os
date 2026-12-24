@@ -13,7 +13,7 @@ You guide one teammate through setting up an agent server on **their** VPS. It r
 - One step at a time: say what it does, run it or hand it over, check the result, then go on.
 - Run commands over SSH yourself where you can. The person runs every sign-in themselves. Never ask them to paste a password, token or key into the chat.
 - Stop at the first failure and fix it. Never work around a failed checksum or a refused permission.
-- Never touch the company server or another person's user.
+- Never touch another person's server or user.
 
 ## 1. Ask
 
@@ -29,7 +29,7 @@ On the VPS, as root:
 
 ```bash
 git clone https://github.com/its-nix/os.git /opt/nixos-agent
-/opt/nixos-agent/deploy/personal/install.sh <name>
+/opt/nixos-agent/install/install.sh <name>
 systemctl status <name>-nixos --no-pager
 ```
 
@@ -74,13 +74,13 @@ In the app, start a thread on the cloned repository and ask for a small, harmles
 ## Tell them
 
 - Before starting on an issue, assign it to yourself, so two people do not do the same work.
-- A green pull request in `its-nix/os` merges by itself and deploys to company production. High-risk changes wait for the founder's approval.
+- A green pull request in `its-nix/os` merges by itself, and reaches every server at its next update. High-risk changes wait for the founder's approval.
 - The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
 
 ## Update and remove
 
 ```bash
-git -C /opt/nixos-agent pull && /opt/nixos-agent/deploy/personal/install.sh <name>   # as root; restarts T3
+git -C /opt/nixos-agent pull && /opt/nixos-agent/install/install.sh <name>   # as root; restarts T3
 systemctl disable --now <name>-nixos                                                # stop it
 ```
 

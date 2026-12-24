@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# A personal Nix OS agent server: T3 Code and the agent CLIs for one person, without Docker, run by
+# A Nix OS agent server: T3 Code and the agent CLIs for one person, without Docker, run by
 # the Linux user <name>-nixos. Run as root from a clone of this repository:
-#   ./deploy/personal/install.sh <name> [port]
+#   ./install/install.sh <name> [port]
 # Safe to run again, and that is how you update: git pull, then run it again.
 set -euo pipefail
 
@@ -16,18 +16,15 @@ port=${2:-3773}
 command -v apt-get >/dev/null || die "only Debian and Ubuntu are supported"
 command -v systemctl >/dev/null || die "systemd is required"
 
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+repo=$(cd "$(dirname "$0")/.." && pwd)
 user=$name-nixos
 
-# The same versions as the company server: its Dockerfile is the only place they are pinned.
 pin() {
   local value
-  value=$(sed -n "s/^ARG $1=//p" "$repo/deploy/t3/Dockerfile")
-  [[ -n $value ]] || die "no pin $1 in deploy/t3/Dockerfile"
+  value=$(sed -n "s/^$1=//p" "$repo/install/versions.env")
+  [[ -n $value ]] || die "no pin $1 in install/versions.env"
   printf '%s' "$value"
 }
-NODE_VERSION=24.22.3
-NODE_SHA256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep jq xz-utils >/dev/null
@@ -48,7 +45,8 @@ fetch() { # url sha256 file
 }
 
 echo "Installing Node, T3 Code, gh and the agent CLIs for $user"
-fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" "$NODE_SHA256" node.txz
+node=$(pin NODE_VERSION)
+fetch "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" "$(pin NODE_SHA256)" node.txz
 as_user tar xJf "$tmp/node.txz" -C "$home/.local/node" --strip-components=1
 for bin in node npm npx; do as_user ln -sfn "$home/.local/node/bin/$bin" "$home/.local/bin/$bin"; done
 

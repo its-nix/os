@@ -57,6 +57,7 @@
       "tier": "high",
       "reason": "Deployment entry point, container, image pin, service unit, backup or recovery path: merging auto-deploys to the VPS and a defect can lose state or a restore point.",
       "paths": [
+        "install/**",
         "deploy/versions.json",
         "automation/recovery/**",
         "scripts/deploy-os.*",
