@@ -2,7 +2,7 @@
 
 This repository installs Nix's agent server, one per person on their own VPS. It is public, and merged changes reach every server at its next update.
 
-To install, update or remove a server, follow [install/README.md](install/README.md).
+To install, update or remove a server, follow [install/GUIDE.md](install/GUIDE.md).
 
 ## Rules
 

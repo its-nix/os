@@ -95,4 +95,4 @@ systemctl enable --quiet "$user.service"
 systemctl restart "$user.service"
 
 echo "Done. $user.service listens on 127.0.0.1:$port."
-echo "Next: sign in. See install/README.md, step 3."
+echo "Next: sign in. See install/GUIDE.md, step 3."
