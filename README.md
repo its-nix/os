@@ -4,7 +4,7 @@ An agent server you run yourself. Each person installs T3 Code and the coding ag
 
 ## Install
 
-In a clone of this repository, ask your coding agent to "install my server". It follows [the guide](install/README.md). It needs Ubuntu or Debian on x86_64.
+In a clone of this repository, ask your coding agent to "install my server". It follows [the guide](install/GUIDE.md). It needs Ubuntu or Debian on x86_64.
 
 ## What is here
 
