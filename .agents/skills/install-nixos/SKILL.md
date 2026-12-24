@@ -59,9 +59,14 @@ git clone https://github.com/its-nix/kit.git ~/.nix/kit
 cd ~/.nix/kit
 ./install.sh --wizard                          # the company brain
 ./install.sh --apply --skills --auto-update
-./install.sh --apply --plugins
+./install.sh --apply --plugins --agent claude-code --agent codex --agent grok --agent agy
+opencode plugin "superpowers@git+https://github.com/obra/superpowers.git" --global
 claude plugin install nixkit@nixkit --scope user
 ```
+
+NixKit's own plugin step fails on the pinned OpenCode, so OpenCode's plugin has its own command.
+
+If they have Codex, the person then runs `codex`, types `/hooks` and trusts the NixKit hook. Until then, Codex sessions do not start a skill refresh.
 
 ## 5. Open the app
 
