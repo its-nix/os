@@ -6,7 +6,7 @@ To install, update or remove a server, follow [install/GUIDE.md](install/GUIDE.m
 
 ## Rules
 
-- Never commit secrets, customer or personal data, host names, IP addresses, chat IDs or email addresses. Security findings and infrastructure detail go to the private `its-nix/brain`.
+- Never commit secrets, customer or personal data, host names, IP addresses, chat IDs or email addresses. Give security findings and infrastructure detail to the founder directly; keep them out of `its-nix/brain` too.
 - Work on a branch or worktree from `origin/main` and open a pull request. Never push to `main`.
 - Never weaken a permission, an approval rule or a check to make something pass.
 - Prefer a native feature of T3 Code, GitHub or the harness over custom code. Add custom code only when real use shows a gap.
