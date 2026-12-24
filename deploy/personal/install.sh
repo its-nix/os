@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A personal Nix OS agent server: T3 Code and the agent CLIs for one person, without Docker, run by
-# an unprivileged Linux user <name>-nixos. Run as root from a clone of this repository:
+# the Linux user <name>-nixos. Run as root from a clone of this repository:
 #   ./deploy/personal/install.sh <name> [port]
 # Safe to run again, and that is how you update: git pull, then run it again.
 set -euo pipefail
@@ -34,10 +34,6 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep jq xz-utils >/dev/null
 
 id "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
-# Agents run with this user's full rights, so it must not be able to become root.
-for group in sudo wheel admin docker lxd; do
-  ! id -nG "$user" | tr ' ' '\n' | grep -qx "$group" || die "$user is in the $group group; remove it first"
-done
 home=$(getent passwd "$user" | cut -d: -f6)
 chmod 750 "$home"
 
@@ -78,7 +74,7 @@ as_user npm install -g --prefix "$home/.local" --no-fund --no-audit --loglevel=e
   "opencode-ai@$(pin OPENCODE_VERSION)" \
   "@xai-official/grok@$(pin GROK_VERSION)"
 
-# The workflow and its settings belong to root, so an agent cannot change what starts or merges.
+# The workflow and its settings. What may merge is enforced by GitHub, not by this server.
 install -d -m 755 /etc/nixos-agent "$etc" "$etc/workflows" "$etc/workflows/lib"
 install -m 644 "$repo/deploy/t3/workflows/issue-to-outcome.ts" "$etc/workflows/issue-to-outcome.ts"
 install -m 644 "$repo/deploy/t3/workflows/lib/spool.ts" "$etc/workflows/lib/spool.ts"
@@ -125,7 +121,6 @@ Environment=NIX_FOUNDER_TASKS=ask
 ExecStart=$home/.local/bin/t3 serve --host 127.0.0.1 --port $port --no-browser
 Restart=on-failure
 RestartSec=5
-NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target

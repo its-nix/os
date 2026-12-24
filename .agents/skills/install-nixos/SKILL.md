@@ -88,7 +88,7 @@ Open a harmless test issue (for example, a typo fix) and add `agent:<name>`. Wit
 
 - One issue, one agent label. `agent` belongs to the company server, and two labels mean two servers doing the same work.
 - A green pull request in `its-nix/os` merges by itself and deploys to company production. High-risk changes wait for the founder's approval.
-- Agents run with everything their Linux user can read and every login given to it. Keep nothing else on that user.
+- The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
 
 ## Update and remove
 
