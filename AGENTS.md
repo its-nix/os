@@ -1,4 +1,4 @@
-# Nix OS
+# Nix Spine
 
 This repository installs Nix's agent server, one per person on their own VPS. It is public, and merged changes reach every server at its next update.
 

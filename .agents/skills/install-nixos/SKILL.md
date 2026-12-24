@@ -1,10 +1,10 @@
 ---
 name: install-nixos
-description: "Use when a teammate wants to install their own Nix OS agent server on their own VPS, or to update or remove it."
+description: "Use when a teammate wants to install their own Nix Spine (formerly Nix OS) agent server on their own VPS, or to update or remove it."
 license: MIT
 ---
 
-# Install your own Nix OS server
+# Install your own Nix Spine server
 
 You guide one teammate through setting up an agent server on **their** VPS. It runs T3 Code as the Linux user `<name>-nixos`, without Docker. They give it work in threads, and it opens pull requests in the shared repositories.
 
@@ -28,7 +28,7 @@ They also need to be a member of `its-nix` with write access to the repositories
 On the VPS, as root:
 
 ```bash
-git clone https://github.com/its-nix/os.git /opt/nixos-agent
+git clone https://github.com/its-nix/spine.git /opt/nixos-agent
 /opt/nixos-agent/install/install.sh <name>
 systemctl status <name>-nixos --no-pager
 ```
@@ -53,8 +53,8 @@ For GitHub, a fine-grained token limited to the repositories they work on, with 
 ## 4. Repositories and skills
 
 ```bash
-gh repo clone its-nix/os ~/work/its-nix-os
-t3 project add ~/work/its-nix-os
+gh repo clone its-nix/spine ~/work/its-nix-spine
+t3 project add ~/work/its-nix-spine
 git clone https://github.com/its-nix/kit.git ~/.nix/kit
 cd ~/.nix/kit
 ./install.sh --wizard                          # the company brain
@@ -79,7 +79,7 @@ In the app, start a thread on the cloned repository and ask for a small, harmles
 ## Tell them
 
 - Before starting on an issue, assign it to yourself, so two people do not do the same work.
-- Every pull request in `its-nix/os` needs the founder's review, and reaches every server at its next update after merge.
+- Every pull request in `its-nix/spine` needs the founder's review, and reaches every server at its next update after merge.
 - The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
 
 ## Update and remove
