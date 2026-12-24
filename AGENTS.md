@@ -37,3 +37,5 @@ Ask in the thread or on the GitHub issue, with the exact effect, cost and target
 ```bash
 bash -n install/install.sh
 ```
+
+On every pull request, `verify` also runs the installer twice on a clean Ubuntu machine and checks that T3 Code and every agent tool start.
