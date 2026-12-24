@@ -12,9 +12,30 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Installer syntax
         run: bash -n install/install.sh
+      # The runner sets XDG_* for every user to its own private folders; a server does not.
+      - name: Remove the runner's own settings
+        run: sudo sed -i '/^XDG_/d' /etc/environment
+      - name: Install on a clean machine
+        run: sudo ./install/install.sh ci
+      - name: Run it again, as an update does
+        run: sudo ./install/install.sh ci
+      - name: T3 Code answers
+        run: |
+          curl -fsS -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3773/
+          systemctl is-active ci-nixos.service
+      - name: Every tool starts
+        run: |
+          for tool in node t3 gh claude codex opencode grok agy; do
+            echo "== $tool"
+            sudo -iu ci-nixos env PATH=/home/ci-nixos/.local/bin:/usr/bin:/bin "$tool" --version
+          done
+      - name: Service log
+        if: failure()
+        run: sudo journalctl -u ci-nixos.service --no-pager -n 100
