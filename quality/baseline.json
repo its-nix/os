@@ -1,5 +1,0 @@
-{
-  "scripts/verify.py": {
-    "C901": 1
-  }
-}

@@ -74,7 +74,7 @@ In the app, start a thread on the cloned repository and ask for a small, harmles
 ## Tell them
 
 - Before starting on an issue, assign it to yourself, so two people do not do the same work.
-- A green pull request in `its-nix/os` merges by itself, and reaches every server at its next update. High-risk changes wait for the founder's approval.
+- Every pull request in `its-nix/os` needs the founder's review, and reaches every server at its next update after merge.
 - The VPS is theirs, including whether that user gets root. The gates are GitHub's: CI and the founder's approval.
 
 ## Update and remove

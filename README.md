@@ -11,10 +11,9 @@ In a clone of this repository, ask your coding agent to "use the install-nixos s
 | Path | What |
 | --- | --- |
 | `install/` | The installer and the tool versions it pins |
-| `.agents/skills/` | `install-nixos`, and `nix-master` for finishing GitHub issues |
-| `automation/risk/`, `scripts/`, `quality/`, `.github/` | The merge checks |
-| `docs/AUTHORITY.md` | What agents may do, and what needs the founder |
+| `.agents/skills/` | `install-nixos` |
+| `AGENTS.md` | What agents may do, and what needs the founder |
 
 Shared skills come from [NixKit](https://github.com/its-nix/kit) and shared knowledge from the company brain. Neither is stored here. Logins, threads and repositories live on each person's server, never in Git.
 
-The earlier Docker deployment, backups and plans are in Git history, up to commit `42f3ac1`.
+The founder reviews every pull request. The earlier Docker deployment, checks and plans are in Git history, up to commit `43dd08a`.
