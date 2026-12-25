@@ -76,7 +76,7 @@ In the app, start a thread on the cloned repository and ask for a small, harmles
 ## Update and remove
 
 ```bash
-git -C /opt/nixos-agent pull && /opt/nixos-agent/install/install.sh <name>   # as root; restarts T3
+git -C /opt/nixos-agent pull && /opt/nixos-agent/install/install.sh <name>   # as root; installs the latest tools, restarts T3
 systemctl disable --now <name>-nixos                                                # stop it
 ```
 
