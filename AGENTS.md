@@ -30,7 +30,7 @@ Ask in the thread or on the GitHub issue, with the exact effect, cost and target
 
 | Path | What |
 | --- | --- |
-| `install/` | The installer, its guide and pinned tool versions |
+| `install/` | The installer and its guide |
 
 ## Verify
 

@@ -2,7 +2,7 @@
 # A Nix Spine agent server: T3 Code and the agent CLIs for one person, without Docker, run by
 # the Linux user <name>-nixos. Run as root from a clone of this repository:
 #   ./install/install.sh <name> [port]
-# Safe to run again, and that is how you update: git pull, then run it again.
+# It installs the latest release of everything, so running it again is how you update.
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -16,15 +16,7 @@ port=${2:-3773}
 command -v apt-get >/dev/null || die "only Debian and Ubuntu are supported"
 command -v systemctl >/dev/null || die "systemd is required"
 
-repo=$(cd "$(dirname "$0")/.." && pwd)
 user=$name-nixos
-
-pin() {
-  local value
-  value=$(sed -n "s/^$1=//p" "$repo/install/versions.env")
-  [[ -n $value ]] || die "no pin $1 in install/versions.env"
-  printf '%s' "$value"
-}
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 ripgrep jq xz-utils >/dev/null
@@ -39,37 +31,48 @@ as_user mkdir -p "$home/.local/bin" "$home/.local/node" "$home/.local/t3" "$home
 tmp=$(as_user mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-fetch() { # url sha256 file
+# Every download is checked against the checksum its publisher lists for that release.
+fetch() { # url checksum file
+  [[ -n $2 ]] || die "no published checksum for $1"
   as_user curl -fsSL --retry 3 -o "$tmp/$3" "$1"
-  echo "$2  $tmp/$3" | sha256sum -c --quiet - || die "checksum mismatch for $1"
+  echo "$2  $tmp/$3" | "sha$((${#2} * 4))sum" -c --quiet - || die "checksum mismatch for $1"
 }
+checksum() { awk -v file="$2" '$2 == file { print $1 }' <<<"$1"; } # list file
+latest_tag() { basename "$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest")"; }
 
-echo "Installing Node, T3 Code, gh and the agent CLIs for $user"
-node=$(pin NODE_VERSION)
-fetch "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" "$(pin NODE_SHA256)" node.txz
+echo "Installing the latest Node 24, T3 Code, gh and agent CLIs for $user"
+# Node stays on 24: a new major version can break the tools that run on it.
+url=https://nodejs.org/dist/latest-v24.x
+sums=$(curl -fsSL --retry 3 "$url/SHASUMS256.txt")
+file=$(awk '$2 ~ /linux-x64\.tar\.xz$/ { print $2 }' <<<"$sums")
+fetch "$url/$file" "$(checksum "$sums" "$file")" node.txz
 as_user tar xJf "$tmp/node.txz" -C "$home/.local/node" --strip-components=1
 for bin in node npm npx; do as_user ln -sfn "$home/.local/node/bin/$bin" "$home/.local/bin/$bin"; done
 
-t3=$(pin T3_VERSION)
-fetch "https://github.com/pingdotgg/t3code/releases/download/v$t3/t3-$t3-linux-x64.tar.gz" "$(pin T3_SHA256)" t3.tgz
+tag=$(latest_tag pingdotgg/t3code)
+url=https://github.com/pingdotgg/t3code/releases/download/$tag
+file=t3-${tag#v}-linux-x64.tar.gz
+sums=$(curl -fsSL --retry 3 "$url/SHA256SUMS")
+fetch "$url/$file" "$(checksum "$sums" "$file")" t3.tgz
 as_user tar xzf "$tmp/t3.tgz" -C "$home/.local/t3" --strip-components=1
 as_user ln -sfn "$home/.local/t3/t3" "$home/.local/bin/t3"
 
-gh=$(pin GH_VERSION)
-fetch "https://github.com/cli/cli/releases/download/v$gh/gh_${gh}_linux_amd64.tar.gz" "$(pin GH_SHA256)" gh.tgz
+tag=$(latest_tag cli/cli)
+url=https://github.com/cli/cli/releases/download/$tag
+file=gh_${tag#v}_linux_amd64.tar.gz
+sums=$(curl -fsSL --retry 3 "$url/gh_${tag#v}_checksums.txt")
+fetch "$url/$file" "$(checksum "$sums" "$file")" gh.tgz
 as_user tar xzf "$tmp/gh.tgz" -C "$tmp"
-as_user install -m 755 "$tmp/gh_${gh}_linux_amd64/bin/gh" "$home/.local/bin/gh"
+as_user install -m 755 "$tmp/gh_${tag#v}_linux_amd64/bin/gh" "$home/.local/bin/gh"
 
-agy=$(pin AGY_VERSION)
-fetch "https://storage.googleapis.com/antigravity-public/antigravity-cli/$agy-$(pin AGY_BUILD)/linux-x64/cli_linux_x64.tar.gz" "$(pin AGY_SHA256)" agy.tgz
+# The same manifest Google's own installer reads.
+agy=$(curl -fsSL --retry 3 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json)
+fetch "$(jq -r .url <<<"$agy")" "$(jq -r '.sha512 // empty' <<<"$agy")" agy.tgz
 as_user tar xzf "$tmp/agy.tgz" -C "$tmp" antigravity
 as_user install -m 755 "$tmp/antigravity" "$home/.local/bin/agy"
 
 as_user npm install -g --prefix "$home/.local" --no-fund --no-audit --loglevel=error \
-  "@anthropic-ai/claude-code@$(pin CLAUDE_CODE_VERSION)" \
-  "@openai/codex@$(pin CODEX_VERSION)" \
-  "opencode-ai@$(pin OPENCODE_VERSION)" \
-  "@xai-official/grok@$(pin GROK_VERSION)"
+  @anthropic-ai/claude-code@latest @openai/codex@latest opencode-ai@latest @xai-official/grok@latest
 
 cat >"/etc/systemd/system/$user.service" <<EOF2
 [Unit]
